@@ -1,0 +1,14 @@
+/* Colors from docs/design/tokens.css. */
+:root {
+  color-scheme: light dark;
+  --color-ground: light-dark(#F6F0E4, #17130F);
+  --color-text: light-dark(#241D14, #F0E8DA);
+  --color-text-muted: light-dark(#5C5140, #B3A691);
+  --color-status-ok: light-dark(#2F6B1F, #A6D98F);
+  --color-status-danger: light-dark(#B3261E, #FF8F85);
+}
+body { background: var(--color-ground); color: var(--color-text); font-family: system-ui, sans-serif; }
+#status { color: var(--color-text-muted); }
+#status.ok { color: var(--color-status-ok); }
+#status.error { color: var(--color-status-danger); }
+#status:focus { outline: 2px solid var(--color-text); outline-offset: 2px; }

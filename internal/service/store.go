@@ -1,0 +1,136 @@
+package service
+
+import (
+	"database/sql"
+	"embed"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	_ "modernc.org/sqlite"
+)
+
+// Migrations run in name order. The database's user_version is the number already
+// applied, so released files must never be changed, removed or reordered.
+//
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+type store struct {
+	*sql.DB
+	path string
+	file os.FileInfo // the file that was opened
+}
+
+// openStore opens the database in the config folder and brings it up to date.
+func openStore(configDir string) (*store, error) {
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(configDir, "rusticle.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	// One connection: the service never waits on its own locks, and only one page cache uses memory.
+	db.SetMaxOpenConns(1)
+	if err := migrate(db, path); err != nil {
+		return nil, errors.Join(fmt.Errorf("database %s: %w", path, err), db.Close())
+	}
+	file, err := os.Stat(path)
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return &store{db, path, file}, nil
+}
+
+// check only reads. SQLite keeps reading a file after it is deleted or replaced,
+// so the path must still lead to the file that was opened.
+func (s *store) check() error {
+	file, err := os.Stat(s.path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(file, s.file) {
+		return errors.New("the file was replaced while the service was running")
+	}
+	version, err := schemaVersion(s.DB)
+	if err == nil && version == 0 {
+		err = errors.New("it is empty")
+	}
+	return err
+}
+
+func migrate(db *sql.DB, path string) error {
+	files, err := migrations.ReadDir("migrations")
+	if err != nil {
+		return err
+	}
+	version, err := schemaVersion(db)
+	if err != nil {
+		return err
+	}
+	if version > len(files) {
+		return fmt.Errorf("it was made by a newer version of Rusticle (database version %d, this version supports up to %d); nothing was changed, so start the newer version again", version, len(files))
+	}
+	if version == len(files) {
+		return nil
+	}
+	if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+		if err := copyDatabase(db, fmt.Sprintf("%s.v%d.bak", path, version)); err != nil {
+			return fmt.Errorf("copy before upgrading: %w", err)
+		}
+	}
+	// All or nothing: after a failure the database is still at the version of the copy.
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, f := range files[version:] {
+		query, err := migrations.ReadFile("migrations/" + f.Name())
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(string(query)); err != nil {
+			return fmt.Errorf("migration %s: %w", f.Name(), err)
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", len(files))); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// copyDatabase replaces dst only once the new copy is complete and on disk.
+func copyDatabase(db *sql.DB, dst string) error {
+	tmp := dst + ".tmp"
+	if err := os.RemoveAll(tmp); err != nil {
+		return err
+	}
+	if _, err := db.Exec("VACUUM INTO ?", tmp); err != nil {
+		return err
+	}
+	if err := syncPath(tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return err
+	}
+	return syncPath(filepath.Dir(dst))
+}
+
+func syncPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+func schemaVersion(db *sql.DB) (v int, err error) {
+	err = db.QueryRow("PRAGMA user_version").Scan(&v)
+	return v, err
+}

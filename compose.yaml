@@ -1,0 +1,16 @@
+services:
+  rusticle:
+    build: .
+    image: ${RUSTICLE_IMAGE:-rusticle}
+    # Only this computer can open the page, because there is no sign-in yet.
+    ports: ["127.0.0.1:${RUSTICLE_PORT:-8080}:8080"]
+    volumes: ["config:/config"]
+    restart: unless-stopped
+    mem_limit: 2g
+    # Runs as root, but only to read every source file and restore ownership.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  config:
