@@ -22,7 +22,7 @@ Names, dates, sizes, prices, limits and commands on the boards are sample data.
 
 The screen is done when every state on its boards is built or is listed in the ticket as belonging to a later one.
 
-The boards repeat inline styles and load fonts from Google. In the app, use the tokens and shared components, and bundle the fonts: Source Serif 4, IBM Plex Sans and IBM Plex Mono (SIL OFL 1.1).
+The boards repeat inline styles and load fonts from Google. In the app, use the tokens and shared components, and bundle the fonts: Source Serif 4, IBM Plex Sans and IBM Plex Mono (SIL OFL 1.1). [ADR 0007](../adr/0007-preact-and-server-sent-events.md) covers the framework, the build and live updates.
 
 ## Rules
 
