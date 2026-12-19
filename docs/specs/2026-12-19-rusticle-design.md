@@ -1,9 +1,9 @@
 # Rusticle: design
 
-**Status:** awaiting owner approval
+**Status:** approved by the project owner on 2026-12-19
 **Date:** 2026-12-19
 
-Terms in this document are defined in [GLOSSARY.md](../../../GLOSSARY.md). Decisions marked **(call)** were made by the author of this document and were not explicitly chosen by the project owner.
+Terms in this document are defined in [GLOSSARY.md](../../GLOSSARY.md). Decisions marked **(call)** were made by the author of this document and were not explicitly chosen by the project owner.
 
 ## Problem Statement
 
@@ -46,11 +46,11 @@ Any of these would make the project a failure even if its features worked:
 | **B. Rust service that runs the `rustic` binary** | Probably lowest idle memory; slower to build, fewer contributors | Rejected |
 | **C. Rust service with `rustic_core` linked in** | Best progress detail; peak memory and leaks stay in the always-on process; unstable API | Rejected |
 
-Node and Python were ruled out because they usually use more memory when idle. See [ADR 0001](../../adr/0001-run-rustic-as-a-separate-program.md).
+Node and Python were ruled out because they usually use more memory when idle. See [ADR 0001](../adr/0001-run-rustic-as-a-separate-program.md).
 
-The project is an AWS Glacier specialist, not a general rustic UI and not a contribution to an existing one. See [ADR 0002](../../adr/0002-aws-glacier-only.md).
+The project is an AWS Glacier specialist, not a general rustic UI and not a contribution to an existing one. See [ADR 0002](../adr/0002-aws-glacier-only.md).
 
-Two further choices by the owner are recorded with their alternatives in decision records: one storage class per plan ([ADR 0005](../../adr/0005-one-repository-per-storage-class.md)), and an encrypted settings copy in its own bucket ([ADR 0006](../../adr/0006-keep-settings-in-their-own-bucket.md)).
+Two further choices by the owner are recorded with their alternatives in decision records: one storage class per plan ([ADR 0005](../adr/0005-one-repository-per-storage-class.md)), and an encrypted settings copy in its own bucket ([ADR 0006](../adr/0006-keep-settings-in-their-own-bucket.md)).
 
 ## User Stories
 
@@ -294,7 +294,7 @@ any state -> cancelled or failed
 - rustic's dry run supplies the exact list of packs needed, using only the backup key. It needs the `--dry-run-warmup` option and a small helper command that records the list.
 - Estimates count whole packs, because AWS thaws whole packs. One folder's files can be spread over many packs, so a partial restore can thaw much more than its own size.
 - The estimate covers retrieval, requests, temporary storage and data transfer out, plus wait and disk space. Data transfer usually dominates.
-- **Thaws are managed by the app**, as described in [ADR 0004](../../adr/0004-manage-thaws-in-the-app.md). All packs are requested at the start, with a limited number of requests in parallel that slows down when AWS throttles them. After a restart, only packs not yet requested are requested. Progress is polled through object listings, and rustic starts only when every pack is readable. Direct requests replace the predecessor's Batch Operations job, SQS queue, batch role and restore-work bucket, as the owner chose.
+- **Thaws are managed by the app**, as described in [ADR 0004](../adr/0004-manage-thaws-in-the-app.md). All packs are requested at the start, with a limited number of requests in parallel that slows down when AWS throttles them. After a restart, only packs not yet requested are requested. Progress is polled through object listings, and rustic starts only when every pack is readable. Direct requests replace the predecessor's Batch Operations job, SQS queue, batch role and restore-work bucket, as the owner chose.
 - The thaw window is set per restore from the estimated download time plus a safety margin, and can be changed. Before the download starts, and again after a restart, Rusticle checks that the window is still long enough and requests an extension if not, which needs the restore key. **(call)** The window allows for time spent waiting for other downloads.
 - While Rusticle holds the restore key, it compares the time left with the download queue and actual speed, and extends the window before it runs out. The UI shows the added cost.
 - **Abandoned restores.** If the thaw window closes while a restore waits for a key, the restore fails with that reason and stops blocking maintenance. Where no window is open, as with Instant Retrieval, the limit is 7 days. A reminder is sent beforehand. Files already downloaded are kept. A restore that hasn't started thawing or downloading blocks nothing and has no limit. **(call on the 7 days)**
