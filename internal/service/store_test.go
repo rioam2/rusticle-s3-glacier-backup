@@ -1,0 +1,139 @@
+package service_test
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/rioam2/rusticle-s3-glacier-backup/internal/service"
+)
+
+// edit changes a database file while no service uses it.
+func edit(t *testing.T, path, query string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(query); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func schemaVersion(t *testing.T, path string) (v int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// oldDatabase makes a config folder whose database is from before the first migration.
+func oldDatabase(t *testing.T) (configDir, db string) {
+	t.Helper()
+	configDir = t.TempDir()
+	db = filepath.Join(configDir, "rusticle.db")
+	edit(t, db, "CREATE TABLE kept (word TEXT); INSERT INTO kept VALUES ('precious')")
+	return configDir, db
+}
+
+func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
+	configDir, db := oldDatabase(t)
+	// A copy left by an earlier upgrade is out of date and must be replaced.
+	copied := filepath.Join(configDir, "rusticle.db.v0.bak")
+	if err := os.WriteFile(copied, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	start(t, configDir, newClock())
+
+	if v := schemaVersion(t, db); v != 1 {
+		t.Errorf("database version = %d after start, want 1", v)
+	}
+	if v := schemaVersion(t, copied); v != 0 {
+		t.Errorf("copy version = %d, want 0 from before the migration", v)
+	}
+	copyDB, err := sql.Open("sqlite", copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer copyDB.Close()
+	var word string
+	if err := copyDB.QueryRow("SELECT word FROM kept").Scan(&word); err != nil || word != "precious" {
+		t.Errorf("copy holds %q, %v", word, err)
+	}
+}
+
+func TestOlderVersionRefusesNewerDatabase(t *testing.T) {
+	configDir, db := oldDatabase(t)
+	edit(t, db, "PRAGMA user_version = 999")
+	before, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := service.Start(context.Background(), options(configDir, newClock()))
+	if err == nil {
+		s.Close()
+		t.Fatal("started on a newer database")
+	}
+	for _, want := range []string{"newer version of Rusticle", "999", "nothing was changed"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	after, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("the refused database was changed")
+	}
+	if entries, _ := os.ReadDir(configDir); len(entries) != 1 {
+		t.Errorf("config folder holds %v, want only the database", entries)
+	}
+}
+
+func TestFailedCopyStopsTheUpgrade(t *testing.T) {
+	configDir, db := oldDatabase(t)
+	// A folder in the copy's place makes the copy fail.
+	if err := os.MkdirAll(filepath.Join(configDir, "rusticle.db.v0.bak", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := service.Start(context.Background(), options(configDir, newClock()))
+	if err == nil {
+		s.Close()
+		t.Fatal("started without a copy of the database")
+	}
+	if v := schemaVersion(t, db); v != 0 {
+		t.Errorf("database version = %d, want it left at 0", v)
+	}
+}
+
+func TestDamagedDatabaseIsUnhealthy(t *testing.T) {
+	for name, content := range map[string][]byte{"overwritten": bytes.Repeat([]byte("x"), 4096), "emptied": nil} {
+		t.Run(name, func(t *testing.T) {
+			configDir := t.TempDir()
+			url := start(t, configDir, newClock())
+			if err := os.WriteFile(filepath.Join(configDir, "rusticle.db"), content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var h health
+			if code := getJSON(t, url+"/api/health", &h); code != 503 || h.Status != "unhealthy" || h.Error == "" {
+				t.Errorf("health = %d %+v, want 503 unhealthy with an error", code, h)
+			}
+		})
+	}
+}

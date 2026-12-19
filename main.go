@@ -1,0 +1,69 @@
+// Command rusticle runs the Rusticle service, or checks a running one with "rusticle healthcheck".
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/rioam2/rusticle-s3-glacier-backup/internal/service"
+)
+
+func main() {
+	listen := flag.String("listen", ":8080", "address to serve the UI and API on")
+	configDir := flag.String("config", "/config", "folder that holds the database")
+	rustic := flag.String("rustic", "rustic", "rustic binary to use")
+	flag.Parse()
+
+	var err error
+	switch flag.Arg(0) {
+	case "":
+		err = serve(service.Options{Listen: *listen, ConfigDir: *configDir, Rustic: *rustic, Now: time.Now})
+	case "healthcheck":
+		err = healthcheck(*listen)
+	default:
+		err = fmt.Errorf("unknown command %q", flag.Arg(0))
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func serve(o service.Options) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	s, err := service.Start(ctx, o)
+	if err != nil {
+		return fmt.Errorf("could not start: %w", err)
+	}
+	log.Printf("Rusticle is listening on %s", s.Addr())
+	<-ctx.Done()
+	return s.Close()
+}
+
+// healthcheck exists because the image has no shell or curl.
+func healthcheck(listen string) error {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return err
+	}
+	client := http.Client{Timeout: 5 * time.Second}
+	res, err := client.Get("http://localhost:" + port + "/api/health")
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		return fmt.Errorf("%s: %s", res.Status, body)
+	}
+	return nil
+}
