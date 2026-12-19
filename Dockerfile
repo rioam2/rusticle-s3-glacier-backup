@@ -1,4 +1,12 @@
 # Everything is built on the build machine's platform, so no emulation is needed.
+FROM --platform=$BUILDPLATFORM node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS ui
+WORKDIR /src/ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY docs/design/tokens.css ../docs/design/
+COPY ui/ ./
+RUN npm run build
+
 FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
 ARG TARGETARCH
 WORKDIR /src
@@ -7,6 +15,7 @@ RUN scripts/fetch-rustic.sh "linux-$TARGETARCH" /out/rustic
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+COPY --from=ui /src/internal/service/web/dist internal/service/web/dist
 RUN CGO_ENABLED=0 GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/rusticle .
 
 # Has CA certificates and time zones, but no shell. Runs as root.

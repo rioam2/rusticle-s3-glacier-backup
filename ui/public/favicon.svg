@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28">
+<!-- A tab icon can't read the page's tokens, so these repeat color-action and color-brand. -->
+<style>g{fill:#2A2118}rect:last-child{fill:#B04E1A}@media(prefers-color-scheme:dark){g{fill:#E8DCC6}rect:last-child{fill:#E58A55}}</style>
+<g><rect x="3" y="3" width="22" height="4.5" rx="1.5"/><rect x="6.5" y="10" width="15" height="4.5" rx="1.5" opacity=".7"/><rect x="10" y="17" width="8" height="4.5" rx="1.5" opacity=".45"/><rect x="12.4" y="24" width="3.2" height="2.6" rx="1"/></g>
+</svg>

@@ -2,4 +2,10 @@
 /config/
 /.git/
 /.claude/
-/docs/
+/docs/*
+!/docs/design/
+/docs/design/*
+!/docs/design/tokens.css
+/ui/node_modules/
+/ui/test-results/
+/internal/service/web/dist/

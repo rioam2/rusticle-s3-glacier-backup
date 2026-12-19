@@ -1,0 +1,2 @@
+# The UI is built into dist/ from ui/. This file keeps the folder, so the Go code compiles without it.
+/dist/

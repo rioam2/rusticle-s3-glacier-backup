@@ -30,6 +30,6 @@ Rules for live updates:
 - Each page opens at most one stream, and closes it while the page is hidden. Over plain HTTP a browser allows six connections to one site, so six visible pages with a stream each block a seventh.
 - The server does work for live updates only while a stream is open, and stops when the last one closes. This is how the spec's rule that live updates stop when no browser is connected is met.
 - A new stream starts with the current state, so a reconnecting page needs no history.
-- Streams send a regular comment line, so broken connections are noticed on both sides. They also send `X-Accel-Buffering: no`, which keeps nginx from holding updates back.
+- Streams send the current state every few seconds, so broken connections are noticed on both sides. It must be a real message, because pages can't see comment lines. A page that hears nothing for longer reconnects. They also send `X-Accel-Buffering: no`, which keeps nginx from holding updates back.
 - Streams end when the service shuts down. Otherwise an open page holds up shutdown until its five-second limit.
 - Streams need a signed-in session like the rest of the API, and end when that session does.

@@ -17,7 +17,7 @@ Names, dates, sizes, prices, limits and commands on the boards are sample data.
 
 1. Find its boards in the [index](#boards). A `b` board holds the other states of the same screen, and a `p` board is the phone layout.
 2. Read the [corrections](#corrections) for those boards.
-3. Build it from the tokens and the shared components in DS-2 to DS-5.
+3. Build it from the tokens and the shared components in `ui/src`. They cover DS-2 to DS-5, and `/components.html` shows them in every state.
 4. Hide controls for features that aren't built yet.
 
 The screen is done when every state on its boards is built or is listed in the ticket as belonging to a later one.

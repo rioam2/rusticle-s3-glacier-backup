@@ -1,0 +1,60 @@
+import { useEffect, useState } from 'preact/hooks'
+
+/** What the service reports about itself on /api/events. */
+export type ServiceState = { status: 'ok' | 'unhealthy'; rustic: string; error?: string }
+
+// The service sends an update every 5 seconds, so this much silence means the connection broke.
+const silenceLimit = 12_000
+const retryDelay = 2_000
+
+/**
+ * Follows the service while the page is visible. Call it once per page: a browser allows
+ * only six connections to one site over plain HTTP.
+ * lostAt is when the last update came in, or null if none did.
+ */
+export function useLive() {
+  const [state, setState] = useState<ServiceState>()
+  const [lostAt, setLostAt] = useState<Date | null>()
+  useEffect(() => {
+    let source: EventSource | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let last: Date | null = null
+    const stop = () => {
+      clearTimeout(timer)
+      source?.close()
+      source = undefined
+    }
+    // The browser's own retry gives up when a proxy answers with an error, so this one does it.
+    const lost = () => {
+      stop()
+      setLostAt(last)
+      timer = setTimeout(connect, retryDelay)
+    }
+    const expectUpdate = () => {
+      clearTimeout(timer)
+      timer = setTimeout(lost, silenceLimit)
+    }
+    const connect = () => {
+      source = new EventSource('/api/events')
+      source.onmessage = (e) => {
+        last = new Date()
+        setState(JSON.parse(e.data))
+        setLostAt(undefined)
+        expectUpdate()
+      }
+      source.onerror = lost
+      expectUpdate()
+    }
+    const follow = () => {
+      stop()
+      if (!document.hidden) connect()
+    }
+    follow()
+    document.addEventListener('visibilitychange', follow)
+    return () => {
+      document.removeEventListener('visibilitychange', follow)
+      stop()
+    }
+  }, [])
+  return { state, lostAt }
+}
