@@ -1,0 +1,74 @@
+/* Rusticle design tokens, from boards DS-1 and DS-6.
+   light-dark(light, dark) follows the system theme. Dark is the primary design. */
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces and text */
+  --color-ground: light-dark(#F6F0E4, #17130F);
+  --color-surface: light-dark(#FFFBF2, #1F1A15);
+  --color-raised: light-dark(#EDE4D3, #28221B);      /* hovered and selected rows */
+  --color-line: light-dark(#D8CCB6, #3A3128);        /* decorative, never a control's only edge */
+  --color-border-field: light-dark(#857760, #7A6E5C);
+  --color-text: light-dark(#241D14, #F0E8DA);
+  --color-text-muted: light-dark(#5C5140, #B3A691);
+  --color-action: light-dark(#2A2118, #E8DCC6);      /* primary buttons, storage class icons */
+  --color-on-action: light-dark(#F6F0E4, #1A120B);
+  --color-brand: light-dark(#B04E1A, #E58A55);       /* never a status */
+  --color-scrim: rgb(0 0 0 / .6);
+
+  /* Status: full color for text and icon, 14% for fill, 55% for border */
+  --color-status-ok: light-dark(#2F6B1F, #A6D98F);
+  --color-status-warn: light-dark(#7A5600, #E8C468);
+  --color-status-danger: light-dark(#B3261E, #FF8F85);
+  --color-status-info: light-dark(#165F80, #8FC3D9);
+
+  /* File types: size breakdown only */
+  --color-type-raw: light-dark(#8A4F27, #D9A47A);
+  --color-type-jpg: light-dark(#2F5F8F, #7FA6C9);
+  --color-type-vid: light-dark(#5B4FA0, #A8A0D0);
+  --color-type-arc: light-dark(#66701F, #B5C27A);
+  --color-type-doc: light-dark(#9A4B6F, #C98FA8);
+  --color-type-aud: light-dark(#2F6F5E, #8FB3A3);
+  --color-type-oth: light-dark(#D8CCB6, #4A4034);
+
+  /* Type: size/line height, 1rem = 16px */
+  --font-serif: "Source Serif 4", Georgia, serif;
+  --font-sans: "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --type-display: 600 2.5rem/2.875rem var(--font-serif);     /* letter-spacing -0.01em */
+  --type-title: 600 1.375rem/1.75rem var(--font-serif);
+  --type-lead: 400 1.0625rem/1.625rem var(--font-sans);
+  --type-body: 400 .875rem/1.375rem var(--font-sans);
+  --type-label: 600 .8125rem/1.25rem var(--font-sans);
+  --type-button: 600 .875rem/1.25rem var(--font-sans);
+  --type-caption: 400 .75rem/1rem var(--font-sans);          /* smallest size allowed */
+  --type-overline: 500 .75rem/1rem var(--font-mono);         /* uppercase, letter-spacing .08em */
+  --type-data: 400 .8125rem/1.25rem var(--font-mono);        /* tabular figures */
+
+  /* Spacing */
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;   /* inside chips and fields */
+  --space-16: 16px;   /* between related controls */
+  --space-20: 20px;   /* panel padding */
+  --space-24: 24px;   /* between sections */
+  --space-32: 32px;
+  --space-40: 40px;   /* page padding */
+  --space-56: 56px;   /* between page columns */
+  --size-touch-min: 44px;
+  --size-page-max: 1280px;
+
+  /* Edges */
+  --radius-control: 2px;
+  --border-field: 1px solid var(--color-border-field);
+  --border-rule: 1px solid var(--color-line);
+  --border-active: 2px solid var(--color-brand);             /* current navigation item */
+  --focus-outline: 2px solid var(--color-text);              /* with outline-offset 2px */
+  --elevation-overlay: 0 12px 32px rgb(0 0 0 / .55);         /* dialogs and menus only */
+
+  /* Motion: make all of these instant under prefers-reduced-motion */
+  --motion-fast: 120ms ease-out;    /* hover and focus */
+  --motion-panel: 200ms ease-out;   /* dialogs, menus, menu button */
+  --motion-value: 400ms linear;     /* progress bar */
+  --motion-stripe: 1.2s linear;     /* repeating, progress unknown */
+}

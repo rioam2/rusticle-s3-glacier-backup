@@ -11,3 +11,7 @@ The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready
 ### Domain docs
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### UI design
+
+Before building or changing any screen, read `docs/design/README.md`: tokens, component rules, the boards for each ticket, and corrections where the boards are wrong.
