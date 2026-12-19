@@ -168,6 +168,7 @@ Two further choices by the owner are recorded with their alternatives in decisio
 86. As someone recovering, I want plans to stay paused until I resume them, so that empty or half-restored folders aren't recorded as good backups.
 87. As someone recovering, I want a checklist of every plan and remaining step, so that I can follow the process under stress.
 88. As someone resuming a plan, I want to be warned if many files are missing compared with the latest snapshot, so that I notice an incomplete restore.
+89. As a NAS owner, I want to see which folders and file types take the most space in a snapshot, so that I know why a plan is so big.
 
 ## Implementation Decisions
 
@@ -357,6 +358,7 @@ Recovery covers a lost NAS, a lost or damaged config folder, and a planned move 
 - Browsing uses metadata in the hot bucket and the local cache, so it needs no restore key.
 - The first time a snapshot is opened, its file listing is streamed to a temporary store on disk. Browsing and comparison read from there, so large listings never sit in memory. The store has a size limit and evicts the least recently used snapshot. **(call)**
 - Comparison uses path, size and modification time, not file contents. **(call)**
+- A size breakdown shows which folders and file types take the most space in a snapshot. It uses file sizes, not stored or billed size, and reads from the same temporary store, so it needs no restore key. It is also available as a table. **(call on details)**
 
 ### Storage and cost
 
@@ -455,7 +457,7 @@ Good tests here check what a user or AWS would observe, not internal structure.
 
 ## Out of Scope
 
-- Visual design and choice of UI framework, which have their own session.
+- Visual design, which is in [docs/design](../design/README.md), and the choice of UI framework.
 - Storage other than AWS Glacier classes created by this project's Terraform, including S3 Standard.
 - Choosing a storage class by file size, pattern or single file within a plan.
 - More than one repository per storage class.
@@ -481,7 +483,7 @@ Version 1 keeps its full scope and is built in five milestones. The data model a
 2. New setup, several plans in one storage class, backup, alerts, the settings copy and the Unraid template.
 3. Maintenance, protecting and deleting snapshots, restore of whole snapshots with bundled prices, recovery, connecting an existing repository, and stopping containers.
 4. Several storage classes, moving a subfolder and changing class.
-5. Browsing, restoring selected files, comparison, storage and cost.
+5. Browsing, the size breakdown, restoring selected files, comparison, storage and cost.
 
 Setup choices stay hidden until they are built.
 
