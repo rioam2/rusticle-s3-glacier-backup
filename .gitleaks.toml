@@ -4,7 +4,10 @@ useDefault = true
 [[rules]]
 id = "aws-account-id"
 description = "12-digit number that could be an AWS account ID. In examples, use 123456789012."
-regex = '''\b\d{4}-?\d{4}-?\d{4}\b'''
+# A run of exactly 12 digits. The scanner has no lookaround, so the pattern includes
+# the characters around the run, and skips documentation IDs that share one of them.
+# Not reported: a run between two of the letters a-f, because hex digests often hold one.
+regex = '''(?:^|\D)(?:123456789012\D)*(\d{4}-?\d{4}-?\d{4})(?:$|[^0-9a-f])|(?:^|[^0-9a-f])(?:123456789012\D)*(\d{4}-?\d{4}-?\d{4})[a-f]'''
 [[rules.allowlists]]
 description = "Account ID that AWS uses in its own documentation"
 regexes = ['''^123456789012$''']

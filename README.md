@@ -14,11 +14,18 @@ docker compose up --build --wait
 
 Open <http://localhost:8080>. If port 8080 is taken, put `RUSTICLE_PORT=8081` before the command. The page is only reachable from the same computer, because there is no sign-in yet.
 
+Inside the container the port is always 8080, and the image's health check uses it. Change the published port, not `-listen`.
+
 `docker compose down` stops it. Add `-v` to also delete its database.
 
 ## Upgrades
 
-Before changing the database, a new version copies it to `rusticle.db.v<number>.bak` in the config folder. An older version won't start on a database that a newer one has changed. To go back, stop Rusticle, replace `rusticle.db` with the copy and start the older version.
+Before changing the database, a new version copies it to `rusticle.db.v<number>.bak` in the config folder. An older version won't start on a database that a newer one has changed. To go back:
+
+1. Stop Rusticle.
+2. Remove `rusticle.db`, and `rusticle.db-journal`, `rusticle.db-wal` and `rusticle.db-shm` if they exist. After a crash, these can hold changes that would damage the restored copy.
+3. Rename the copy to `rusticle.db`.
+4. Start the older version.
 
 ## Develop and test
 
@@ -38,14 +45,14 @@ RUSTICLE_IMAGE=rusticle go test -tags container -count=1 -v .
 
 They check health, capabilities, idle memory (under 50 MB) and that an idle service writes nothing to disk.
 
-To run the service without Docker, use a rustic of at least 0.12:
+To run the service without Docker, use the pinned rustic, because Rusticle depends on that version's output:
 
 ```sh
 scripts/fetch-rustic.sh "$(go env GOOS)-$(go env GOARCH)" bin/rustic
 go run . -listen localhost:8080 -config ./config -rustic bin/rustic
 ```
 
-rustic's version and checksums are set only in [scripts/fetch-rustic.sh](scripts/fetch-rustic.sh).
+rustic's version and checksums are set in [scripts/fetch-rustic.sh](scripts/fetch-rustic.sh). The service and container tests also assert the version, so update them when you change it.
 
 ## License
 

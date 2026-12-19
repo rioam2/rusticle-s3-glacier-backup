@@ -37,14 +37,22 @@ func TestScan(t *testing.T) {
 		file, message string
 		rule          string // empty when the scan must pass
 	}{
-		"clean":                 {"arn:aws:iam::123456789012:root, someone@example.com", "docs: add example", ""},
-		"AWS key":               {"key = AKIA" + "Z7QX4M2NPL6RTVWB", "feat: add key", "aws-access-token"},
-		"private key":           {"-----BEGIN RSA " + "PRIVATE KEY-----\n" + strings.Repeat("MIIEpAIBAAKCAQEA7bq1\n", 8) + "-----END RSA " + "PRIVATE KEY-----", "feat: add key", "private-key"},
-		"account ID":            {"arn:aws:iam::" + accountID + ":root", "feat: add role", "aws-account-id"},
-		"account ID, dashes":    {"4827-" + "1059-" + "3364", "feat: add role", "aws-account-id"},
-		"account ID in message": {"nothing", "feat: use " + accountID, "aws-account-id"},
-		"email":                 {"someone" + "@" + "mail.test.org", "docs: add contact", "email-address"},
-		"personal path":         {"/Us" + "ers/someone/file", "docs: add path", "personal-path"},
+		"clean":                   {"arn:aws:iam::123456789012:root, someone@example.com", "docs: add example", ""},
+		"AWS key":                 {"key = AKIA" + "Z7QX4M2NPL6RTVWB", "feat: add key", "aws-access-token"},
+		"private key":             {"-----BEGIN RSA " + "PRIVATE KEY-----\n" + strings.Repeat("MIIEpAIBAAKCAQEA7bq1\n", 8) + "-----END RSA " + "PRIVATE KEY-----", "feat: add key", "private-key"},
+		"account ID":              {"arn:aws:iam::" + accountID + ":root", "feat: add role", "aws-account-id"},
+		"account ID, dashes":      {"4827-" + "1059-" + "3364", "feat: add role", "aws-account-id"},
+		"account ID, underscore":  {"account_" + accountID + "_prod", "feat: add role", "aws-account-id"},
+		"account ID, letters":     {"id" + accountID + "Prod", "feat: add role", "aws-account-id"},
+		"account ID, before hex":  {"x" + accountID + "a", "feat: add role", "aws-account-id"},
+		"account ID, second":      {"123456789012_" + accountID, "feat: add role", "aws-account-id"},
+		"account ID, allowed":     {accountID + " # gitleaks" + ":allow", "feat: add role", "aws-account-id"},
+		"allowed in message":      {"nothing", "feat: use " + accountID + " gitleaks" + ":allow", "aws-account-id"},
+		"longer and shorter runs": {accountID + "0 x" + accountID[:11] + "x", "docs: add numbers", ""},
+		"inside a hex digest":     {"sha256:9f" + accountID + "ab03", "chore: pin image", ""},
+		"account ID in message":   {"nothing", "feat: use " + accountID, "aws-account-id"},
+		"email":                   {"someone" + "@" + "mail.test.org", "docs: add contact", "email-address"},
+		"personal path":           {"/Us" + "ers/someone/file", "docs: add path", "personal-path"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := t.TempDir()

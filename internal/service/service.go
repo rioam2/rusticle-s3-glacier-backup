@@ -3,7 +3,6 @@ package service
 
 import (
 	"context"
-	"database/sql"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -18,7 +17,7 @@ import (
 )
 
 //go:embed web
-var files embed.FS
+var webFiles embed.FS
 
 // Options holds everything the service takes from outside, so tests can replace it.
 type Options struct {
@@ -30,16 +29,16 @@ type Options struct {
 
 // Service is a running service. Stop it with Close.
 type Service struct {
-	now    func() time.Time
-	rustic string // version
-	db     *sql.DB
-	ln     net.Listener
-	http   *http.Server
+	now           func() time.Time
+	rusticVersion string
+	db            *store
+	ln            net.Listener
+	http          *http.Server
 }
 
 // Start returns once the service accepts requests.
 func Start(ctx context.Context, o Options) (*Service, error) {
-	web, err := fs.Sub(files, "web")
+	web, err := fs.Sub(webFiles, "web")
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +48,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	}
 	// Some builds print "rustic 0.12.0" and others "rustic v0.12.0".
 	version := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(out)), "rustic "), "v")
-	s := &Service{now: o.Now, rustic: version}
+	s := &Service{now: o.Now, rusticVersion: version}
 	if s.db, err = openStore(o.ConfigDir); err != nil {
 		return nil, err
 	}
@@ -89,13 +88,9 @@ func ownSiteOnly(h http.Handler) http.Handler {
 
 // health only reads, so regular health checks let the disks sleep.
 func (s *Service) health(w http.ResponseWriter, r *http.Request) {
-	body := map[string]any{"status": "ok", "rustic": s.rustic, "time": s.now().UTC()}
+	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now().UTC()}
 	code := http.StatusOK
-	version, err := schemaVersion(s.db)
-	if err == nil && version == 0 {
-		err = errors.New("it is empty")
-	}
-	if err != nil {
+	if err := s.db.check(); err != nil {
 		body["status"], body["error"] = "unhealthy", "the database is damaged or can't be read: "+err.Error()
 		code = http.StatusServiceUnavailable
 	}

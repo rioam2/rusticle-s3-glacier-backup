@@ -145,7 +145,7 @@ func TestComposeService(t *testing.T) {
 	}
 
 	for range 500 {
-		for _, path := range []string{"/", "/app.js", "/api/health"} {
+		for _, path := range []string{"/", "/app.js", "/style.css", "/api/health"} {
 			res, err := http.Get(url + path)
 			if err != nil {
 				t.Fatal(err)
@@ -184,7 +184,7 @@ func TestDockerReportsUnhealthyService(t *testing.T) {
 	id := create(t, "--health-interval=1s", image(t))
 	docker(t, "start", id)
 	waitForHealth(t, id, "healthy")
-	inside(t, id, ": >/config/rusticle.db")
+	inside(t, id, "rm /config/rusticle.db")
 	waitForHealth(t, id, "unhealthy")
 }
 

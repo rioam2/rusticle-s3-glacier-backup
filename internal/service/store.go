@@ -17,8 +17,14 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+type store struct {
+	*sql.DB
+	path string
+	file os.FileInfo // the file that was opened
+}
+
 // openStore opens the database in the config folder and brings it up to date.
-func openStore(configDir string) (*sql.DB, error) {
+func openStore(configDir string) (*store, error) {
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -32,7 +38,28 @@ func openStore(configDir string) (*sql.DB, error) {
 	if err := migrate(db, path); err != nil {
 		return nil, errors.Join(fmt.Errorf("database %s: %w", path, err), db.Close())
 	}
-	return db, nil
+	file, err := os.Stat(path)
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return &store{db, path, file}, nil
+}
+
+// check only reads. SQLite keeps reading a file after it is deleted or replaced,
+// so the path must still lead to the file that was opened.
+func (s *store) check() error {
+	file, err := os.Stat(s.path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(file, s.file) {
+		return errors.New("the file was replaced while the service was running")
+	}
+	version, err := schemaVersion(s.DB)
+	if err == nil && version == 0 {
+		err = errors.New("it is empty")
+	}
+	return err
 }
 
 func migrate(db *sql.DB, path string) error {

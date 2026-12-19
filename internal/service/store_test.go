@@ -12,13 +12,19 @@ import (
 	"github.com/rioam2/rusticle-s3-glacier-backup/internal/service"
 )
 
-// edit changes a database file while no service uses it.
-func edit(t *testing.T, path, query string) {
+func openDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return db
+}
+
+// edit changes a database file while no service uses it.
+func edit(t *testing.T, path, query string) {
+	t.Helper()
+	db := openDB(t, path)
 	defer db.Close()
 	if _, err := db.Exec(query); err != nil {
 		t.Fatal(err)
@@ -27,10 +33,7 @@ func edit(t *testing.T, path, query string) {
 
 func schemaVersion(t *testing.T, path string) (v int) {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openDB(t, path)
 	defer db.Close()
 	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
 		t.Fatal(err)
@@ -63,10 +66,7 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)
 	}
-	copyDB, err := sql.Open("sqlite", copied)
-	if err != nil {
-		t.Fatal(err)
-	}
+	copyDB := openDB(t, copied)
 	defer copyDB.Close()
 	var word string
 	if err := copyDB.QueryRow("SELECT word FROM kept").Scan(&word); err != nil || word != "precious" {
@@ -121,16 +121,37 @@ func TestFailedCopyStopsTheUpgrade(t *testing.T) {
 	}
 }
 
-func TestDamagedDatabaseIsUnhealthy(t *testing.T) {
-	for name, content := range map[string][]byte{"overwritten": bytes.Repeat([]byte("x"), 4096), "emptied": nil} {
+func TestUnusableDatabaseIsUnhealthy(t *testing.T) {
+	overwrite := func(content []byte) func(string) error {
+		return func(path string) error { return os.WriteFile(path, content, 0o600) }
+	}
+	for name, breakIt := range map[string]func(path string) error{
+		"overwritten": overwrite(bytes.Repeat([]byte("x"), 4096)),
+		"emptied":     overwrite(nil),
+		"deleted":     os.Remove,
+		// The other file is a good database, but the service still has the old one open.
+		"replaced": func(path string) error {
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(path+".new", content, 0o600); err != nil {
+				return err
+			}
+			return os.Rename(path+".new", path)
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
 			configDir := t.TempDir()
 			url := start(t, configDir, newClock())
-			if err := os.WriteFile(filepath.Join(configDir, "rusticle.db"), content, 0o600); err != nil {
+			var h health
+			if code := getJSON(t, url+"/api/health", &h); code != 200 {
+				t.Fatalf("health = %d %+v before the damage", code, h)
+			}
+			if err := breakIt(filepath.Join(configDir, "rusticle.db")); err != nil {
 				t.Fatal(err)
 			}
 
-			var h health
 			if code := getJSON(t, url+"/api/health", &h); code != 503 || h.Status != "unhealthy" || h.Error == "" {
 				t.Errorf("health = %d %+v, want 503 unhealthy with an error", code, h)
 			}

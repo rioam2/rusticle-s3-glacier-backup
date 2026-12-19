@@ -2,8 +2,9 @@
 # Downloads the pinned rustic for a platform and prints nothing unless it fails.
 # Usage: fetch-rustic.sh <linux|darwin>-<amd64|arm64> <destination file>
 #
-# This is the only place the version and checksums are set. If a checksum changes
-# for the same version, find out why before updating it.
+# This sets the version and checksums. Tests also assert the version, so change it
+# there too. If a checksum changes for the same version, find out why before
+# updating it.
 set -eu
 
 version=0.12.0
