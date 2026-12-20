@@ -9,4 +9,4 @@ The container is always on, so idle memory must be low and must not grow. Rustic
 
 ## Consequences
 
-Progress and data are limited to what the CLI prints, so every rustic upgrade needs its output contract re-tested. Exit codes alone can't be trusted: rustic 0.12.0 exits with 0 when it is stopped partway through a backup, so success means the new snapshot exists.
+Progress and data are limited to what the CLI prints, so every rustic upgrade needs its output contract re-tested. Exit codes alone can't be trusted: rustic 0.12.0 exits with 0 when it is stopped partway through a backup or restore. A backup succeeded only if the new snapshot exists, and a restore only if rustic also printed `restore done`.

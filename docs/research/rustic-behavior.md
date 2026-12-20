@@ -24,17 +24,17 @@ It uses made-up data in a temporary folder, never contacts AWS, and fails if a r
 | Does each backup write one object under `snapshots/`? | Yes: one in the hot bucket and one in the cold |
 | Does rustic use lock files? | No. Rusticle alone must keep backups and prunes apart |
 
-## Contradictions with the spec
+## Corrections to the spec
 
-The spec and decision records are unchanged. These need a decision or a correction in [the design](../specs/2026-12-19-rusticle-design.md).
+These contradicted [the design](../specs/2026-12-19-rusticle-design.md), which has been corrected.
 
 1. **An interrupted upload does send some finished data again.** It affects "To verify early" item 7, "Maintenance" (pruning) and "Testing Decisions" (maintenance tests). A run stopped before its first index is saved keeps nothing.
-2. **"Pruning ignores data packs less than 30 days old" is not true of packs missing from the index.** They are deleted whatever their age. It affects "Maintenance". This costs no progress, because rustic can't reuse those packs.
-3. **A stopped restore also exits with 0.** The spec and [ADR 0001](../adr/0001-run-rustic-as-a-separate-program.md) say this only about backups. "Restores" has no rule for when a download counts as finished.
+2. **A 30-day pack age does not protect packs missing from the index.** They are deleted whatever their age. It affects "Maintenance". This costs no progress, because rustic can't reuse those packs.
+3. **A stopped restore also exits with 0.** The spec and [ADR 0001](../adr/0001-run-rustic-as-a-separate-program.md) said this only about backups. "Restores" now requires `restore done` as well.
 
 Two more results contradict nothing, but the design doesn't cover them:
 
-- **0.12 reads a file again when its inode number changes, and 0.11 did not.** It affects "Backups". See [Upgrading](#upgrading-from-011-upgrade).
+- **0.12 reads a file again when its inode number changes, and 0.11 did not.** It affects "Backups". The owner chose to keep this default rather than pass `--ignore-inode`. See [Upgrading](#upgrading-from-011-upgrade).
 - **A dry run creates the restore folder**, so an estimate leaves an empty folder behind unless it is given a temporary one. It affects "Restores".
 
 ## Pack lists for restores [pack_lists]
