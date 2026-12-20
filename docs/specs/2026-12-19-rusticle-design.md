@@ -270,7 +270,7 @@ Across the whole install:
 
 - Weekly by default, for each repository in use, one after another: look for overwritten files, apply each plan's retention, remove unused data, then check integrity. A failure stops the remaining steps for that repository but not for the others. **(call)**
 - **Overwritten files.** Apart from the config file, the names of repository files come from their contents, so a file should never be replaced by a different one. Maintenance lists object versions in the hot and cold buckets. If a file's current version differs in size or checksum from its oldest remaining version, the run fails, the repository is shown as unhealthy and the alert links to the rollback guide. An identical upload sent again doesn't count. This catches a stolen key, not a compromised container.
-- Pruning ignores data packs less than 30 days old. Otherwise it discards the progress of an interrupted upload: in a test with rustic 0.12.0, the next backup then uploaded everything again. Some unused data is billed a little longer as a result.
+- Pruning keeps data packs that are less than 30 days old and in a saved index. Otherwise it discards the progress of an interrupted upload: in a test with rustic 0.12.0, the next backup then uploaded everything again. Packs missing from the index are deleted whatever their age, which loses no progress because rustic can't reuse them. Some unused data is billed a little longer as a result.
 - A first upload can last longer than those 30 days. Pruning is therefore skipped in a storage class while an enabled plan there has an interrupted, failed or cancelled backup with no later success. The other steps still run. The UI shows the skip and its reason, and the user can prune anyway after a warning. **(call on cancelled backups)**
 - rustic first marks unused packs and deletes them in a later prune. Space is therefore released at least one maintenance run after a snapshot is deleted, and the UI's dates allow for that.
 - When a deletion is likely to exceed the mass-deletion alarm's threshold, the UI says that the alarm will probably follow, and when.
@@ -303,6 +303,7 @@ any state -> cancelled or failed
 - A restore reads one snapshot, so it covers one plan and one storage class. Folders split between plans need separate restores. **(call)**
 - The same restore key works for every storage class.
 - The restore key is held only in memory and passed to rustic through its environment. It is never written to the database or logs. On finish or cancel it is discarded, and the user is reminded to delete it in AWS.
+- **A download is finished only if rustic exits with 0 and prints `restore done`.** An exit code is not enough: rustic 0.12.0 also exits with 0 when a restore is stopped partway.
 - Each restore writes to a new subfolder named after the plan and time. A resumed restore continues in the same subfolder.
 - Cancelling keeps files already downloaded and explains that thaw charges already incurred cannot be undone.
 
@@ -437,7 +438,7 @@ Good tests here check what a user or AWS would observe, not internal structure.
 - **Failure tests.** A scripted stand-in for rustic covers a clean exit without a snapshot, warnings, a crash, running out of memory, cut-off output and a hang. None may be reported as healthy.
 - **Config folder tests.** Fill the config folder and make database writes fail before a run, during one and while containers are stopped. Check that no run starts unrecorded, containers restart, and the alert is still sent.
 - **File drop tests.** Remove part of a source and check for the warning, that retention stops, that a second backup with the same files missing doesn't clear it, and that changing folders or exclusions doesn't trigger it.
-- **Maintenance tests.** Overwrite files in both buckets and check that maintenance fails before retention, that an identical repeated upload passes, and that the check passes after a rollback. Interrupt an upload, age its packs past 30 days, and check that pruning is skipped and the next backup reuses them.
+- **Maintenance tests.** Overwrite files in both buckets and check that maintenance fails before retention, that an identical repeated upload passes, and that the check passes after a rollback. Interrupt an upload, age its packs past 30 days, and check that pruning is skipped and the next backup reuses those in a saved index.
 - **Health and alert table.** One table-driven test lists every unhealthy condition with its expected status and alert. It covers every alert event, missing and empty sources, a large drop in files, a missed-backup alarm that is off or unconfirmed, and failed alert delivery.
 - **Container tests.** Against the stand-in Docker endpoint, cover stop and restart order, shared networks, containers that were already stopped, the time limit, a failed backup, a failed restart, a normal shutdown mid-backup, and Docker becoming unavailable mid-run. One test runs against real Docker.
 - **Restore correctness.** Every restore test compares the result with a fixed set of awkward files: contents, owner, permissions, dates, links, sparse files and unusual names. A full disk and a pack that becomes unreadable midway are also tested.
@@ -497,7 +498,7 @@ These could change the design, so they come first in the build:
 4. Connecting a repository last written by rustic 0.11 does not cause a significant re-upload. The 0.12 release notes say file splitting changed in rare cases. If the re-upload turns out to be significant, return to the owner before building support for existing repositories, with the measured size and cost. **(call)**
 5. Idle memory is within target with the chosen libraries.
 6. rustic's S3 `throttle` option limits upload speed reliably. It exists in the source but has not been tested.
-7. An interrupted S3 upload resumes without sending finished data again, including after maintenance.
+7. An interrupted S3 upload resumes without sending again any data in a saved index, including after maintenance. rustic 0.12.0 saves an index every 5 minutes or 50,000 chunks, so newer data is sent again.
 8. Which S3 test server enforces Object Lock, versioning, archive storage classes and the key policies, and where its gaps are.
 9. rustic 0.12 accepts a past time for a backup, and groups both parents and retention by label alone.
 10. How rustic's peak memory grows with the number of chunks, up to at least 10 million, alone and with a backup, restore and listing together.
