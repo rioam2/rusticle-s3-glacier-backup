@@ -1,6 +1,6 @@
 # Rusticle
 
-Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: the container starts, shows its app frame and reports its health. It can't back anything up yet. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
+Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: you can set an admin password and sign in, but it can't back anything up yet. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
 
 Rusticle is an independent project. It is not affiliated with, or endorsed by, the rustic project.
 
@@ -12,11 +12,65 @@ You need Docker with Compose. You don't need an AWS account.
 docker compose up --build --wait
 ```
 
-Open <http://localhost:8080>. If port 8080 is taken, put `RUSTICLE_PORT=8081` before the command. The page is only reachable from the same computer, because there is no sign-in yet.
+Open `http://<address of your NAS>:8080`, or <http://localhost:8080> on the same computer. If port 8080 is taken, put `RUSTICLE_PORT=8081` before the command.
+
+The first page asks for a one-time code. It proves that you control the container, so nobody else on your network can claim the install. Find it in the log:
+
+```sh
+docker compose logs rusticle
+```
+
+Then choose the admin password. The code changes with each start until setup is finished, and is useless afterwards.
 
 Inside the container the port is always 8080, and the image's health check uses it. Change the published port, not `-listen`.
 
 `docker compose down` stops it. Add `-v` to also delete its database.
+
+## Keep it safe
+
+**Never expose Rusticle to the internet.** Don't forward its port on your router. To reach it from outside, use a VPN.
+
+**Plain HTTP can be read by others on your network**, including the admin password when you type it. Every page says so. Use HTTPS if you don't trust everyone on your network: put Rusticle behind a reverse proxy that has a certificate.
+
+Sessions end after 12 hours without activity and whenever Rusticle restarts. Five wrong codes or passwords in a row pause further attempts from that address for five minutes. Some Docker setups, such as Docker Desktop, hide the addresses of computers on your network. All of them then share one limit.
+
+### Reverse proxy
+
+Tell Rusticle the address of your proxy, as a list of addresses or networks separated by commas:
+
+```yaml
+services:
+  rusticle:
+    command: ["-trusted-proxies", "172.18.0.5"]
+```
+
+Rusticle then believes its `X-Forwarded-For` and `X-Forwarded-Proto` headers, which the proxy must set. Without this, all users share one limit on wrong passwords, and session cookies aren't limited to HTTPS. List only proxies: anyone else at a listed address could get around the limit.
+
+### The encryption key
+
+Rusticle encrypts the secrets it stores. It makes the key on first start, as `encryption.key` in the config folder, and only root can read it.
+
+**The limit of this default: anyone who copies the whole config folder has both the key and the secrets, and can decrypt them.** That includes backups of the config folder. To keep the key elsewhere, supply it as a Docker secret before the first start:
+
+```sh
+(umask 077 && openssl rand -base64 32 > /path/outside/the/config/folder/rusticle_key)
+```
+
+```yaml
+services:
+  rusticle:
+    command: ["-key-file", "/run/secrets/rusticle_key"]
+    secrets: [rusticle_key]
+secrets:
+  rusticle_key:
+    file: /path/outside/the/config/folder/rusticle_key
+```
+
+To move an existing install to a Docker secret, use the content of its `encryption.key` as the secret, then delete that file.
+
+Keep the key. Rusticle refuses to start if the key is missing or isn't the one its database was made with, and never replaces it, because the stored secrets would be lost.
+
+Some NAS disks, such as Unraid's flash drive, ignore file permissions. If others may be able to read `encryption.key`, Rusticle keeps running and says so in its log and under the bell.
 
 ## Upgrades
 
@@ -55,7 +109,7 @@ docker build -t rusticle .
 RUSTICLE_IMAGE=rusticle go test -tags container -count=1 -v .
 ```
 
-They check health, capabilities, idle memory (under 50 MB) and that an idle service writes nothing to disk.
+They check health, setup, sign-in, capabilities, idle memory (under 50 MB) and that an idle service writes nothing to disk.
 
 To run the service without Docker, use the pinned rustic, because Rusticle depends on that version's output:
 

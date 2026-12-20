@@ -11,8 +11,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,19 +27,31 @@ const updateInterval = 5 * time.Second
 
 // Options holds everything the service takes from outside, so tests can replace it.
 type Options struct {
-	Listen    string // host:port
-	ConfigDir string // holds the database
-	Rustic    string // rustic binary, as a path or a name on PATH
-	Now       func() time.Time
+	Listen         string // host:port
+	ConfigDir      string // holds the database
+	Rustic         string // rustic binary, as a path or a name on PATH
+	KeyFile        string // holds the encryption key; if empty, Rusticle makes one in ConfigDir
+	TrustedProxies Proxies
+	Now            func() time.Time
+	Log            *log.Logger
 }
 
 // Service is a running service. Stop it with Close.
 type Service struct {
 	now           func() time.Time
+	log           *log.Logger
 	rusticVersion string
+	setupCode     string // printed only while setup is unfinished, and never stored
+	proxies       Proxies
+	attempts      attempts
+	sessions      sessions
 	db            *store
+	vault         *vault
 	ln            net.Listener
 	http          *http.Server
+
+	mu      sync.Mutex
+	problem string // the last one that was logged
 }
 
 // Start returns once the service accepts requests.
@@ -55,25 +69,49 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	}
 	// Some builds print "rustic 0.12.0" and others "rustic v0.12.0".
 	version := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(out)), "rustic "), "v")
-	s := &Service{now: o.Now, rusticVersion: version}
+	s := &Service{
+		now: o.Now, log: o.Log, rusticVersion: version, setupCode: newSetupCode(), proxies: o.TrustedProxies,
+		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
+		sessions: sessions{now: o.Now, lastUsed: map[string]time.Time{}},
+	}
 	if s.db, err = openStore(o.ConfigDir); err != nil {
 		return nil, err
+	}
+	if s.vault, err = openVault(s.db, o.ConfigDir, o.KeyFile); err != nil {
+		return nil, errors.Join(err, s.db.Close())
+	}
+	hash, err := s.db.adminPassword()
+	if err != nil {
+		return nil, errors.Join(err, s.db.Close())
 	}
 	if s.ln, err = net.Listen("tcp", o.Listen); err != nil {
 		s.db.Close()
 		return nil, err
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/health", s.health)
+	if problem := s.vault.exposure(); problem != "" {
+		s.log.Print(problem)
+	}
+	if hash == "" {
+		s.log.Printf("To set up Rusticle, open its page and enter this one-time code: %s", s.setupCode)
+	}
+	signedIn := http.NewServeMux()
 	streams, endStreams := context.WithCancel(context.Background())
-	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) { s.events(w, r, streams.Done()) })
-	mux.Handle("GET /", http.FileServerFS(web))
+	signedIn.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) { s.events(w, r, streams.Done()) })
+	mux := http.NewServeMux()
+	mux.Handle("/api/", s.signedInOnly(signedIn))
+	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("GET /api/session", s.session)
+	mux.HandleFunc("POST /api/session", s.signIn)
+	mux.HandleFunc("DELETE /api/session", s.signOut)
+	mux.HandleFunc("POST /api/setup/code", s.checkCode)
+	mux.HandleFunc("POST /api/setup", s.setup)
+	mux.Handle("/", s.opensPage(http.FileServerFS(web)))
 	mux.Handle("GET /assets/", cacheForever(http.FileServerFS(web)))
-	s.http = &http.Server{Handler: ownSiteOnly(mux), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	s.http = &http.Server{Handler: ownSiteOnly(http.NewCrossOriginProtection().Handler(mux)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	s.http.RegisterOnShutdown(endStreams) // otherwise an open page holds up shutdown
 	go func() {
 		if err := s.http.Serve(s.ln); err != http.ErrServerClosed {
-			log.Fatalf("serve: %v", err)
+			s.log.Fatalf("serve: %v", err)
 		}
 	}()
 	return s, nil
@@ -93,10 +131,10 @@ func (s *Service) Close() error {
 	return errors.Join(err, s.db.Close())
 }
 
-// ownSiteOnly makes browsers refuse anything fetched from another site.
+// ownSiteOnly makes browsers refuse anything fetched from another site, and showing the UI inside one.
 func ownSiteOnly(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
 		h.ServeHTTP(w, r)
 	})
 }
@@ -109,26 +147,48 @@ func cacheForever(h http.Handler) http.Handler {
 	})
 }
 
-// state only reads, so regular checks let the disks sleep.
-func (s *Service) state() (body map[string]any, healthy bool) {
-	body = map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now().UTC()}
+// check only reads, so regular checks let the disks sleep. It logs a problem once.
+func (s *Service) check() (problem string) {
 	if err := s.db.check(); err != nil {
-		body["status"], body["error"] = "unhealthy", "the database is damaged or can't be read: "+err.Error()
-		return body, false
+		problem = "the database is damaged or can't be read: " + err.Error()
 	}
-	return body, true
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if problem != "" && problem != s.problem {
+		s.log.Printf("unhealthy: %s", problem)
+	}
+	s.problem = problem
+	return problem
 }
 
+// health is open to everyone, so the reason for a problem is only in the log and for a signed-in user.
 func (s *Service) health(w http.ResponseWriter, r *http.Request) {
-	body, healthy := s.state()
-	code := http.StatusOK
-	if !healthy {
-		code = http.StatusServiceUnavailable
+	if s.check() != "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unhealthy"})
+		return
 	}
-	writeJSON(w, code, body)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// events sends the current state at once and then regularly, until the page or the service closes.
+type attentionItem struct {
+	Title string `json:"title"`
+	Text  string `json:"text"`
+}
+
+func (s *Service) state() map[string]any {
+	attention := []attentionItem{}
+	if problem := s.vault.exposure(); problem != "" {
+		attention = append(attention, attentionItem{"The encryption key file is not private", problem})
+	}
+	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now().UTC(), "attention": attention}
+	if problem := s.check(); problem != "" {
+		body["status"], body["error"] = "unhealthy", problem
+	}
+	return body
+}
+
+// events sends the current state at once and then regularly, until the page closes, the
+// session ends or the service stops.
 func (s *Service) events(w http.ResponseWriter, r *http.Request, done <-chan struct{}) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
@@ -137,10 +197,12 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request, done <-chan str
 	tick := time.NewTicker(updateInterval)
 	defer tick.Stop()
 	for {
-		body, _ := s.state()
-		data, err := json.Marshal(body)
+		if signedIn, _ := s.sessions.check(sessionToken(r), false); !signedIn {
+			return
+		}
+		data, err := json.Marshal(s.state())
 		if err != nil {
-			log.Printf("live update: %v", err)
+			s.log.Printf("live update: %v", err)
 			return
 		}
 		out.SetWriteDeadline(time.Now().Add(10 * time.Second)) // ends streams to computers that vanished
@@ -160,6 +222,7 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request, done <-chan str
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(body)
 }

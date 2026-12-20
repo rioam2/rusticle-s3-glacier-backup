@@ -1,15 +1,20 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -59,19 +64,120 @@ func (c *clock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// start runs the real service on a free port until the test ends and returns its base URL.
-func start(t *testing.T, configDir string, c *clock) string {
+// instance is a running service, seen through one browser's cookies.
+type instance struct {
+	http.Client
+	url string
+	log *logBuffer
+}
+
+type logBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// start runs the real service on a free port until the test ends.
+func start(t *testing.T, o service.Options) *instance {
 	t.Helper()
-	s, err := service.Start(context.Background(), options(configDir, c))
-	if err != nil {
-		t.Fatal(err)
-	}
+	i, s := launch(t, o)
 	t.Cleanup(func() {
 		if err := s.Close(); err != nil {
 			t.Error(err)
 		}
 	})
-	return "http://" + s.Addr()
+	return i
+}
+
+// launch is start for tests that stop the service themselves.
+func launch(t *testing.T, o service.Options) (*instance, *service.Service) {
+	t.Helper()
+	i := &instance{log: &logBuffer{}}
+	i.Jar, _ = cookiejar.New(nil)
+	o.Log = log.New(i.log, "", 0)
+	s, err := service.Start(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.url = "http://" + s.Addr()
+	return i, s
+}
+
+// stranger is another browser on the same service.
+func (i *instance) stranger() *instance {
+	jar, _ := cookiejar.New(nil)
+	return &instance{Client: http.Client{Jar: jar}, url: i.url, log: i.log}
+}
+
+const password = "correct horse battery"
+
+// oneTimeCode is "" when the log has none.
+func (i *instance) oneTimeCode() string {
+	if m := regexp.MustCompile(`one-time code: (\S+)`).FindStringSubmatch(i.log.String()); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// claim finishes setup, which also signs in.
+func (i *instance) claim(t *testing.T) *instance {
+	t.Helper()
+	if a := i.send(t, "POST", "/api/setup", body{"code": i.oneTimeCode(), "password": password}); a.status != 204 {
+		t.Fatalf("claim = %+v", a)
+	}
+	return i
+}
+
+type body map[string]string
+
+type answer struct {
+	status              int
+	header              http.Header
+	State, Ended, Error string
+	Status              string
+	ReopensAt           time.Time
+}
+
+// send makes one API request. headers are name, value pairs.
+func (i *instance) send(t *testing.T, method, path string, b body, headers ...string) (a answer) {
+	t.Helper()
+	data, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(method, i.url+path, bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := 0; n < len(headers); n += 2 {
+		req.Header.Set(headers[n], headers[n+1])
+	}
+	if host := req.Header.Get("Host"); host != "" {
+		req.Host = host
+	}
+	res, err := i.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	a.status, a.header = res.StatusCode, res.Header
+	if strings.HasPrefix(res.Header.Get("Content-Type"), "application/json") {
+		if err := json.NewDecoder(res.Body).Decode(&a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return a
 }
 
 func options(configDir string, c *clock) service.Options {
@@ -80,18 +186,4 @@ func options(configDir string, c *clock) service.Options {
 
 func newClock() *clock {
 	return &clock{now: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)}
-}
-
-// getJSON decodes the response body and returns the HTTP status.
-func getJSON(t *testing.T, url string, body any) int {
-	t.Helper()
-	res, err := http.Get(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	if err := json.NewDecoder(res.Body).Decode(body); err != nil {
-		t.Fatal(err)
-	}
-	return res.StatusCode
 }

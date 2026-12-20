@@ -104,6 +104,14 @@ The password that encrypts the repositories. All repositories share it, except a
 **Admin password**:
 The password for signing in to the web UI. It is unrelated to the repository password.
 
+**One-time code**:
+The code in the container log that proves the person doing setup controls the container. It changes with each start and stops working once setup is finished.
+_Avoid_: Setup token, PIN
+
+**Encryption key**:
+The key that encrypts the secrets Rusticle stores, such as the backup key. It is a file in the config folder or a Docker secret, and has nothing to do with the repository password.
+_Avoid_: Secret key, master key
+
 **Settings block**:
 The non-secret text Terraform prints that tells Rusticle how to reach its repositories.
 

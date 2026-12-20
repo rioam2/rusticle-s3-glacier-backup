@@ -71,6 +71,8 @@ The boards show these wrongly or incompletely. Build the right-hand column.
 | E-2, E-2b | Webhook presets for ntfy and Discord | One documented JSON body, and no format choice |
 | E-2, E-2b | The settings block is TOML | It is versioned JSON, as on B-1 |
 | E-2, E-2b | A shorter list of alerts | Every event in the spec's [Alerts](../specs/2026-12-19-rusticle-design.md#alerts) section |
+| A-1 | No way to sign out on desktop | An account button beside the bell opens a small menu with "Signed in as admin" and Sign out. The phone keeps both in the menu under the mark, as on A-1p |
+| A-1, B-2 | Every ended session says it ended after 12 hours with no activity | Say so only if that is the reason. A restart also signs everyone out |
 | A-2b, C-2, DS-2 | A disabled plan is called "paused" | Say "disabled". A paused plan is one brought back by recovery |
 
 ## Screens still to design

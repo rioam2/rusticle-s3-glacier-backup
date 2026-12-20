@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'preact/hooks'
+import type { AttentionItem } from './frame'
+import { getSession, type Session } from './session'
 
 /** What the service reports about itself on /api/events. */
-export type ServiceState = { status: 'ok' | 'unhealthy'; rustic: string; error?: string }
+export type ServiceState = { status: 'ok' | 'unhealthy'; rustic: string; error?: string; attention: AttentionItem[] }
 
 // The service sends an update every 5 seconds, so this much silence means the connection broke.
 const silenceLimit = 12_000
@@ -11,14 +13,16 @@ const retryDelay = 2_000
  * Follows the service while the page is visible. Call it once per page: a browser allows
  * only six connections to one site over plain HTTP.
  * lostAt is when the last update came in, or null if none did.
+ * Updates also stop when the session ends, which only the service can tell from a lost connection.
  */
-export function useLive() {
+export function useLive(onSessionEnd: (session: Session) => void) {
   const [state, setState] = useState<ServiceState>()
   const [lostAt, setLostAt] = useState<Date | null>()
   useEffect(() => {
     let source: EventSource | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let last: Date | null = null
+    let left = false
     const stop = () => {
       clearTimeout(timer)
       source?.close()
@@ -29,6 +33,10 @@ export function useLive() {
       stop()
       setLostAt(last)
       timer = setTimeout(connect, retryDelay)
+      getSession().then((session) => {
+        // The banner needs a reason, also when another tab signed out and took the cookie along.
+        if (!left && session.state !== 'signedIn') onSessionEnd({ ended: 'unknown', ...session })
+      }, () => { /* still lost */ })
     }
     const expectUpdate = () => {
       clearTimeout(timer)
@@ -52,6 +60,7 @@ export function useLive() {
     follow()
     document.addEventListener('visibilitychange', follow)
     return () => {
+      left = true
       document.removeEventListener('visibilitychange', follow)
       stop()
     }

@@ -1,13 +1,14 @@
-import { AxeBuilder } from '@axe-core/playwright'
 import { expect, type Page } from '@playwright/test'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { expectAccessible } from './accessible'
 import { test } from './service'
 
 const phone = { width: 360, height: 740 }
 const focused = (page: Page) => page.locator(':focus')
 
 test('the app shows the service, and fetches nothing from other sites', async ({ page, service }) => {
+  await service.claim(page)
   const requests: string[] = []
   const complaints: string[] = []
   page.on('request', (r) => requests.push(r.url()))
@@ -32,18 +33,21 @@ test('the app shows the service, and fetches nothing from other sites', async ({
 })
 
 test('a lost connection is shown, and clears by itself', async ({ page, service }) => {
+  test.slow() // the page waits 12 seconds for an update before it calls the connection lost
+  await service.claim(page)
   await page.goto(service.url)
   const bell = page.getByRole('button', { name: 'Nothing needs attention' })
-  await expect(bell).toBeVisible()
-  await service.stop()
-  await expect(page.getByText(/Lost connection to Rusticle.*Showing what was on screen at/)).toBeVisible()
+  await expect(page.getByText('The service is running')).toBeVisible()
+  service.pause(true)
+  await expect(page.getByText(/Lost connection to Rusticle.*Showing what was on screen at/)).toBeVisible({ timeout: 15_000 })
   await expect(bell).toBeHidden()
-  await service.start()
+  service.pause(false)
   await expect(bell).toBeVisible({ timeout: 10_000 })
   await expect(page.getByText('Lost connection')).toBeHidden()
 })
 
 test('a hidden page closes its stream, and opens it again when shown', async ({ page, service }) => {
+  await service.claim(page)
   await page.goto(service.url)
   await expect(page.getByText('The service is running')).toBeVisible()
   const show = (visible: boolean) => page.evaluate((visible) => {
@@ -59,6 +63,7 @@ test('a hidden page closes its stream, and opens it again when shown', async ({ 
 })
 
 test('a damaged service asks for attention and takes focus', async ({ page, service }) => {
+  await service.claim(page)
   await page.goto(service.url)
   await expect(page.getByText('The service is running')).toBeVisible()
   rmSync(join(service.config, 'rusticle.db'))
@@ -69,12 +74,21 @@ test('a damaged service asks for attention and takes focus', async ({ page, serv
 test('the frame works by keyboard', async ({ page, service }) => {
   await page.goto(service.url + '/components.html')
   const order = ['Skip to content', 'Rusticle', 'Overview', 'Runs', 'Plans', 'Snapshots', 'Storage', 'Settings',
-    'Restore · Photos · thawing 58%', 'Needs attention: 1 item']
+    'Restore · Photos · thawing 58%', 'Needs attention: 1 item', 'Account']
   for (const name of order) {
     await page.keyboard.press('Tab')
     await expect(focused(page)).toHaveAccessibleName(name)
     await expect(focused(page)).toHaveCSS('outline-style', 'solid')
   }
+  const account = page.getByRole('dialog', { name: 'Account' })
+  await page.keyboard.press('Enter')
+  await expect(account).toContainText('Signed in as admin')
+  await page.keyboard.press('Tab')
+  await expect(focused(page)).toHaveText('Sign out')
+  await page.keyboard.press('Escape')
+  await expect(account).toBeHidden()
+  await expect(focused(page)).toHaveAccessibleName('Account')
+  await page.keyboard.press('Shift+Tab')
   const list = page.getByRole('dialog', { name: 'Needs attention' })
   await page.keyboard.press('Enter')
   await expect(list).toBeVisible()
@@ -161,19 +175,14 @@ test('reduced motion stops every animation', async ({ page, service }) => {
 for (const colorScheme of ['dark', 'light'] as const) {
   for (const [size, viewport] of Object.entries({ desktop: { width: 1280, height: 900 }, tablet: { width: 740, height: 900 }, phone })) {
     test(`accessible in ${colorScheme} on ${size}`, async ({ page, service }) => {
+      await service.claim(page)
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
       await page.setViewportSize(viewport)
       for (const path of ['/', '/components.html', '/components.html?frame=lost', '/components.html?frame=setup']) {
         await page.goto(service.url + path)
         await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
         if (path === '/') await expect(page.getByText('The service is running')).toBeVisible()
-        const { violations } = await new AxeBuilder({ page }).analyze()
-        expect(violations.map((v) => `${path} ${v.id}: ${v.nodes.map((n) => `${n.target} ${n.failureSummary}`).join('\n')}`)).toEqual([])
-        // Only a wide table may scroll sideways, inside its own box.
-        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width)
-        const small = await page.locator('button, a[href], select, label:has(input)').evaluateAll((all) =>
-          all.filter((e) => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height < 44 && !e.closest('tr') }).map((e) => e.outerHTML.slice(0, 120)))
-        expect(small, 'touch targets under 44px').toEqual([])
+        await expectAccessible(page)
       }
     })
   }
