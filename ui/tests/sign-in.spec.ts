@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type Page, type Route } from '@playwright/test'
 import { chmodSync } from 'node:fs'
 import { join } from 'node:path'
 import { expectAccessible } from './accessible'
@@ -95,6 +95,51 @@ test('too many wrong passwords pause sign-in until a stated time', async ({ page
   await expect(notice).toBeHidden()
 })
 
+test('a failed sign-out says so and can be tried again', async ({ page, service }) => {
+  await service.claim(page)
+  for (const [size, viewport] of Object.entries({ desktop: { width: 1280, height: 900 }, phone })) {
+    await page.setViewportSize(viewport)
+    await page.goto(service.url)
+    await expect(page.getByText('The service is running')).toBeVisible()
+    await button(page, size === 'phone' ? 'Menu' : 'Account').click()
+    for (const fail of [(route: Route) => route.fulfill({ status: 500 }), (route: Route) => route.abort()]) {
+      await page.route('**/api/session', fail)
+      await button(page, 'Sign out').click()
+      const error = page.getByRole('alert')
+      await expect(error).toContainText(/You are still signed in.*backups are not affected.*try again/)
+      await expect(error).toBeFocused()
+      await page.unroute('**/api/session')
+    }
+    await expectAccessible(page)
+    if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${size}-sign-out-failed.png`) })
+  }
+  await button(page, 'Sign out').click()
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+})
+
+test('opening and returning to the page are activity, and the check after a lost stream is not', async ({ page, service }) => {
+  await service.claim(page)
+  const asked: string[] = []
+  page.on('request', (r) => { if (r.url().includes('/api/session')) asked.push(new URL(r.url()).search) })
+  await page.goto(service.url)
+  await expect(page.getByText('The service is running')).toBeVisible()
+  expect(asked).toEqual([''])
+  const show = (visible: boolean) => page.evaluate((visible) => {
+    Object.defineProperty(document, 'hidden', { value: !visible, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, visible)
+  await show(false)
+  expect(asked).toEqual([''])
+  await show(true)
+  await expect.poll(() => asked).toEqual(['', ''])
+  await page.route('**/api/events', (route) => route.abort())
+  await show(false)
+  asked.length = 0
+  await show(true)
+  await expect.poll(() => asked).toContain('?passive')
+  expect(asked.filter((search) => search === '')).toHaveLength(1)
+})
+
 test('a restart signs out without blaming inactivity', async ({ page, service }) => {
   await service.claim(page)
   await page.goto(service.url)
@@ -137,7 +182,7 @@ test('setup finished elsewhere leads to sign in, and a changed code back to the 
   await other.close()
 })
 
-test('a encryption key that others can read needs attention', async ({ page, service }) => {
+test('an encryption key that others can read needs attention', async ({ page, service }) => {
   await service.claim(page)
   chmodSync(join(service.config, 'encryption.key'), 0o644)
   await page.goto(service.url)

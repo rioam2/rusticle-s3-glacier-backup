@@ -28,15 +28,18 @@ export function useLive(onSessionEnd: (session: Session) => void) {
       source?.close()
       source = undefined
     }
+    const checkSession = (passive: boolean) => {
+      getSession({ passive }).then((session) => {
+        // The banner needs a reason, also when another tab signed out and took the cookie along.
+        if (!left && session.state !== 'signedIn') onSessionEnd({ ended: 'unknown', ...session })
+      }, () => { /* still lost */ })
+    }
     // The browser's own retry gives up when a proxy answers with an error, so this one does it.
     const lost = () => {
       stop()
       setLostAt(last)
       timer = setTimeout(connect, retryDelay)
-      getSession().then((session) => {
-        // The banner needs a reason, also when another tab signed out and took the cookie along.
-        if (!left && session.state !== 'signedIn') onSessionEnd({ ended: 'unknown', ...session })
-      }, () => { /* still lost */ })
+      checkSession(true)
     }
     const expectUpdate = () => {
       clearTimeout(timer)
@@ -57,11 +60,15 @@ export function useLive(onSessionEnd: (session: Session) => void) {
       stop()
       if (!document.hidden) connect()
     }
+    const onVisibility = () => {
+      follow()
+      if (!document.hidden) checkSession(false) // returning to the page is activity
+    }
     follow()
-    document.addEventListener('visibilitychange', follow)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       left = true
-      document.removeEventListener('visibilitychange', follow)
+      document.removeEventListener('visibilitychange', onVisibility)
       stop()
     }
   }, [])

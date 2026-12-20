@@ -27,8 +27,14 @@ type vault struct {
 // openVault reads the encryption key from keyFile, or from the config folder if that is empty.
 // It makes a key only for a database that has never had one.
 func openVault(db *store, configDir, keyFile string) (*vault, error) {
+	// Under the write lock, so that two processes starting at once can't each make a key.
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var check []byte
-	err := db.QueryRow("SELECT value FROM secrets WHERE name = ?", keyCheck).Scan(&check)
+	err = tx.QueryRow("SELECT value FROM secrets WHERE name = ?", keyCheck).Scan(&check)
 	isNew := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !isNew {
 		return nil, err
@@ -43,7 +49,13 @@ func openVault(db *store, configDir, keyFile string) (*vault, error) {
 		text, err = createKey(keyFile)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("encryption key: %w; the stored secrets can't be read without it, so put the same key back", err)
+		advice := "the stored secrets can't be read without it, so put the same key back"
+		if isNew && v.generated != "" {
+			advice = "no secrets are stored yet; check that Rusticle can read and write the config folder, then start it again"
+		} else if isNew {
+			advice = "no secrets are stored yet, so make a key there with \"openssl rand -base64 32\", or leave out -key-file and Rusticle makes one in the config folder"
+		}
+		return nil, fmt.Errorf("encryption key: %w; %s", err, advice)
 	}
 	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(text)))
 	if err != nil || len(key) != 32 {
@@ -57,8 +69,10 @@ func openVault(db *store, configDir, keyFile string) (*vault, error) {
 		return nil, err
 	}
 	if isNew {
-		_, err = db.Exec("INSERT INTO secrets (name, value) VALUES (?, ?)", keyCheck, v.seal(keyCheck, nil))
-		return v, err
+		if _, err := tx.Exec("INSERT INTO secrets (name, value) VALUES (?, ?)", keyCheck, v.seal(keyCheck, nil)); err != nil {
+			return nil, err
+		}
+		return v, tx.Commit()
 	}
 	if _, err := v.open(keyCheck, check); err != nil {
 		return nil, fmt.Errorf("encryption key %s: it is not the key this database was made with, so the stored secrets can't be read; put the same key back", keyFile)
@@ -96,20 +110,20 @@ func (v *vault) open(name string, sealed []byte) ([]byte, error) {
 	return v.aead.Open(nil, nil, sealed, []byte(name))
 }
 
-// exposure says who else could read the key file, or "" if nobody can. It reads the
+// exposure says who else could read the key file, or nothing if nobody can. It reads the
 // file's real owner and mode, because some NAS filesystems accept changes but ignore them.
-func (v *vault) exposure() string {
+func (v *vault) exposure() (title, problem string) {
 	if v.generated == "" {
-		return ""
+		return "", ""
 	}
 	info, err := os.Stat(v.generated)
 	if err != nil {
-		return fmt.Sprintf("The encryption key file can't be checked: %v. Stored secrets stay usable until Rusticle restarts. Put the same file back first.", err)
+		return "The encryption key file can't be checked", fmt.Sprintf("The encryption key file can't be checked: %v. Stored secrets stay usable until Rusticle restarts. Put the same file back first.", err)
 	}
 	owner, want := int(info.Sys().(*syscall.Stat_t).Uid), os.Geteuid()
 	if owner == want && info.Mode().Perm()&0o077 == 0 {
-		return ""
+		return "", ""
 	}
-	return fmt.Sprintf("Others on this NAS may be able to read %s, which decrypts the stored secrets. It belongs to user %d with mode %04o, but should belong to user %d with mode 0600. Backups are not affected. "+
+	return "The encryption key file is not private", fmt.Sprintf("Others on this NAS may be able to read %s, which decrypts the stored secrets. It belongs to user %d with mode %04o, but should belong to user %d with mode 0600. Backups are not affected. "+
 		"Correct the owner and mode. If they don't change, the disk ignores them: move the config folder to another disk, or supply the key as a Docker secret.", v.generated, owner, info.Mode().Perm(), want)
 }

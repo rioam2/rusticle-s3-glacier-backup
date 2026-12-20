@@ -30,7 +30,7 @@ Inside the container the port is always 8080, and the image's health check uses 
 
 **Never expose Rusticle to the internet.** Don't forward its port on your router. To reach it from outside, use a VPN.
 
-**Plain HTTP can be read by others on your network**, including the admin password when you type it. Every page says so. Use HTTPS if you don't trust everyone on your network: put Rusticle behind a reverse proxy that has a certificate.
+**Plain HTTP can be read by others on your network**, including the admin password when you type it. Every page warns that it uses plain HTTP, but not about the password. Use HTTPS if you don't trust everyone on your network: put Rusticle behind a reverse proxy that has a certificate.
 
 Sessions end after 12 hours without activity and whenever Rusticle restarts. Five wrong codes or passwords in a row pause further attempts from that address for five minutes. Some Docker setups, such as Docker Desktop, hide the addresses of computers on your network. All of them then share one limit.
 

@@ -16,7 +16,7 @@ function App() {
   useEffect(load, [])
   if (session?.state === 'setup') return <Setup onDone={load} />
   if (session?.state === 'signedOut') return <SignIn ended={session.ended} onDone={load} />
-  if (session) return <Overview onSessionEnd={setSession} onSignOut={() => signOut().then(load)} />
+  if (session) return <Overview onSessionEnd={setSession} />
   return (
     <Frame>
       {failed
@@ -29,7 +29,12 @@ function App() {
   )
 }
 
-function Overview({ onSessionEnd, onSignOut }: { onSessionEnd: (session: Session) => void; onSignOut: () => void }) {
+function Overview({ onSessionEnd }: { onSessionEnd: (session: Session) => void }) {
+  const [signOutFailed, setSignOutFailed] = useState(false)
+  const onSignOut = () => {
+    setSignOutFailed(false) // so that a second failure is announced again
+    signOut().then(() => onSessionEnd({ state: 'signedOut' }), () => setSignOutFailed(true))
+  }
   const { state, lostAt } = useLive(onSessionEnd)
   const problem = state?.status === 'unhealthy'
     ? { title: 'Rusticle is unhealthy', text: `${state.error}. No backups exist yet, so none are affected. Check the container log.` }
@@ -39,6 +44,7 @@ function Overview({ onSessionEnd, onSignOut }: { onSessionEnd: (session: Session
       lostAt={lostAt} onSignOut={onSignOut}>
       <div class="flex flex-col gap-4">
         <h1>Overview</h1>
+        {signOutFailed && <Banner tone="danger" title="Rusticle could not sign you out" takeFocus>You are still signed in. Your stored backups are not affected. Check that the container is running and read its log, then try again.</Banner>}
         <p>Nothing is backed up yet, because this version can’t make backups. This page only shows that the service runs.</p>
         {problem
           ? <Banner tone="danger" title={problem.title} takeFocus>{problem.text}</Banner>

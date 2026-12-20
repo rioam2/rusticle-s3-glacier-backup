@@ -29,7 +29,8 @@ func openStore(configDir string) (*store, error) {
 		return nil, err
 	}
 	path := filepath.Join(configDir, "rusticle.db")
-	db, err := sql.Open("sqlite", path)
+	// Transactions take the write lock at once, and wait for another process that holds it.
+	db, err := sql.Open("sqlite", path+"?_txlock=immediate&_busy_timeout=5000")
 	if err != nil {
 		return nil, err
 	}

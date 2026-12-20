@@ -28,7 +28,7 @@ const updateInterval = 5 * time.Second
 // Options holds everything the service takes from outside, so tests can replace it.
 type Options struct {
 	Listen         string // host:port
-	ConfigDir      string // holds the database
+	ConfigDir      string // holds the database and, without KeyFile, the encryption key
 	Rustic         string // rustic binary, as a path or a name on PATH
 	KeyFile        string // holds the encryption key; if empty, Rusticle makes one in ConfigDir
 	TrustedProxies Proxies
@@ -41,7 +41,7 @@ type Service struct {
 	now           func() time.Time
 	log           *log.Logger
 	rusticVersion string
-	setupCode     string // printed only while setup is unfinished, and never stored
+	oneTimeCode   string // printed only while setup is unfinished, and never stored
 	proxies       Proxies
 	attempts      attempts
 	sessions      sessions
@@ -70,7 +70,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	// Some builds print "rustic 0.12.0" and others "rustic v0.12.0".
 	version := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(out)), "rustic "), "v")
 	s := &Service{
-		now: o.Now, log: o.Log, rusticVersion: version, setupCode: newSetupCode(), proxies: o.TrustedProxies,
+		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies,
 		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
 		sessions: sessions{now: o.Now, lastUsed: map[string]time.Time{}},
 	}
@@ -88,11 +88,11 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 		s.db.Close()
 		return nil, err
 	}
-	if problem := s.vault.exposure(); problem != "" {
+	if _, problem := s.vault.exposure(); problem != "" {
 		s.log.Print(problem)
 	}
 	if hash == "" {
-		s.log.Printf("To set up Rusticle, open its page and enter this one-time code: %s", s.setupCode)
+		s.log.Printf("To set up Rusticle, open its page and enter this one-time code: %s", s.oneTimeCode)
 	}
 	signedIn := http.NewServeMux()
 	streams, endStreams := context.WithCancel(context.Background())
@@ -105,7 +105,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	mux.HandleFunc("DELETE /api/session", s.signOut)
 	mux.HandleFunc("POST /api/setup/code", s.checkCode)
 	mux.HandleFunc("POST /api/setup", s.setup)
-	mux.Handle("/", s.opensPage(http.FileServerFS(web)))
+	mux.Handle("/", http.FileServerFS(web))
 	mux.Handle("GET /assets/", cacheForever(http.FileServerFS(web)))
 	s.http = &http.Server{Handler: ownSiteOnly(http.NewCrossOriginProtection().Handler(mux)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	s.http.RegisterOnShutdown(endStreams) // otherwise an open page holds up shutdown
@@ -177,8 +177,8 @@ type attentionItem struct {
 
 func (s *Service) state() map[string]any {
 	attention := []attentionItem{}
-	if problem := s.vault.exposure(); problem != "" {
-		attention = append(attention, attentionItem{"The encryption key file is not private", problem})
+	if title, problem := s.vault.exposure(); problem != "" {
+		attention = append(attention, attentionItem{title, problem})
 	}
 	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now().UTC(), "attention": attention}
 	if problem := s.check(); problem != "" {
@@ -197,7 +197,7 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request, done <-chan str
 	tick := time.NewTicker(updateInterval)
 	defer tick.Stop()
 	for {
-		if signedIn, _ := s.sessions.check(sessionToken(r), false); !signedIn {
+		if signedIn, _ := s.sessions.check(s.sessionToken(r)); !signedIn {
 			return
 		}
 		data, err := json.Marshal(s.state())

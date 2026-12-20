@@ -168,24 +168,24 @@ func TestSessionsEndAfterTwelveHoursWithoutActivity(t *testing.T) {
 	c := newClock()
 	i := start(t, options(t.TempDir(), c)).claim(t)
 	c.Advance(11 * time.Hour)
-	i.send(t, "GET", "/", nil) // opening the page is activity
+	i.send(t, "GET", "/api/session", nil) // what the page asks when it opens is activity
 	next := i.follow(t)
 	if _, ok := next(); !ok {
 		t.Fatal("no live update")
 	}
 	c.Advance(11 * time.Hour)
-	// Neither an open stream nor asking about the session keeps it alive.
+	// Neither an open stream nor the check after it stops keeps the session alive.
 	if _, ok := next(); !ok {
 		t.Fatal("signed out 11 hours after opening the page")
 	}
-	if a := i.send(t, "GET", "/api/session", nil); a.State != "signedIn" {
+	if a := i.send(t, "GET", "/api/session?passive", nil); a.State != "signedIn" {
 		t.Errorf("session = %+v after 11 hours", a)
 	}
 	c.Advance(time.Hour)
 	if u, ok := next(); ok {
 		t.Errorf("live update after 12 hours: %+v", u)
 	}
-	if a := i.send(t, "GET", "/api/session", nil); a.State != "signedOut" || a.Ended != "inactivity" {
+	if a := i.send(t, "GET", "/api/session?passive", nil); a.State != "signedOut" || a.Ended != "inactivity" {
 		t.Errorf("session = %+v after 12 hours", a)
 	}
 	if a := i.send(t, "GET", "/api/events", nil); a.status != 401 {
@@ -333,8 +333,25 @@ func TestCookieIsSecureBehindATrustedHTTPSProxy(t *testing.T) {
 			}
 			i := start(t, o).claim(t)
 			a := i.send(t, "POST", "/api/session", body{"password": password}, "X-Forwarded-Proto", c.proto)
-			if got := strings.Contains(a.header.Get("Set-Cookie"), "Secure"); a.status != 204 || got != c.want {
+			cookie := a.header.Get("Set-Cookie")
+			if got := strings.Contains(cookie, "Secure"); a.status != 204 || got != c.want {
 				t.Errorf("sign in = %+v, want secure = %v", a, c.want)
+			}
+			// Browsers refuse to replace a secure cookie over plain HTTP, so the two need different names.
+			name := "rusticle_session="
+			if c.want {
+				name = "__Host-rusticle_session="
+			}
+			if !strings.HasPrefix(cookie, name) {
+				t.Errorf("cookie = %q, want %s", cookie, name)
+			}
+			token, _, _ := strings.Cut(cookie, ";")
+			headers := []string{"X-Forwarded-Proto", c.proto, "Cookie", token}
+			if a := i.stranger().send(t, "GET", "/api/session", nil, headers...); a.State != "signedIn" {
+				t.Errorf("session = %+v with cookie %q", a, token)
+			}
+			if a := i.stranger().send(t, "DELETE", "/api/session", nil, headers...); !strings.HasPrefix(a.header.Get("Set-Cookie"), name+";") {
+				t.Errorf("sign out = %+v, want %s cleared", a, name)
 			}
 		})
 	}

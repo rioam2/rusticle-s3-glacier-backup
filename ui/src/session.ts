@@ -3,15 +3,16 @@ import { useState } from 'preact/hooks'
 /** ended is set when the browser still has a session that is over. "unknown" is often a restart. */
 export type Session = { state: 'setup' | 'signedOut' | 'signedIn'; ended?: 'inactivity' | 'unknown' }
 
-/** Asking does not count as activity, so it never keeps a session alive. */
-export async function getSession(): Promise<Session> {
-  const res = await fetch('/api/session', { signal: AbortSignal.timeout(10_000) })
+/** Asking counts as activity and keeps the session alive, unless it is passive: nobody opened or returned to the page. */
+export async function getSession({ passive = false } = {}): Promise<Session> {
+  const res = await fetch(passive ? '/api/session?passive' : '/api/session', { signal: AbortSignal.timeout(10_000) })
   if (!res.ok) throw new Error(`session: ${res.status}`)
   return res.json()
 }
 
 export async function signOut() {
-  await fetch('/api/session', { method: 'DELETE' })
+  const res = await fetch('/api/session', { method: 'DELETE', signal: AbortSignal.timeout(10_000) })
+  if (!res.ok) throw new Error(`sign out: ${res.status}`)
 }
 
 type Result = 'right' | 'wrong' | 'paused' | 'conflict' | 'failed'

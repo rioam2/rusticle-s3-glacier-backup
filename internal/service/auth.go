@@ -20,13 +20,12 @@ import (
 )
 
 const (
-	sessionCookie   = "rusticle_session"
 	sessionIdle     = 12 * time.Hour
 	minPasswordSize = 12 // characters; the setup page says so too
 )
 
-// newSetupCode returns 40 random bits in letters and digits that are hard to mix up.
-func newSetupCode() string {
+// newOneTimeCode returns 40 random bits in letters and digits that are hard to mix up.
+func newOneTimeCode() string {
 	const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 	b := make([]byte, 8)
 	rand.Read(b)
@@ -38,9 +37,9 @@ func newSetupCode() string {
 
 var typedCode = strings.NewReplacer("-", "", " ", "", "O", "0", "I", "1", "L", "1")
 
-func (s *Service) isSetupCode(typed string) bool {
+func (s *Service) isOneTimeCode(typed string) bool {
 	clean := func(code string) []byte { return []byte(typedCode.Replace(strings.ToUpper(code))) }
-	return subtle.ConstantTimeCompare(clean(typed), clean(s.setupCode)) == 1
+	return subtle.ConstantTimeCompare(clean(typed), clean(s.oneTimeCode)) == 1
 }
 
 // hashing lets one password be hashed at a time, because each takes 19 MiB.
@@ -105,8 +104,17 @@ func (s *sessions) end(token string) {
 	delete(s.lastUsed, token)
 }
 
-// check also says whether a session that is over ended by inactivity. Only active use keeps it alive.
-func (s *sessions) check(token string, active bool) (signedIn, inactive bool) {
+// keepAlive counts as activity, but doesn't bring back a session that is over.
+func (s *sessions) keepAlive(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if used, known := s.lastUsed[token]; known && s.now().Sub(used) < sessionIdle {
+		s.lastUsed[token] = s.now()
+	}
+}
+
+// check also says whether a session that is over ended by inactivity.
+func (s *sessions) check(token string) (signedIn, inactive bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	used, known := s.lastUsed[token]
@@ -116,14 +124,19 @@ func (s *sessions) check(token string, active bool) (signedIn, inactive bool) {
 	if s.now().Sub(used) >= sessionIdle {
 		return false, true
 	}
-	if active {
-		s.lastUsed[token] = s.now()
-	}
 	return true, false
 }
 
-func sessionToken(r *http.Request) string {
-	c, err := r.Cookie(sessionCookie)
+// sessionCookie names the cookie. Browsers refuse to replace a secure cookie over plain HTTP, so HTTPS has its own.
+func (s *Service) sessionCookie(r *http.Request) string {
+	if s.proxies.https(r) {
+		return "__Host-rusticle_session"
+	}
+	return "rusticle_session"
+}
+
+func (s *Service) sessionToken(r *http.Request) string {
+	c, err := r.Cookie(s.sessionCookie(r))
 	if err != nil {
 		return ""
 	}
@@ -133,7 +146,11 @@ func sessionToken(r *http.Request) string {
 // signedInOnly guards the API. An open stream of live updates is not activity.
 func (s *Service) signedInOnly(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if signedIn, _ := s.sessions.check(sessionToken(r), r.URL.Path != "/api/events"); !signedIn {
+		token := s.sessionToken(r)
+		if r.URL.Path != "/api/events" {
+			s.sessions.keepAlive(token)
+		}
+		if signedIn, _ := s.sessions.check(token); !signedIn {
 			refuse(w, http.StatusUnauthorized, "sign in first")
 			return
 		}
@@ -141,23 +158,19 @@ func (s *Service) signedInOnly(h http.Handler) http.Handler {
 	})
 }
 
-// opensPage counts opening the page as activity.
-func (s *Service) opensPage(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.sessions.check(sessionToken(r), true)
-		h.ServeHTTP(w, r)
-	})
-}
-
-// session is what the page asks first. The page also asks when its live updates stop, so it is not activity.
+// session is what the page asks when someone opens it or returns to it, which is activity.
+// It adds "passive" when it asks by itself, because its live updates stopped.
 func (s *Service) session(w http.ResponseWriter, r *http.Request) {
 	hash, err := s.db.adminPassword()
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	token := sessionToken(r)
-	signedIn, inactive := s.sessions.check(token, false)
+	token := s.sessionToken(r)
+	if !r.URL.Query().Has("passive") {
+		s.sessions.keepAlive(token)
+	}
+	signedIn, inactive := s.sessions.check(token)
 	body := map[string]string{"state": "signedOut"}
 	switch {
 	case hash == "":
@@ -174,22 +187,28 @@ func (s *Service) session(w http.ResponseWriter, r *http.Request) {
 
 // checkCode lets the page move past its first step. Only setup itself counts.
 func (s *Service) checkCode(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Code string }
-	if readJSON(w, r, &in) && s.unclaimed(w) && s.attempt(w, r, func() (bool, error) { return s.isSetupCode(in.Code), nil }) {
+	if _, ok := s.readCode(w, r); ok {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-func (s *Service) setup(w http.ResponseWriter, r *http.Request) {
+// readCode returns the password sent along with the right one-time code. It answers the request unless ok.
+func (s *Service) readCode(w http.ResponseWriter, r *http.Request) (password string, ok bool) {
 	var in struct{ Code, Password string }
-	if !readJSON(w, r, &in) || !s.unclaimed(w) || !s.attempt(w, r, func() (bool, error) { return s.isSetupCode(in.Code), nil }) {
+	ok = readJSON(w, r, &in) && s.unclaimed(w) && s.attempt(w, r, func() (bool, error) { return s.isOneTimeCode(in.Code), nil })
+	return in.Password, ok
+}
+
+func (s *Service) setup(w http.ResponseWriter, r *http.Request) {
+	password, ok := s.readCode(w, r)
+	if !ok {
 		return
 	}
-	if utf8.RuneCountInString(in.Password) < minPasswordSize {
+	if utf8.RuneCountInString(password) < minPasswordSize {
 		refuse(w, http.StatusBadRequest, fmt.Sprintf("the admin password needs at least %d characters", minPasswordSize))
 		return
 	}
-	created, err := s.db.createAdmin(hashPassword(in.Password))
+	created, err := s.db.createAdmin(hashPassword(password))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -221,19 +240,19 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) startSession(w http.ResponseWriter, r *http.Request) {
-	s.sessions.end(sessionToken(r))
+	s.sessions.end(s.sessionToken(r))
 	s.setCookie(w, r, http.Cookie{Value: s.sessions.start()})
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Service) signOut(w http.ResponseWriter, r *http.Request) {
-	s.sessions.end(sessionToken(r))
+	s.sessions.end(s.sessionToken(r))
 	s.setCookie(w, r, http.Cookie{MaxAge: -1})
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Service) setCookie(w http.ResponseWriter, r *http.Request, c http.Cookie) {
-	c.Name, c.Path, c.HttpOnly, c.SameSite, c.Secure = sessionCookie, "/", true, http.SameSiteStrictMode, s.proxies.https(r)
+	c.Name, c.Path, c.HttpOnly, c.SameSite, c.Secure = s.sessionCookie(r), "/", true, http.SameSiteStrictMode, s.proxies.https(r)
 	http.SetCookie(w, &c)
 }
 
