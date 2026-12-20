@@ -33,8 +33,8 @@ It uses made-up data in a temporary folder, never contacts AWS, and prints one r
 | | |
 |---|---|
 | rustic | 0.12.0, official release builds (darwin arm64 and linux arm64), checked against the pinned checksums |
-| Mac | Apple M1 Pro, 10 cores, 16 GB, macOS 26.4.1 |
-| Container | Docker Desktop (engine 29.9.3), Linux 7.0.14 (cgroup v2), 10 CPUs, 8 GB for all containers, `alpine:3.23`, arm64 |
+| Measured system | One Apple M1 Pro Mac: 10 cores, 16 GB, macOS 26.4.1, with Docker Desktop (engine 29.9.3). Every measurement here ran on it, either directly ("macOS") or in a container |
+| Container | In the measured system's Docker VM: Linux 7.0.14 (cgroup v2), 10 CPUs, 8 GB for all containers, `alpine:3.23`, arm64 |
 | Container limit | `docker run -m <limit> --memory-swap <limit>`: no swap. A run starts with an empty page cache. Default: no CPU limit |
 | Repository | A local folder, not S3. `RUSTIC_NO_CACHE=true`, password from the environment, no profile |
 | Small chunks | `--set-chunk-size 128B --set-chunk-min-size 64B --set-chunk-max-size 1KiB`: 190 bytes on average, so 10 million chunks are 2 GB of data |
@@ -138,7 +138,7 @@ How the limits were chosen:
 - Smaller repositories need less than 2 GB only if their files are small. A repository whose files are 1 GiB or more needs 1.3 GB for a restore at any size, so keep 2 GB. With 2 GiB files, a restore took 1.3 GB alone, and all three took 1.3 GB (2 GB limit, no kill, 3 runs).
 - If Rusticle ran one process at a time, 10 million chunks would need about 2.3 GB for a backup (2.2 GB measured with small chunks, plus about 100 MB) and about 2.9 GB for a restore (1.75 GB measured, plus about 1.2 GB). Both are **extrapolated**. The spec lets the read-only process wait if there is no room for it beside a backup and a restore, so a limit between these and the table's is workable at the cost of waiting.
 - 10 million chunks are 10 TiB at 1 MiB, but the average chunk on random data was 1.5 to 1.65 MiB, which would make it 15 to 16 TiB. The table uses the spec's 1 MiB, which gives more chunks and is the safer side.
-- No test limit went above 4 GB, because Docker had 8 GB for the whole Mac. The 6 GB figure is built from two measured parts, not measured.
+- No test limit went above 4 GB, because Docker had 8 GB on the measured system. The 6 GB figure is built from two measured parts, not measured.
 
 ## How the small chunks map to real sizes
 
@@ -161,7 +161,7 @@ How the limits were chosen:
 
 One row per measurement. The c3 rows combine runs at 9.95 and 10.05 million chunks. For the k cells, the backups of 1,024 and 4,096 MiB had no new data and are left out. "Cell" is explained under [Cells](#cells). Memory is in MB. "Each process" shows the peak of each process when several ran together.
 
-### On this Mac (macOS, no limit)
+### On the measured system, directly (macOS, no limit)
 
 | Cell | Scenario | Runs | Sum of process peaks (MB) | Each process (MB) | Peak footprint, sum (MB) |
 |---|---|---|---|---|---|
@@ -221,7 +221,7 @@ One row per measurement. The c3 rows combine runs at 9.95 and 10.05 million chun
 | s | snapshots-3000 | 1 | 155 |  | 147 |
 | s | backup-3000 | 1 | 183 |  | 175 |
 
-### In a Linux container with a memory limit
+### In a Linux container on the measured system, with a memory limit
 
 | Cell | Limit | Scenario | Runs | Sum of process peaks (MB) | Each process (MB) | Container, without cache (MB) | Container peak with cache (MB) | Killed |
 |---|---|---|---|---|---|---|---|---|
