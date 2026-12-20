@@ -408,8 +408,8 @@ Recovery covers a lost NAS, a lost or damaged config folder, and a planned move 
 ### Low memory
 
 - **Target: under 50 MB of resident memory at idle**, measured for the service process after it has completed runs and served the UI. This is an estimate to be confirmed early in the build. If it can't be met, return to the owner.
-- rustic's memory during a run is separate, depends on repository size, and is documented. In tests on a Mac with local storage, peak memory was 168 to 203 MB for 50,000 small files and 235 to 296 MB for 200,000. Those tests did not vary the amount of data. rustic's chunks average 1 MiB, so 10 TB is about 10 million of them, and memory is expected to grow with that number.
-- The Compose example sets a 2 GB container memory limit, to be confirmed with a million files, with several repository sizes, and with a restore and a snapshot listing running beside a backup. The docs give the limit needed for each repository size. If memory runs out, rustic is stopped before the service, and the run says why it failed.
+- rustic's memory during a run is separate, depends on repository size, and is documented. In tests on a Mac with local storage, peak memory was 168 to 203 MB for 50,000 small files and 235 to 296 MB for 200,000. rustic's chunks average 1 MiB, so 10 TB is about 10 million of them. With rustic 0.12.0, memory grew in a straight line with the number of chunks, by about 176 to 225 bytes per chunk up to 10 million, and by about 140 bytes per file above 100,000 files for restores and estimates. See [rustic's memory](../research/rustic-memory.md).
+- The Compose example sets a 2 GB container memory limit. It was measured to hold for a repository of up to about 1 million chunks (about 1 TB), with a backup, a restore and a read-only process running together. Larger repositories need about 3 GB at 3 million chunks and about 6 GB at 10 million; both are extrapolated. The docs give the limit needed for each repository size. If memory runs out, Linux may kill any rustic process with SIGKILL, so it gives no exit code of its own, and the run reports a probable out-of-memory failure. Which process is killed was not predictable in tests.
 - Logs, listings and API results are streamed or paged, and caches and queues have fixed limits.
 - Live updates stop when no browser is connected.
 - Between scheduled work, such as runs and the daily AWS refresh, nothing is written to disk, so NAS drives can sleep.
@@ -501,7 +501,7 @@ These could change the design, so they come first in the build:
 7. An interrupted S3 upload resumes without sending again any data in a saved index, including after maintenance. rustic 0.12.0 saves an index every 5 minutes or 50,000 chunks, so newer data is sent again.
 8. Which S3 test server enforces Object Lock, versioning, archive storage classes and the key policies, and where its gaps are.
 9. rustic 0.12 accepts a past time for a backup, and groups both parents and retention by label alone.
-10. How rustic's peak memory grows with the number of chunks, up to at least 10 million, alone and with a backup, restore and listing together.
+10. How rustic's peak memory grows with the number of chunks, up to at least 10 million, alone and with a backup, restore and listing together. Measured with rustic 0.12.0 on local folders: linear with chunks, and 10 million small chunks needed a 4 GB limit for all three together.
 11. rustic reports the unused data left in partly used packs in a form Rusticle can read.
 
 ### Left to the builder
