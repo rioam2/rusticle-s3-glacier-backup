@@ -30,10 +30,15 @@ export function useLive(onSessionEnd: (session: Session) => void) {
       source = undefined
     }
     const checkSession = (passive: boolean) => {
-      getSession({ passive }).then((session) => {
-        // The banner needs a reason, also when another tab signed out and took the cookie along.
-        if (!left && session.state !== 'signedIn') onSessionEnd({ ended: 'unknown', ...session })
-      }, () => { /* still lost */ })
+      getSession({ passive }).then(
+        (session) => {
+          // The banner needs a reason, also when another tab signed out and took the cookie along.
+          if (!left && session.state !== 'signedIn') onSessionEnd({ ended: 'unknown', ...session })
+        },
+        () => {
+          /* still lost */
+        },
+      )
     }
     // The browser's own retry gives up when a proxy answers with an error, so this one does it.
     const lost = () => {

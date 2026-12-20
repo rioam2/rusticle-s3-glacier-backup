@@ -48,7 +48,12 @@ export type Status = keyof typeof statuses
 export function StatusChip({ status, detail }: { status: Status; detail?: string }) {
   const { icon, tone, word } = statuses[status]
   const text = !detail ? word : status === 'waiting' ? `Waiting for ${detail}` : `${word} · ${detail}`
-  return <span class={`${chip} border-tone/55 bg-tone/14 pl-2 text-tone ${tones[tone]}`}><Icon name={icon} size={15} />{text}</span>
+  return (
+    <span class={`${chip} border-tone/55 bg-tone/14 pl-2 text-tone ${tones[tone]}`}>
+      <Icon name={icon} size={15} />
+      {text}
+    </span>
+  )
 }
 
 export function MetaChip({ children }: { children: ComponentChildren }) {
@@ -56,7 +61,11 @@ export function MetaChip({ children }: { children: ComponentChildren }) {
 }
 
 export function CountBadge({ children }: { children: ComponentChildren }) {
-  return <span class="inline-grid h-5 min-w-5 place-items-center rounded-control bg-info/14 px-1.5 type-caption font-semibold text-info">{children}</span>
+  return (
+    <span class="type-caption inline-grid h-5 min-w-5 place-items-center rounded-control bg-info/14 px-1.5 font-semibold text-info">
+      {children}
+    </span>
+  )
 }
 
 // Fastest to slowest to retrieve.
@@ -71,5 +80,10 @@ export type StorageClass = keyof typeof storageClasses
 /** A storage class icon never appears without the name. */
 export function StorageClassName({ of, size = 18 }: { of: StorageClass; size?: number }) {
   const { icon, name } = storageClasses[of]
-  return <span class="inline-flex items-center gap-2"><Icon name={icon} size={size} class="text-action" /><span>{name}</span></span>
+  return (
+    <span class="inline-flex items-center gap-2">
+      <Icon name={icon} size={size} class="text-action" />
+      <span>{name}</span>
+    </span>
+  )
 }

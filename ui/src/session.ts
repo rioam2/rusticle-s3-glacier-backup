@@ -35,7 +35,9 @@ export function useAttempts() {
         setPause({ reopens: new Date((await res.json()).reopensAt), minutes: Math.ceil(wait / 60_000) })
         setTimeout(() => setPause(undefined), wait)
       }
-    } catch { /* no answer */ }
+    } catch {
+      /* no answer */
+    }
     setFailed(result === 'failed')
     setBusy(false)
     return result

@@ -12,7 +12,9 @@ test('the app shows the service, and fetches nothing from other sites', async ({
   const requests: string[] = []
   const complaints: string[] = []
   page.on('request', (r) => requests.push(r.url()))
-  page.on('console', (m) => { if (m.type() === 'error') complaints.push(m.text()) })
+  page.on('console', (m) => {
+    if (m.type() === 'error') complaints.push(m.text())
+  })
   for (const path of ['/', '/components.html']) {
     await page.goto(service.url + path)
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
@@ -39,7 +41,9 @@ test('a lost connection is shown, and clears by itself', async ({ page, service 
   const bell = page.getByRole('button', { name: 'Nothing needs attention' })
   await expect(page.getByText('The service is running')).toBeVisible()
   service.pause(true)
-  await expect(page.getByText(/Lost connection to Rusticle.*Showing what was on screen at/)).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText(/Lost connection to Rusticle.*Showing what was on screen at/)).toBeVisible({
+    timeout: 15_000,
+  })
   await expect(bell).toBeHidden()
   service.pause(false)
   await expect(bell).toBeVisible({ timeout: 10_000 })
@@ -50,10 +54,11 @@ test('a hidden page closes its stream, and opens it again when shown', async ({ 
   await service.claim(page)
   await page.goto(service.url)
   await expect(page.getByText('The service is running')).toBeVisible()
-  const show = (visible: boolean) => page.evaluate((visible) => {
-    Object.defineProperty(document, 'hidden', { value: !visible, configurable: true })
-    document.dispatchEvent(new Event('visibilitychange'))
-  }, visible)
+  const show = (visible: boolean) =>
+    page.evaluate((visible) => {
+      Object.defineProperty(document, 'hidden', { value: !visible, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, visible)
   const closed = page.waitForEvent('requestfailed', (r) => r.url().endsWith('/api/events'))
   await show(false)
   await closed
@@ -73,8 +78,19 @@ test('a damaged service asks for attention and takes focus', async ({ page, serv
 
 test('the frame works by keyboard', async ({ page, service }) => {
   await page.goto(service.url + '/components.html')
-  const order = ['Skip to content', 'Rusticle', 'Overview', 'Runs', 'Plans', 'Snapshots', 'Storage', 'Settings',
-    'Restore · Photos · thawing 58%', 'Needs attention: 1 item', 'Account']
+  const order = [
+    'Skip to content',
+    'Rusticle',
+    'Overview',
+    'Runs',
+    'Plans',
+    'Snapshots',
+    'Storage',
+    'Settings',
+    'Restore · Photos · thawing 58%',
+    'Needs attention: 1 item',
+    'Account',
+  ]
   for (const name of order) {
     await page.keyboard.press('Tab')
     await expect(focused(page)).toHaveAccessibleName(name)
@@ -158,8 +174,13 @@ test('a refused form lists its errors and leads to each field', async ({ page, s
 test('no status but success and current data is green', async ({ page, service }) => {
   await page.goto(service.url + '/components.html')
   const green = await page.getByText('Healthy', { exact: true }).evaluate((e) => getComputedStyle(e).color)
-  const chips = page.locator('section', { has: page.getByRole('heading', { name: 'Status, chips' }) }).locator('span:has(> svg)')
-  const words = await chips.evaluateAll((all, green) => all.filter((e) => getComputedStyle(e).color === green).map((e) => e.textContent), green)
+  const chips = page
+    .locator('section', { has: page.getByRole('heading', { name: 'Status, chips' }) })
+    .locator('span:has(> svg)')
+  const words = await chips.evaluateAll(
+    (all, green) => all.filter((e) => getComputedStyle(e).color === green).map((e) => e.textContent),
+    green,
+  )
   expect(words).toEqual(['Succeeded', 'Healthy', 'Data current'])
 })
 
@@ -173,7 +194,11 @@ test('reduced motion stops every animation', async ({ page, service }) => {
 })
 
 for (const colorScheme of ['dark', 'light'] as const) {
-  for (const [size, viewport] of Object.entries({ desktop: { width: 1280, height: 900 }, tablet: { width: 740, height: 900 }, phone })) {
+  for (const [size, viewport] of Object.entries({
+    desktop: { width: 1280, height: 900 },
+    tablet: { width: 740, height: 900 },
+    phone,
+  })) {
     test(`accessible in ${colorScheme} on ${size}`, async ({ page, service }) => {
       await service.claim(page)
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
