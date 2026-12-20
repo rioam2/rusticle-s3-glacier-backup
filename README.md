@@ -1,6 +1,6 @@
 # Rusticle
 
-Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: the container starts, shows a placeholder page and reports its health. It can't back anything up yet. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
+Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: the container starts, shows its app frame and reports its health. It can't back anything up yet. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
 
 Rusticle is an independent project. It is not affiliated with, or endorsed by, the rustic project.
 
@@ -29,7 +29,19 @@ Before changing the database, a new version copies it to `rusticle.db.v<number>.
 
 ## Develop and test
 
-You need Go 1.27.4 or later, Git and curl. The tests start the real service and download the pinned rustic into `bin/` on first use.
+You need Go 1.27.4 or later, Node 24 or later, [pnpm](https://pnpm.io/installation) 12, Git and curl. The tests start the real service and download the pinned rustic into `bin/` on first use.
+
+Build the UI first, because it is embedded in the Go program:
+
+```sh
+cd ui
+pnpm install --frozen-lockfile
+pnpm run build       # into internal/service/web/dist
+pnpm run check       # types
+pnpm test            # browser tests, which need Google Chrome and build everything themselves
+```
+
+Then, from the top folder:
 
 ```sh
 go test ./...        # service and script tests
@@ -51,6 +63,12 @@ To run the service without Docker, use the pinned rustic, because Rusticle depen
 scripts/fetch-rustic.sh "$(go env GOOS)-$(go env GOARCH)" bin/rustic
 go run . -listen localhost:8080 -config ./config -rustic bin/rustic
 ```
+
+To see UI changes as you make them, leave that running and start `pnpm run dev` in `ui/`. Every shared component is shown in its states at `/components.html`.
+
+pnpm switches itself to the version and checksum pinned in `ui/package.json`. When you change that version, change the image in the `Dockerfile` too.
+
+[ui/pnpm-workspace.yaml](ui/pnpm-workspace.yaml) guards against hijacked packages: a version must be a week old, must not lose proof of origin, and can't run install scripts unless listed. If an install is refused, pick an older version. Add an exception only for an urgent security fix, for that exact version.
 
 rustic's version and checksums are set in [scripts/fetch-rustic.sh](scripts/fetch-rustic.sh). The service and container tests also assert the version, so update them when you change it.
 

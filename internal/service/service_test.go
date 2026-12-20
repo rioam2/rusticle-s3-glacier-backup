@@ -1,14 +1,20 @@
 package service_test
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"io"
-	"math"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rioam2/rusticle-s3-glacier-backup/internal/service"
 )
 
 type health struct {
@@ -34,75 +40,101 @@ func TestHealthReportsPinnedRusticAndServiceTime(t *testing.T) {
 	}
 }
 
-func TestPlaceholderPageLoadsNothingFromOtherSites(t *testing.T) {
+func TestPageAndItsAssetsAreServed(t *testing.T) {
 	url := start(t, t.TempDir(), newClock())
-
-	for path, want := range map[string]string{"/": "<h1>Rusticle</h1>", "/app.js": "/api/health", "/style.css": "color"} {
+	get := func(path string) (string, http.Header) {
 		res, err := http.Get(url + path)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer res.Body.Close()
 		body, err := io.ReadAll(res.Body)
-		res.Body.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.StatusCode != 200 || !strings.Contains(string(body), want) {
-			t.Errorf("GET %s = %d %s", path, res.StatusCode, body)
+		if res.StatusCode != 200 {
+			t.Errorf("GET %s = %d", path, res.StatusCode)
 		}
-		if strings.Contains(string(body), "//") {
-			t.Errorf("GET %s refers to another site:\n%s", path, body)
-		}
-		// The browser refuses anything the check above misses.
 		if csp := res.Header.Get("Content-Security-Policy"); csp != "default-src 'self'" {
 			t.Errorf("GET %s Content-Security-Policy = %q", path, csp)
+		}
+		return string(body), res.Header
+	}
+	page, header := get("/")
+	if c := header.Get("Cache-Control"); c != "" {
+		t.Errorf("the page is cached (%q), so an upgrade would not show", c)
+	}
+	assets := regexp.MustCompile(`"(/assets/[^"]+)"`).FindAllStringSubmatch(page, -1)
+	if len(assets) < 2 {
+		t.Fatalf("the page has no script and style:\n%s", page)
+	}
+	for _, m := range assets {
+		if _, header := get(m[1]); !strings.Contains(header.Get("Cache-Control"), "immutable") {
+			t.Errorf("%s is not cached", m[1])
 		}
 	}
 }
 
-func TestPageTextIsReadableInLightAndDark(t *testing.T) {
-	res, err := http.Get(start(t, t.TempDir(), newClock()) + "/style.css")
+func TestLiveUpdatesReportHealthAndEndWithTheService(t *testing.T) {
+	dir := t.TempDir()
+	s, err := service.Start(context.Background(), options(dir, newClock()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.Get("http://" + s.Addr() + "/api/events")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
-	css, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	colors := map[string][]string{}
-	for _, m := range regexp.MustCompile(`--color-([a-z-]+): light-dark\(#(\w{6}), #(\w{6})\)`).FindAllStringSubmatch(string(css), -1) {
-		colors[m[1]] = m[2:]
-	}
-	for _, text := range []string{"text", "text-muted", "status-ok", "status-danger"} {
-		for i, theme := range []string{"light", "dark"} {
-			if colors[text] == nil || colors["ground"] == nil {
-				t.Fatalf("style.css does not set %s and ground", text)
-			}
-			if c := contrast(t, colors[text][i], colors["ground"][i]); c < 4.5 {
-				t.Errorf("%s has contrast %.1f in %s, want at least 4.5", text, c, theme)
+	lines := bufio.NewScanner(res.Body)
+	next := func() (h health) {
+		t.Helper()
+		for lines.Scan() {
+			if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
+				if err := json.Unmarshal([]byte(data), &h); err != nil {
+					t.Fatal(err)
+				}
+				return h
 			}
 		}
+		t.Fatalf("the stream ended: %v", lines.Err())
+		return h
+	}
+	if h := next(); h.Status != "ok" || h.Rustic != "0.12.0" {
+		t.Errorf("first update = %+v, want the current state", h)
+	}
+	if err := os.Remove(filepath.Join(dir, "rusticle.db")); err != nil {
+		t.Fatal(err)
+	}
+	if h := next(); h.Status != "unhealthy" {
+		t.Errorf("update after the database was deleted = %+v", h)
+	}
+	began := time.Now()
+	if err := s.Close(); err != nil {
+		t.Errorf("close with an open page: %v", err)
+	}
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("an open page held up shutdown for %v", took)
 	}
 }
 
-// contrast is the WCAG 2 contrast ratio of two rrggbb colors.
-func contrast(t *testing.T, a, b string) float64 {
-	t.Helper()
-	luminance := func(hex string) float64 {
-		n, err := strconv.ParseUint(hex, 16, 32)
-		if err != nil {
-			t.Fatal(err)
-		}
-		linear := func(v uint64) float64 {
-			c := float64(v&0xff) / 255
-			if c <= 0.04045 {
-				return c / 12.92
-			}
-			return math.Pow((c+0.055)/1.055, 2.4)
-		}
-		return 0.2126*linear(n>>16) + 0.7152*linear(n>>8) + 0.0722*linear(n)
+// Browsers open spare connections, and Go's shutdown waits for their first request.
+func TestUnusedConnectionDoesNotFailShutdown(t *testing.T) {
+	t.Parallel()
+	s, err := service.Start(context.Background(), options(t.TempDir(), newClock()))
+	if err != nil {
+		t.Fatal(err)
 	}
-	x, y := luminance(a)+0.05, luminance(b)+0.05
-	return max(x, y) / min(x, y)
+	conn, err := net.Dial("tcp", s.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Connections are accepted in order, so this answer means the one above was too.
+	if code := getJSON(t, "http://"+s.Addr()+"/api/health", &health{}); code != 200 {
+		t.Fatalf("health = %d", code)
+	}
+	if err := s.Close(); err != nil {
+		t.Errorf("close: %v", err)
+	}
 }

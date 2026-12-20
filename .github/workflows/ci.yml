@@ -20,12 +20,23 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+        with:
+          working-directory: ui
+          runtime: node@24.24.0
+          require-lockfile: true # installs exactly what the lockfile lists
       - name: Scan for secrets and account IDs
         run: scripts/scan.sh
       - name: Check formatting
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: Build the UI
+        working-directory: ui
+        run: pnpm run check && pnpm run build
       - run: go vet -tags container ./...
       - run: go test -race -count=1 ./...
+      - name: Browser tests
+        working-directory: ui
+        run: pnpm test
 
   # Each image is built and checked on its own kind of processor.
   container:

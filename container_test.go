@@ -8,6 +8,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -144,8 +145,25 @@ func TestComposeService(t *testing.T) {
 		}
 	}
 
+	res, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"/", "/api/health"}
+	for _, m := range regexp.MustCompile(`"(/assets/[^"]+)"`).FindAllStringSubmatch(string(page), -1) {
+		paths = append(paths, m[1])
+	}
+	if len(paths) < 4 {
+		t.Fatalf("the page has no script and style:\n%s", page)
+	}
 	for range 500 {
-		for _, path := range []string{"/", "/app.js", "/style.css", "/api/health"} {
+		// Pages that come and go. The body is only closed, because a stream has no end.
+		for _, path := range append(paths, "/api/events") {
 			res, err := http.Get(url + path)
 			if err != nil {
 				t.Fatal(err)
