@@ -1,0 +1,8 @@
+# Guards against a hijacked package. pnpm also checks them against the lockfile on every install.
+minimumReleaseAge: 10080 # minutes: a version must be a week old, so a bad release is likely to be caught first
+trustPolicy: no-downgrade # refuse a version published with weaker proof of origin than an earlier one
+blockExoticSubdeps: true # only registry packages may be pulled in by other packages
+strictDepBuilds: true # an install script that isn't listed below fails the install
+allowBuilds:
+  fsevents: false # optional on macOS, and works without its script
+saveExact: true
