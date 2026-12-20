@@ -2,6 +2,8 @@
 
 Measured on 2026-12-20 and 2026-12-21 with **rustic 0.12.0**, the version pinned in [scripts/fetch-rustic.sh](../../scripts/fetch-rustic.sh). This answers "To verify early" item 10 in [the design](../specs/2026-12-19-rusticle-design.md) and ticket 5.
 
+**The measured system** is one Apple M1 Pro Mac (10 cores, 16 GB, macOS 26.4.1) running Docker Desktop (engine 29.9.3). Every measurement here ran on it, either directly ("macOS") or in a container.
+
 Run it again with:
 
 ```sh
@@ -33,7 +35,6 @@ It uses made-up data in a temporary folder, never contacts AWS, and prints one r
 | | |
 |---|---|
 | rustic | 0.12.0, official release builds (darwin arm64 and linux arm64), checked against the pinned checksums |
-| Measured system | One Apple M1 Pro Mac: 10 cores, 16 GB, macOS 26.4.1, with Docker Desktop (engine 29.9.3). Every measurement here ran on it, either directly ("macOS") or in a container |
 | Container | In the measured system's Docker VM: Linux 7.0.14 (cgroup v2), 10 CPUs, 8 GB for all containers, `alpine:3.23`, arm64 |
 | Container limit | `docker run -m <limit> --memory-swap <limit>`: no swap. A run starts with an empty page cache. Default: no CPU limit |
 | Repository | A local folder, not S3. `RUSTIC_NO_CACHE=true`, password from the environment, no profile |
