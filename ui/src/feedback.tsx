@@ -2,9 +2,8 @@ import type { ComponentChildren } from 'preact'
 import { useEffect, useId, useRef } from 'preact/hooks'
 import { Actions, Button } from './controls'
 import { Details } from './data'
-import css from './feedback.module.css'
 import { Icon } from './icons'
-import tones from './status.module.css'
+import { tones } from './status'
 
 const bannerIcons = { ok: 'check', info: 'info', warn: 'warning', danger: 'cross' } as const
 
@@ -18,12 +17,12 @@ export function Banner({ tone, title, children, actions, takeFocus }: {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => { if (takeFocus) ref.current?.focus() }, [takeFocus])
   return (
-    <div ref={ref} class={`${css.banner} ${tones[tone]}`} role={tone === 'danger' ? 'alert' : 'status'} tabIndex={takeFocus ? -1 : undefined}>
-      <Icon name={bannerIcons[tone]} size={20} />
-      <div>
-        <p class={css.title}>{title}</p>
-        {children && <div class={css.text}>{children}</div>}
-        {actions && <div class={css.bannerActions}><Actions>{actions}</Actions></div>}
+    <div ref={ref} class={`flex gap-3 rounded-control border border-tone/55 bg-tone/10 px-4 py-3.5 ${tones[tone]}`} role={tone === 'danger' ? 'alert' : 'status'} tabIndex={takeFocus ? -1 : undefined}>
+      <Icon name={bannerIcons[tone]} size={20} class="mt-px text-tone" />
+      <div class="min-w-0 flex-1">
+        <p class="font-semibold">{title}</p>
+        {children && <div class="wrap-anywhere text-muted">{children}</div>}
+        {actions && <div class="mt-3"><Actions>{actions}</Actions></div>}
       </div>
     </div>
   )
@@ -35,7 +34,7 @@ export function ErrorSummary({ title, errors }: { title: string; errors: { field
     <Banner tone="danger" title={title} takeFocus>
       <ul>
         {errors.map(({ fieldId, message }) => (
-          <li key={fieldId}><a class={css.errorLink} href={`#${fieldId}`} onClick={(e) => {
+          <li key={fieldId}><a class="inline-flex min-h-touch items-center underline" href={`#${fieldId}`} onClick={(e) => {
             e.preventDefault()
             document.getElementById(fieldId)?.focus()
           }}>{message}</a></li>
@@ -53,7 +52,13 @@ export function Dialog({ open, title, onClose, children }: { open: boolean; titl
     if (open) ref.current?.showModal()
     else ref.current?.close()
   }, [open])
-  return <dialog ref={ref} class={css.dialog} aria-labelledby={heading} onClose={onClose}><h2 id={heading}>{title}</h2>{children}</dialog>
+  return (
+    <dialog ref={ref} aria-labelledby={heading} onClose={onClose}
+      class="m-auto w-[620px] max-w-[calc(100vw-2*var(--space-12))] rounded-control border border-line bg-raised p-6 text-text shadow-overlay transition-panel backdrop:bg-scrim starting:open:opacity-0 [&>*+*]:mt-3">
+      <h2 id={heading}>{title}</h2>
+      {children}
+    </dialog>
+  )
 }
 
 /** Lists the consequences before the buttons. The safe button comes first and has the focus. */
@@ -77,8 +82,8 @@ export function ConfirmDialog({ open, title, consequences, children, note, keep,
     <Dialog open={open} title={title} onClose={onClose}>
       <Details rows={consequences} />
       {children}
-      <div class={css.confirm}>
-        {note && <span>{note}</span>}
+      <div class="flex flex-wrap items-center justify-end gap-3 border-t border-line pt-4">
+        {note && <span class="mr-auto text-muted">{note}</span>}
         <Button autoFocus onClick={onClose}>{keep}</Button>
         <Button kind="dangerFinal" busy={busy} disabledReason={disabledReason} onClick={onConfirm}>{action}</Button>
       </div>

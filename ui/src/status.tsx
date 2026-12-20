@@ -1,8 +1,18 @@
 import type { ComponentChildren } from 'preact'
 import { Icon, type IconName } from './icons'
-import css from './status.module.css'
 
 export type Tone = 'ok' | 'info' | 'warn' | 'danger' | 'muted'
+
+/** Sets the color that text-tone, bg-tone and border-tone use inside an element. */
+export const tones: Record<Tone, string> = {
+  ok: '[--tone:var(--color-status-ok)]',
+  info: '[--tone:var(--color-status-info)]',
+  warn: '[--tone:var(--color-status-warn)]',
+  danger: '[--tone:var(--color-status-danger)]',
+  muted: '[--tone:var(--color-text-muted)]',
+}
+
+const chip = 'inline-flex items-center gap-1.5 rounded-control border py-[3px] pr-2.5 type-label'
 
 type Look = { icon: IconName; tone: Tone; word: string }
 
@@ -38,15 +48,15 @@ export type Status = keyof typeof statuses
 export function StatusChip({ status, detail }: { status: Status; detail?: string }) {
   const { icon, tone, word } = statuses[status]
   const text = !detail ? word : status === 'waiting' ? `Waiting for ${detail}` : `${word} · ${detail}`
-  return <span class={`${css.chip} ${css.status} ${css[tone]}`}><Icon name={icon} size={15} />{text}</span>
+  return <span class={`${chip} border-tone/55 bg-tone/14 pl-2 text-tone ${tones[tone]}`}><Icon name={icon} size={15} />{text}</span>
 }
 
 export function MetaChip({ children }: { children: ComponentChildren }) {
-  return <span class={`${css.chip} ${css.meta}`}>{children}</span>
+  return <span class={`${chip} border-field pl-2.5 font-normal`}>{children}</span>
 }
 
 export function CountBadge({ children }: { children: ComponentChildren }) {
-  return <span class={css.count}>{children}</span>
+  return <span class="inline-grid h-5 min-w-5 place-items-center rounded-control bg-info/14 px-1.5 type-caption font-semibold text-info">{children}</span>
 }
 
 // Fastest to slowest to retrieve.
@@ -61,5 +71,5 @@ export type StorageClass = keyof typeof storageClasses
 /** A storage class icon never appears without the name. */
 export function StorageClassName({ of, size = 18 }: { of: StorageClass; size?: number }) {
   const { icon, name } = storageClasses[of]
-  return <span class={css.storageClass}><Icon name={icon} size={size} /><span>{name}</span></span>
+  return <span class="inline-flex items-center gap-2"><Icon name={icon} size={size} class="text-action" /><span>{name}</span></span>
 }

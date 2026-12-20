@@ -1,11 +1,10 @@
 import type { ComponentChildren } from 'preact'
 import { Button } from './controls'
-import css from './data.module.css'
 import { Icon, type IconName } from './icons'
 import { StatusChip, StorageClassName, type Status, type StorageClass } from './status'
 
 export function Panel({ children }: { children: ComponentChildren }) {
-  return <div class={css.panel}>{children}</div>
+  return <div class="rounded-control border border-line bg-surface p-5">{children}</div>
 }
 
 /** One plan, run or snapshot in a ruled list. margin is the note in the left column. */
@@ -13,11 +12,11 @@ export function LedgerEntry({ margin, title, status, meta, children }: {
   margin: ComponentChildren; title: string; status?: ComponentChildren; meta?: ComponentChildren; children?: ComponentChildren
 }) {
   return (
-    <article class={css.ledger}>
-      <div class={css.margin}>{margin}</div>
+    <article class="grid gap-x-5 gap-y-1 border-t border-line py-5 desktop:grid-cols-[132px_minmax(0,1fr)]">
+      <div class="pt-[3px] type-data text-muted">{margin}</div>
       <div>
-        <div class={css.ledgerHead}><h3>{title}</h3>{status}<span class={css.ledgerMeta}>{meta}</span></div>
-        {children && <p>{children}</p>}
+        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-2"><h3 class="mr-1.5">{title}</h3>{status}<span class="flex flex-wrap items-center gap-x-2.5 gap-y-2 desktop:ml-auto">{meta}</span></div>
+        {children && <p class="mt-2 text-muted [&_strong]:text-danger">{children}</p>}
       </div>
     </article>
   )
@@ -26,9 +25,9 @@ export function LedgerEntry({ margin, title, status, meta, children }: {
 /** Scrolls sideways in its own box when it is too wide. */
 export function Table({ label, columns, children }: { label: string; columns: string[]; children: ComponentChildren }) {
   return (
-    <div class={css.tableBox} role="region" aria-label={label} tabIndex={0}>
-      <table>
-        <thead><tr>{columns.map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
+    <div class="relative overflow-x-auto rounded-control border border-line bg-surface" role="region" aria-label={label} tabIndex={0}>
+      <table class="w-full min-w-[760px] tabular-nums [&_td]:h-13 [&_td]:px-3.5 [&_td]:py-2">
+        <thead><tr>{columns.map((c) => <th key={c} class="px-3.5 py-2.5 text-left type-overline text-muted" scope="col">{c}</th>)}</tr></thead>
         <tbody>{children}</tbody>
       </table>
     </div>
@@ -37,13 +36,27 @@ export function Table({ label, columns, children }: { label: string; columns: st
 
 /** The first cell holds the link, and the whole row can be clicked. */
 export function Row({ href, name, selected, children }: { href: string; name: string; selected?: boolean; children: ComponentChildren }) {
-  return <tr class={selected ? css.selected : undefined}><td><a href={href} aria-current={selected ? 'true' : undefined}>{name}</a></td>{children}</tr>
+  return (
+    <tr class={`relative border-t border-line transition-fast hover:bg-raised ${selected ? 'bg-raised' : ''}`}>
+      <td class={selected ? 'font-semibold shadow-[inset_2px_0_var(--color-action)]' : undefined}>
+        <a class="outline-none after:absolute after:inset-0 focus-visible:after:focus-ring focus-visible:after:-outline-offset-2"
+          href={href} aria-current={selected ? 'true' : undefined}>{name}</a>
+      </td>
+      {children}
+    </tr>
+  )
 }
 
 export function EmptyState({ icon = 'list', title, children, action }: {
   icon?: IconName; title: string; children: ComponentChildren; action?: ComponentChildren
 }) {
-  return <Panel><div class={css.empty}><Icon name={icon} size={28} /><h3>{title}</h3><p>{children}</p>{action}</div></Panel>
+  return (
+    <Panel>
+      <div class="flex flex-col items-center gap-2 py-3 text-center">
+        <Icon name={icon} size={28} class="text-action" /><h3>{title}</h3><p class="mb-1.5 max-w-[420px] text-muted">{children}</p>{action}
+      </div>
+    </Panel>
+  )
 }
 
 /** Without a percentage it shows stripes, and end should say how long it has taken. */
@@ -51,14 +64,14 @@ export function Progress({ label, percent, end, note }: { label: string; percent
   const known = percent !== undefined
   return (
     <div>
-      <div class={css.progressHead}><span class={css.data}>{label}</span><b>{known ? `${percent}%` : end}</b></div>
-      <div class={css.bar} role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
+      <div class="mb-1.5 flex justify-between gap-3"><span class="type-data">{label}</span><b>{known ? `${percent}%` : end}</b></div>
+      <div class="h-2.5 overflow-hidden rounded-control bg-line" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
         aria-valuetext={known ? undefined : 'Progress unknown'}>
-        <div class={known ? css.fill : css.stripes} style={{ width: known ? `${percent}%` : '100%' }} />
+        <div class={`h-full ${known ? 'bg-info transition-value' : 'stripes'}`} style={{ width: known ? `${percent}%` : '100%' }} />
       </div>
       {/* Announced at each tenth, because every change would be too much to listen to. */}
-      <span class="visually-hidden" role="status">{known && `${Math.floor(percent / 10) * 10}% done`}</span>
-      {note && <p class={css.note}>{note}</p>}
+      <span class="sr-only" role="status">{known && `${Math.floor(percent / 10) * 10}% done`}</span>
+      {note && <p class="mt-1.5 type-caption text-muted">{note}</p>}
     </div>
   )
 }
@@ -67,61 +80,77 @@ export function Progress({ label, percent, end, note }: { label: string; percent
 export function Stepper({ label, steps, current, icon = 'play' }: { label: string; steps: string[]; current: number; icon?: IconName }) {
   return (
     <div>
-      <ol class={css.stepper} aria-label={label}>
+      <ol class="flex flex-wrap gap-x-4 gap-y-1.5 max-desktop:hidden" aria-label={label}>
         {steps.map((step, i) => (
-          <li key={step} class={i < current ? css.done : i === current ? css.now : undefined} aria-current={i === current ? 'step' : undefined}>
-            {i <= current ? <Icon name={i < current ? 'check' : icon} /> : <span class={css.pending} />}
-            {step}{i < current && <span class="visually-hidden">, done</span>}
+          <li key={step} class={`flex items-center gap-1.5 ${i < current ? 'text-ok' : i === current ? 'font-semibold text-info' : 'text-muted'}`} aria-current={i === current ? 'step' : undefined}>
+            {i <= current ? <Icon name={i < current ? 'check' : icon} /> : <span class="m-px size-3.5 rounded-full border border-field" />}
+            {step}{i < current && <span class="sr-only">, done</span>}
           </li>
         ))}
       </ol>
-      <p class={css.stepCount}>Step {Math.min(current + 1, steps.length)} of {steps.length}: {steps[Math.min(current, steps.length - 1)]}</p>
-      <span class="visually-hidden" role="status">{current < steps.length ? `Now: ${steps[current]}` : 'All steps done'}</span>
+      <p class="text-muted desktop:hidden">Step {Math.min(current + 1, steps.length)} of {steps.length}: {steps[Math.min(current, steps.length - 1)]}</p>
+      <span class="sr-only" role="status">{current < steps.length ? `Now: ${steps[current]}` : 'All steps done'}</span>
     </div>
   )
 }
 
 /** Ruled rows of [name, value]. */
 export function Details({ rows }: { rows: [string, ComponentChildren][] }) {
-  return <dl class={css.details}>{rows.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+  return (
+    <dl>
+      {rows.map(([name, value]) => (
+        <div key={name} class="grid grid-cols-[minmax(100px,160px)_minmax(0,1fr)] gap-3 border-line py-2 not-first:border-t">
+          <dt class="text-muted">{name}</dt><dd class="wrap-anywhere">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  )
 }
 
 const checks = {
-  passed: { icon: 'check', look: css.done, word: 'Passed' },
-  checking: { icon: 'play', look: css.now, word: 'Checking…' },
-  waiting: { icon: 'unknown', look: undefined, word: 'Waiting' },
-  failed: { icon: 'cross', look: css.failed, word: 'Failed' },
+  passed: { icon: 'check', look: 'text-ok', word: 'Passed' },
+  checking: { icon: 'play', look: 'text-info', word: 'Checking…' },
+  waiting: { icon: 'unknown', look: '', word: 'Waiting' },
+  failed: { icon: 'cross', look: 'text-danger', word: 'Failed' },
 } as const
 
 export function Checklist({ label, items }: { label: string; items: { name: string; state: keyof typeof checks; detail?: string }[] }) {
   return (
-    <ul class={css.checklist} aria-label={label} aria-live="polite">
+    <ul aria-label={label} aria-live="polite">
       {items.map(({ name, state, detail }) => {
         const { icon, look, word } = checks[state]
-        return <li key={name}><span class={look}><Icon name={icon} size={18} /></span><span>{name}</span><span>{detail ? `${word}: ${detail}` : word}</span></li>
+        return (
+          <li key={name} class="flex min-h-10 flex-wrap items-center gap-x-2.5 border-t border-line py-2">
+            <Icon name={icon} size={18} class={look} /><span>{name}</span><span class="ml-auto text-muted">{detail ? `${word}: ${detail}` : word}</span>
+          </li>
+        )
       })}
     </ul>
   )
 }
 
+const logTones = { warn: 'text-warn', error: 'text-danger' }
+
 export type LogLine = { time: string; text: string; level?: 'warn' | 'error' }
 
 export function Log({ label, lines }: { label: string; lines: LogLine[] }) {
   return (
-    <div class={css.log} role="region" aria-label={label} tabIndex={0}>
+    <div class="max-h-[480px] overflow-auto rounded-control border border-line bg-ground p-3 type-data" role="region" aria-label={label} tabIndex={0}>
       {lines.map(({ time, text, level }, i) => (
-        <div key={i} class={level && css[level]}><span>{time}</span><span>{level && `${level.toUpperCase()} `}{text}</span></div>
+        <div key={i} class={`flex gap-3 ${level ? logTones[level] : ''}`}><span class="text-muted">{time}</span><span class="min-w-0 wrap-anywhere">{level && `${level.toUpperCase()} `}{text}</span></div>
       ))}
     </div>
   )
 }
 
+const shares: Record<StorageClass, string> = { instant: 'bg-action', flexible: 'bg-share-2', deep: 'bg-share-3' }
+
 /** Shares of a total by storage class. size is the text for bytes. */
 export function SplitBar({ parts }: { parts: { of: StorageClass; bytes: number; size: string }[] }) {
   return (
     <div>
-      <div class={css.split} aria-hidden="true">{parts.map((p) => <span key={p.of} class={css[p.of]} style={{ flexGrow: p.bytes }} />)}</div>
-      <dl class={css.splitRows}>{parts.map((p) => <div key={p.of}><dt><span class={`${css.swatch} ${css[p.of]}`} /><StorageClassName of={p.of} /></dt><dd>{p.size}</dd></div>)}</dl>
+      <div class="mb-2 flex h-2.5 gap-0.5" aria-hidden="true">{parts.map((p) => <span key={p.of} class={`min-w-0.5 ${shares[p.of]}`} style={{ flexGrow: p.bytes }} />)}</div>
+      <dl>{parts.map((p) => <div key={p.of} class="flex justify-between py-0.5"><dt class="flex items-center gap-2"><span class={`size-2.5 ${shares[p.of]}`} /><StorageClassName of={p.of} /></dt><dd class="type-data">{p.size}</dd></div>)}</dl>
     </div>
   )
 }
@@ -139,11 +168,11 @@ export function RemoteValue({ label, value, state, date, problem, onRefresh }: {
 }) {
   const detail = date && { current: undefined, stale: `from ${date}`, refreshing: undefined, unavailable: `last known ${date}` }[state]
   return (
-    <div class={css.remote}>
-      <p class={css.overline}>{label}</p>
-      <p class={css.value}>{value ?? 'Unknown'}</p>
+    <div class="flex flex-col items-start gap-2">
+      <p class="type-overline text-muted">{label}</p>
+      <p class="type-title font-mono font-normal">{value ?? 'Unknown'}</p>
       <p role="status"><StatusChip status={state} detail={detail} /></p>
-      {problem && <p class={css.note}>{problem}</p>}
+      {problem && <p class="type-caption text-muted">{problem}</p>}
       {state !== 'current' && (
         <Button icon="refresh" busy={state === 'refreshing'} onClick={onRefresh}>
           {{ stale: 'Refresh from AWS', refreshing: 'Refreshing', unavailable: 'Try again' }[state]}

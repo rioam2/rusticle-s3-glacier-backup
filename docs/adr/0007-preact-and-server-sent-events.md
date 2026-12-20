@@ -20,10 +20,12 @@ The server pushes live updates, such as run progress, logs and restore status, a
 
 Rules for the UI build:
 
-- Import `docs/design/tokens.css` directly, and style components with CSS modules, which Vite includes.
+- Style components with Tailwind utilities. The theme in `ui/src/base.css` is built from `docs/design/tokens.css` and removes Tailwind's own colors, sizes and breakpoints, so only token values have a class.
+- Spacing classes count in steps of 4px, so `p-4` is the 16px token. Text uses the `type-*` classes, one for each type token. `max-desktop:` is below 720px.
+- Write class names out in full. Tailwind doesn't find names that are put together from parts.
 - Bundle the fonts from the `@fontsource` packages `source-serif-4`, `ibm-plex-sans` and `ibm-plex-mono`. The `@fontsource-variable` packages use other family names, which don't match the tokens.
 - Set Vite's `build.assetsInlineLimit` to 0. Otherwise small icons become `data:` addresses, which the service's content security policy blocks.
-- Copy board markup into components, and replace its inline styles with the tokens.
+- Copy board markup into components, and replace its inline styles with these classes.
 
 Rules for live updates:
 

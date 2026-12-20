@@ -2,7 +2,6 @@ import type { ComponentChildren } from 'preact'
 import { useId, useRef, useState } from 'preact/hooks'
 import { Button } from './controls'
 import { Progress } from './data'
-import css from './frame.module.css'
 import { Icon, Mark, Wordmark, type IconName } from './icons'
 import { StatusChip, type Status } from './status'
 
@@ -33,6 +32,12 @@ type FrameProps = {
   children: ComponentChildren
 }
 
+const popover = 'absolute inset-auto my-2 w-[380px] max-w-[calc(100vw-2*var(--space-12))] rounded-control border border-line bg-raised text-text shadow-overlay '
+  + 'transition-panel starting:open:opacity-0 [position-area:block-end_span-inline-start] [position-try-fallbacks:flip-inline] '
+  + 'not-supports-[position-area:block-end]:top-15 not-supports-[position-area:block-end]:right-3'
+const popoverItem = 'flex gap-x-3 gap-y-2 border-t border-line px-4 py-3'
+const iconButton = 'relative size-touch cursor-pointer place-items-center rounded-control border transition-fast hover:bg-raised'
+
 const runIcons: Record<RunningItem['status'], IconName> = { running: 'play', thawing: 'droplet', stalled: 'pause' }
 
 export function Frame({ sections, current, attention, running, lostAt, plainHttp = location.protocol === 'http:', onSignOut, children }: FrameProps) {
@@ -41,37 +46,39 @@ export function Frame({ sections, current, attention, running, lostAt, plainHttp
   const id = useId()
   const lost = lostAt !== undefined
   return (
-    <div class={`${css.frame} ${menuOpen ? css.menuOpen : ''}`}>
-      <a class={css.skip} href={`#${id}-content`}>Skip to content</a>
-      <header class={css.top} onKeyDown={(e) => {
+    <div class="flex min-h-full flex-col">
+      <a class="absolute top-2 left-2 z-1 rounded-control bg-action px-4 py-3 type-button text-on-action underline not-focus:sr-only" href={`#${id}-content`}>Skip to content</a>
+      <header class="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-b border-line px-10 py-2.5 max-desktop:gap-2.5 max-desktop:px-3" onKeyDown={(e) => {
         if (e.key !== 'Escape' || !menuOpen) return
         setMenuOpen(false)
         menuButton.current?.focus()
       }}>
-        <button ref={menuButton} class={css.menuButton} type="button" aria-label="Menu" aria-expanded={menuOpen} aria-controls={`${id}-nav`}
+        <button ref={menuButton} class={`${iconButton} hidden max-desktop:grid ${menuOpen ? 'border-text' : 'border-field'}`} type="button" aria-label="Menu" aria-expanded={menuOpen} aria-controls={`${id}-nav`}
           onClick={() => setMenuOpen(!menuOpen)}><Mark open={menuOpen} /></button>
-        <a class={css.home} href="/"><Mark /><Wordmark /></a>
-        <nav id={`${id}-nav`} aria-label="Main" onClick={(e) => { if ((e.target as Element).closest('a')) setMenuOpen(false) }}>
-          <NavLinks items={sections} current={current} />
-          {onSignOut && <p class={css.account}>Signed in as admin<Button kind="link" onClick={onSignOut}>Sign out</Button></p>}
+        <a class="mr-4 flex min-h-touch items-center gap-2.5 max-desktop:mr-auto" href="/"><Mark class="max-desktop:hidden" /><Wordmark /></a>
+        <nav id={`${id}-nav`} aria-label="Main"
+          class={`mr-auto max-desktop:order-2 max-desktop:-mx-3 max-desktop:-mb-2.5 max-desktop:basis-[calc(100%+2*var(--space-12))] max-desktop:border-t max-desktop:border-line ${menuOpen ? '' : 'max-desktop:hidden'}`}
+          onClick={(e) => { if ((e.target as Element).closest('a')) setMenuOpen(false) }}>
+          <NavLinks items={sections} current={current} listOnPhone />
+          {onSignOut && <p class="flex items-center px-4 text-muted desktop:hidden">Signed in as admin<Button kind="link" onClick={onSignOut}>Sign out</Button></p>}
         </nav>
         {/* Both are removed while the connection is lost, because their numbers may be wrong. */}
-        {!lost && running.length > 0 && <RunningNow runs={running} />}
+        {!lost && running.length > 0 && <RunningNow runs={running} hiddenOnPhone={menuOpen} />}
         {!lost && <Attention items={attention} />}
       </header>
       <div role="status">
         {lost && (
-          <div class={css.lost}>
-            <Icon name="warning" size={20} />
-            <p><b>Lost connection to Rusticle.</b> {lostAt && `Showing what was on screen at ${lostAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. `}Nothing is lost on the server. Reconnecting…</p>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-warn/55 bg-warn/14 px-10 py-2.5 max-desktop:px-3">
+            <Icon name="warning" size={20} class="text-warn" />
+            <p class="flex-[1_1_220px]"><b>Lost connection to Rusticle.</b> {lostAt && `Showing what was on screen at ${lostAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. `}Nothing is lost on the server. Reconnecting…</p>
             <Button onClick={() => location.reload()}>Reload page</Button>
           </div>
         )}
       </div>
-      <main id={`${id}-content`} class={css.content} tabIndex={-1}>{children}</main>
+      <main id={`${id}-content`} class="mx-auto w-full max-w-page flex-1 px-10 pt-8 pb-10 outline-none max-desktop:px-3 max-desktop:pt-6 max-desktop:pb-8" tabIndex={-1}>{children}</main>
       {plainHttp && (
-        <footer class={css.notice}>
-          <Icon name="info" size={18} />
+        <footer class="flex gap-2.5 border-t border-line px-10 py-3.5 text-muted max-desktop:px-3">
+          <Icon name="info" size={18} class="mt-0.5" />
           <p>Plain HTTP on your local network. Keep this app off the internet, and do not type a restore key over a network you do not trust.</p>
         </footer>
       )}
@@ -79,14 +86,17 @@ export function Frame({ sections, current, attention, running, lostAt, plainHttp
   )
 }
 
-function NavLinks({ items, current }: { items: Section[]; current: string }) {
+function NavLinks({ items, current, listOnPhone }: { items: Section[]; current: string; listOnPhone?: boolean }) {
+  const phone = listOnPhone ? 'max-desktop:min-h-13 max-desktop:border-b max-desktop:border-l-3 max-desktop:border-b-line max-desktop:px-4 max-desktop:py-0' : ''
+  const look = ({ name, blocked }: Section) => `flex min-h-touch items-center border-b-2 px-0.5 pt-0.5 transition-fast ${phone} ${
+    blocked ? 'cursor-not-allowed border-transparent text-dim' : name === current ? 'border-brand font-semibold' : 'border-transparent text-muted hover:text-text'}`
   return (
-    <ul class={css.links}>
-      {items.map(({ name, href, blocked }) => (
-        <li key={name}>
-          {blocked
-            ? <a role="link" aria-disabled="true">{name}</a>
-            : <a href={href} aria-current={name === current ? 'page' : undefined}>{name}</a>}
+    <ul class={`flex flex-wrap gap-x-5.5 ${listOnPhone ? 'max-desktop:block' : ''}`}>
+      {items.map((item) => (
+        <li key={item.name}>
+          {item.blocked
+            ? <a class={look(item)} role="link" aria-disabled="true">{item.name}</a>
+            : <a class={look(item)} href={item.href} aria-current={item.name === current ? 'page' : undefined}>{item.name}</a>}
         </li>
       ))}
     </ul>
@@ -95,26 +105,26 @@ function NavLinks({ items, current }: { items: Section[]; current: string }) {
 
 /** The parts of one page, such as a plan's snapshots, history and size. */
 export function Tabs({ label, items, current }: { label: string; items: Section[]; current: string }) {
-  return <nav class={css.tabs} aria-label={label}><NavLinks items={items} current={current} /></nav>
+  return <nav class="border-b border-line [&_a]:-mb-px" aria-label={label}><NavLinks items={items} current={current} /></nav>
 }
 
 // The browser closes popovers with Escape or a click elsewhere, and returns focus to the button.
 
-function RunningNow({ runs }: { runs: RunningItem[] }) {
+function RunningNow({ runs, hiddenOnPhone }: { runs: RunningItem[]; hiddenOnPhone: boolean }) {
   const id = useId()
   return (
-    <div class={css.running}>
-      <button class={css.pill} type="button" popovertarget={id}>
+    <div class={`max-desktop:order-1 max-desktop:basis-full max-desktop:border-t max-desktop:border-line max-desktop:pt-2.5 ${hiddenOnPhone ? 'max-desktop:hidden' : ''}`}>
+      <button class="inline-flex min-h-touch cursor-pointer items-center gap-2 rounded-control border border-info/55 bg-info/14 px-4 type-label text-info hover:border-info" type="button" popovertarget={id}>
         <Icon name={runIcons[runs[0].status]} />
         {runs.length === 1 ? runs[0].summary : `${runs.length} running`}
       </button>
-      <div id={id} class={css.popover} popover="auto" role="dialog" aria-label="Running now">
-        <h2>Running now · {runs.length}</h2>
+      <div id={id} class={popover} popover="auto" role="dialog" aria-label="Running now">
+        <h2 class="px-4 py-3 type-button">Running now · {runs.length}</h2>
         {runs.map((run) => (
-          <div key={run.title} class={css.item}>
-            <div class={css.runHead}><p>{run.title}</p><StatusChip status={run.status} /></div>
+          <div key={run.title} class={`${popoverItem} flex-col`}>
+            <div class="flex items-center justify-between gap-2"><p>{run.title}</p><StatusChip status={run.status} /></div>
             <Progress label={run.progress} percent={run.percent} end={run.elapsed} note={run.estimate} />
-            <Button href={run.href}>Open run</Button>
+            <div><Button href={run.href}>Open run</Button></div>
           </div>
         ))}
       </div>
@@ -126,21 +136,21 @@ function Attention({ items }: { items: AttentionItem[] }) {
   const id = useId()
   const count = items.length
   return (
-    <div class={css.attention}>
-      <button class={css.bell} type="button" popovertarget={id}
+    <div>
+      <button class={`${iconButton} grid border-field`} type="button" popovertarget={id}
         aria-label={count ? `Needs attention: ${count} ${count === 1 ? 'item' : 'items'}` : 'Nothing needs attention'}>
         <Icon name="bell" size={20} />
-        {count > 0 && <span class={css.badge}>{count}</span>}
+        {count > 0 && <span class="absolute -top-1.5 -right-1.5 min-w-5 rounded-[10px] bg-danger px-[5px] py-0.5 type-caption font-semibold text-on-action">{count}</span>}
       </button>
-      <div id={id} class={css.popover} popover="auto" role="dialog" aria-label="Needs attention">
-        <h2>Needs attention · {count}</h2>
+      <div id={id} class={popover} popover="auto" role="dialog" aria-label="Needs attention">
+        <h2 class="px-4 py-3 type-button">Needs attention · {count}</h2>
         {items.map(({ title, text, action }) => (
-          <div key={title} class={`${css.item} ${css.problem}`}>
-            <Icon name="cross" size={18} />
-            <div><p><b>{title}</b></p><p>{text}</p>{action && <Button kind="primary" href={action.href}>{action.label}</Button>}</div>
+          <div key={title} class={popoverItem}>
+            <Icon name="cross" size={18} class="mt-0.5 text-danger" />
+            <div><p><b>{title}</b></p><p class="text-muted">{text}</p>{action && <div class="mt-3"><Button kind="primary" href={action.href}>{action.label}</Button></div>}</div>
           </div>
         ))}
-        <p class={css.rest}>{count ? 'Nothing else needs attention.' : 'Nothing needs attention.'}</p>
+        <p class="border-t border-line px-4 py-3 text-muted">{count ? 'Nothing else needs attention.' : 'Nothing needs attention.'}</p>
       </div>
     </div>
   )

@@ -11,7 +11,7 @@ function App() {
     : undefined
   return (
     <Frame sections={[{ name: 'Overview', href: '/' }]} current="Overview" attention={problem ? [problem] : []} running={[]} lostAt={lostAt}>
-      <div class="stack">
+      <div class="flex flex-col gap-4">
         <h1>Overview</h1>
         <p>There is nothing to set up yet. This page only shows that the service runs.</p>
         {problem

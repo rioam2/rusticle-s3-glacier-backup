@@ -7,7 +7,6 @@ import { Actions, Button, Checkbox, FolderPicker, Radio, Segmented, Select, Stor
 import { Checklist, Details, EmptyState, LedgerEntry, Log, Panel, Progress, RemoteValue, Row, SplitBar, Stepper, Table } from './data'
 import { Banner, ConfirmDialog, ErrorSummary } from './feedback'
 import { Frame, Tabs, type AttentionItem, type RunningItem } from './frame'
-import css from './components-page.module.css'
 import { CountBadge, MetaChip, StatusChip, StorageClassName, type StorageClass } from './status'
 
 const frame = new URLSearchParams(location.search).get('frame')
@@ -32,7 +31,7 @@ const classFacts: Record<StorageClass, [string, string][]> = {
 }
 
 function Part({ title, children }: { title: string; children: ComponentChildren }) {
-  return <section class={css.part}><h2>{title}</h2>{children}</section>
+  return <section class="flex flex-col gap-4 border-t border-line py-6"><h2>{title}</h2>{children}</section>
 }
 
 function Buttons() {
@@ -54,7 +53,7 @@ function Fields() {
   const [schedule, setSchedule] = useState('Nightly')
   return (
     <Part title="Text fields and select">
-      <div class={css.grid}>
+      <div class="grid grid-cols-[repeat(auto-fit,minmax(min(280px,100%),1fr))] items-start gap-5">
         <TextField label="Plan name" value={name} onInput={setName} />
         <TextField label="New plan name" value="" placeholder="For example: Documents" />
         <TextField label="Restore folder" value="/restore" disabledReason="Set by your Compose file or Unraid template. Change it there and restart." />
@@ -79,7 +78,7 @@ function Choices() {
   return (
     <>
       <Part title="Checkbox, radio and switch">
-        <div class="wrap">
+        <div class="flex flex-wrap items-start gap-x-5 gap-y-4">
           <Checkbox checked={exclude} onChange={setExclude}>Exclude *.tmp</Checkbox>
           <Checkbox checked={false} disabledReason="Choose a folder first.">Exclude caches</Checkbox>
           <Radio name="keep" checked={keep} onChange={() => setKeep(true)}>Keep snapshots</Radio>
@@ -107,16 +106,16 @@ function Choices() {
 function Statuses() {
   return (
     <Part title="Status, chips and badges">
-      <div class="wrap" data-testid="statuses">
+      <div class="flex flex-wrap items-start gap-x-5 gap-y-4">
         <StatusChip status="queued" /><StatusChip status="running" detail="42%" /><StatusChip status="thawing" /><StatusChip status="stalled" detail="1 h" />
         <StatusChip status="succeeded" /><StatusChip status="succeededWithWarnings" /><StatusChip status="failed" /><StatusChip status="cancelled" /><StatusChip status="interrupted" />
       </div>
-      <div class="wrap">
+      <div class="flex flex-wrap items-start gap-x-5 gap-y-4">
         <StatusChip status="healthy" /><StatusChip status="onTimeWithWarnings" /><StatusChip status="late" detail="13 days" />
         <StatusChip status="waiting" detail="Appdata backup" /><StatusChip status="disabled" /><StatusChip status="noBackupYet" />
       </div>
-      <div class="wrap"><StatusChip status="current" /><StatusChip status="stale" detail="from 16 Dec 06:00" /><StatusChip status="refreshing" /><StatusChip status="unavailable" /></div>
-      <div class="wrap">
+      <div class="flex flex-wrap items-start gap-x-5 gap-y-4"><StatusChip status="current" /><StatusChip status="stale" detail="from 16 Dec 06:00" /><StatusChip status="refreshing" /><StatusChip status="unavailable" /></div>
+      <div class="flex flex-wrap items-start gap-x-5 gap-y-4">
         <MetaChip><StorageClassName of="instant" /></MetaChip><MetaChip><StorageClassName of="flexible" /></MetaChip><MetaChip><StorageClassName of="deep" /></MetaChip>
         <MetaChip>Nightly at 02:00</MetaChip><CountBadge>1</CountBadge>
       </div>
@@ -211,21 +210,21 @@ function Patterns() {
       </Part>
       <Part title="Cost and wait estimate">
         <Panel><Details rows={[['Retrieval', '$3.10'], ['Data transfer out', '$10.40'], ['Estimated total', <b>About $14.20</b>], ['Wait before download', 'About 12 hours'], ['Space needed', '412 GB. 1.2 TB is free in /restore.']]} /></Panel>
-        <p class={css.caption}>Estimate, not a quote. Prices are placeholders dated 1 Dec 2026.</p>
+        <p class="type-caption text-muted">Estimate, not a quote. Prices are placeholders dated 1 Dec 2026.</p>
       </Part>
       <Part title="Long-running progress">
-        <div class={css.grid}>
+        <div class="grid grid-cols-[repeat(auto-fit,minmax(min(280px,100%),1fr))] items-start gap-5">
           <Panel>
-            <div class="stack">
-              <div class={css.head}><b>Restore from Photos</b><StatusChip status="thawing" /></div>
+            <div class="flex flex-col gap-4">
+              <div class="flex items-center justify-between gap-2"><b>Restore from Photos</b><StatusChip status="thawing" /></div>
               <Stepper label="Restore steps" steps={restoreSteps} current={2} icon="droplet" />
               <Progress label="1,864 of 3,212 packs readable" percent={58} />
               <Details rows={[['Estimated ready', 'Sun 20 Dec, about 14:00 (estimate)'], ['Started', 'Fri 18 Dec 20:40']]} />
             </div>
           </Panel>
           <Panel>
-            <div class="stack">
-              <div class={css.head}><b>Opening snapshot</b><StatusChip status="running" /></div>
+            <div class="flex flex-col gap-4">
+              <div class="flex items-center justify-between gap-2"><b>Opening snapshot</b><StatusChip status="running" /></div>
               <Progress label="412,000 files read" end="1 h 12 min" note="Total not known yet, so no percentage. First opening only." />
             </div>
           </Panel>
@@ -233,7 +232,7 @@ function Patterns() {
       </Part>
       <Part title="Secret entry">
         <Panel>
-          <div class="stack">
+          <div class="flex flex-col gap-4">
             <h3>Enter the restore key</h3>
             <p>Create it in AWS for this restore only, and delete it afterwards.</p>
             <TextField label="Access key ID" value="AKIA...EXAMPLE" autoComplete="off" />
@@ -245,7 +244,7 @@ function Patterns() {
         </Panel>
       </Part>
       <Part title="Stale and unavailable data">
-        <div class={css.grid}>
+        <div class="grid grid-cols-[repeat(auto-fit,minmax(min(280px,100%),1fr))] items-start gap-5">
           <Panel><RemoteValue label="Billed by AWS" value="2.41 TB" state="stale" date="16 Dec 06:00" /></Panel>
           <Panel><RemoteValue label="Billed by AWS" value="2.41 TB" state="refreshing" /></Panel>
           <Panel><RemoteValue label="Billed by AWS" value="2.41 TB" state="unavailable" date="16 Dec" problem="AWS could not be reached. Your stored data is not affected." /></Panel>
@@ -259,7 +258,7 @@ render(
   <Frame sections={sections} current="Overview" attention={frame === 'quiet' ? [] : attention} running={frame ? [] : running}
     lostAt={frame === 'lost' ? new Date() : undefined} onSignOut={() => {}}>
     <h1>Components</h1>
-    <p class={css.intro}>Every shared component in its states. All names, dates and prices are made up.</p>
+    <p class="mt-2 mb-6 type-lead text-muted">Every shared component in its states. All names, dates and prices are made up.</p>
     <Buttons /><Fields /><Choices /><Statuses /><Data /><Banners /><FormWithErrors /><Patterns />
   </Frame>,
   document.getElementById('app')!,
