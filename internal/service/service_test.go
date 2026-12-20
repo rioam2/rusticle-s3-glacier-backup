@@ -2,7 +2,6 @@ package service_test
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -13,35 +12,26 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/rioam2/rusticle-s3-glacier-backup/internal/service"
 )
 
-type health struct {
-	Status, Error, Rustic string
-	Time                  time.Time
-}
-
-func TestHealthReportsPinnedRusticAndServiceTime(t *testing.T) {
-	c := newClock()
-	url := start(t, t.TempDir(), c)
-
-	var h health
-	if code := getJSON(t, url+"/api/health", &h); code != 200 || h.Status != "ok" {
-		t.Fatalf("health = %d %+v", code, h)
+func TestHealthTellsStrangersNothingMore(t *testing.T) {
+	i := start(t, options(t.TempDir(), newClock()))
+	res, err := i.Get(i.url + "/api/health")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if h.Rustic != "0.12.0" {
-		t.Errorf("rustic = %q, want the pinned 0.12.0", h.Rustic)
+	defer res.Body.Close()
+	got, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
 	}
-	c.Advance(48 * time.Hour)
-	getJSON(t, url+"/api/health", &h)
-	if want := time.Date(2030, 1, 4, 3, 4, 5, 0, time.UTC); !h.Time.Equal(want) {
-		t.Errorf("time = %v, want %v", h.Time, want)
+	if res.StatusCode != 200 || strings.TrimSpace(string(got)) != `{"status":"ok"}` {
+		t.Errorf("health = %d %s", res.StatusCode, got)
 	}
 }
 
 func TestPageAndItsAssetsAreServed(t *testing.T) {
-	url := start(t, t.TempDir(), newClock())
+	url := start(t, options(t.TempDir(), newClock())).url
 	get := func(path string) (string, http.Header) {
 		res, err := http.Get(url + path)
 		if err != nil {
@@ -55,7 +45,7 @@ func TestPageAndItsAssetsAreServed(t *testing.T) {
 		if res.StatusCode != 200 {
 			t.Errorf("GET %s = %d", path, res.StatusCode)
 		}
-		if csp := res.Header.Get("Content-Security-Policy"); csp != "default-src 'self'" {
+		if csp := res.Header.Get("Content-Security-Policy"); csp != "default-src 'self'; frame-ancestors 'none'" {
 			t.Errorf("GET %s Content-Security-Policy = %q", path, csp)
 		}
 		return string(body), res.Header
@@ -75,39 +65,52 @@ func TestPageAndItsAssetsAreServed(t *testing.T) {
 	}
 }
 
-func TestLiveUpdatesReportHealthAndEndWithTheService(t *testing.T) {
-	dir := t.TempDir()
-	s, err := service.Start(context.Background(), options(dir, newClock()))
+type update struct {
+	Status, Error, Rustic string
+	Time                  time.Time
+	Attention             []struct{ Title, Text string }
+}
+
+// follow opens a stream of live updates. next reports false once the stream has ended.
+func (i *instance) follow(t *testing.T) (next func() (update, bool)) {
+	t.Helper()
+	res, err := i.Get(i.url + "/api/events")
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := http.Get("http://" + s.Addr() + "/api/events")
-	if err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { res.Body.Close() })
+	if res.StatusCode != 200 {
+		t.Fatalf("live updates = %d", res.StatusCode)
 	}
-	defer res.Body.Close()
 	lines := bufio.NewScanner(res.Body)
-	next := func() (h health) {
+	return func() (u update, ok bool) {
 		t.Helper()
 		for lines.Scan() {
 			if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
-				if err := json.Unmarshal([]byte(data), &h); err != nil {
+				if err := json.Unmarshal([]byte(data), &u); err != nil {
 					t.Fatal(err)
 				}
-				return h
+				return u, true
 			}
 		}
-		t.Fatalf("the stream ended: %v", lines.Err())
-		return h
+		return u, false
 	}
-	if h := next(); h.Status != "ok" || h.Rustic != "0.12.0" {
-		t.Errorf("first update = %+v, want the current state", h)
+}
+
+func TestLiveUpdatesReportTheServiceAndEndWithIt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	i, s := launch(t, options(dir, newClock()))
+	next := i.claim(t).follow(t)
+	want := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	if u, _ := next(); u.Status != "ok" || u.Rustic != "0.12.0" || !u.Time.Equal(want) || len(u.Attention) != 0 {
+		t.Errorf("first update = %+v, want the current state", u)
 	}
 	if err := os.Remove(filepath.Join(dir, "rusticle.db")); err != nil {
 		t.Fatal(err)
 	}
-	if h := next(); h.Status != "unhealthy" {
-		t.Errorf("update after the database was deleted = %+v", h)
+	if u, _ := next(); u.Status != "unhealthy" || u.Error == "" {
+		t.Errorf("update after the database was deleted = %+v", u)
 	}
 	began := time.Now()
 	if err := s.Close(); err != nil {
@@ -121,18 +124,15 @@ func TestLiveUpdatesReportHealthAndEndWithTheService(t *testing.T) {
 // Browsers open spare connections, and Go's shutdown waits for their first request.
 func TestUnusedConnectionDoesNotFailShutdown(t *testing.T) {
 	t.Parallel()
-	s, err := service.Start(context.Background(), options(t.TempDir(), newClock()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	i, s := launch(t, options(t.TempDir(), newClock()))
 	conn, err := net.Dial("tcp", s.Addr())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
 	// Connections are accepted in order, so this answer means the one above was too.
-	if code := getJSON(t, "http://"+s.Addr()+"/api/health", &health{}); code != 200 {
-		t.Fatalf("health = %d", code)
+	if a := i.send(t, "GET", "/api/health", nil); a.status != 200 {
+		t.Fatalf("health = %+v", a)
 	}
 	if err := s.Close(); err != nil {
 		t.Errorf("close: %v", err)

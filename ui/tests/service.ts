@@ -1,13 +1,17 @@
-import { test as base } from '@playwright/test'
+import { test as base, expect, type Page } from '@playwright/test'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+export const password = 'correct horse battery'
+
 /** A real service with its own database and port. */
 export class Service {
   readonly config = mkdtempSync(join(tmpdir(), 'rusticle-'))
   url = ''
+  /** From the log. Only there while setup is unfinished. */
+  code = ''
   private process?: ChildProcess
 
   async start() {
@@ -19,10 +23,23 @@ export class Service {
       process.stderr!.on('data', (data) => {
         log += data
         const address = log.match(/listening on (\S+)/)
-        if (address) resolve(`http://${address[1]}`)
+        if (!address) return
+        this.code = log.match(/one-time code: (\S+)/)?.[1] ?? ''
+        resolve(`http://${address[1]}`)
       })
       process.on('exit', () => reject(new Error(`the service stopped: ${log}`)))
     })
+  }
+
+  /** Finishes setup and signs this page's browser in, for tests about something else. */
+  async claim(page: Page) {
+    const res = await page.request.post(this.url + '/api/setup', { data: { code: this.code, password } })
+    expect(res.status()).toBe(204)
+  }
+
+  /** Stops answering without closing connections, like a NAS that hangs. */
+  pause(paused: boolean) {
+    this.process!.kill(paused ? 'SIGSTOP' : 'SIGCONT')
   }
 
   /** Tests end with SIGKILL, because a clean stop waits for the browser's spare connections. */

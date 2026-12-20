@@ -20,11 +20,13 @@ export type RunningItem = {
 }
 
 type FrameProps = {
-  sections: Section[]
+  /** Without sections that can be opened, the phone has no menu. */
+  sections?: Section[]
   /** The name of the current section. */
-  current: string
-  attention: AttentionItem[]
-  running: RunningItem[]
+  current?: string
+  /** Leave it out while nobody is signed in, and the bell is hidden. */
+  attention?: AttentionItem[]
+  running?: RunningItem[]
   /** Set while the connection is lost. See useLive. */
   lostAt?: Date | null
   plainHttp?: boolean
@@ -32,7 +34,7 @@ type FrameProps = {
   children: ComponentChildren
 }
 
-const popover = 'absolute inset-auto my-2 w-[380px] max-w-[calc(100vw-2*var(--space-12))] rounded-control border border-line bg-raised text-text shadow-overlay '
+const popover = 'absolute inset-auto my-2 max-w-[calc(100vw-2*var(--space-12))] rounded-control border border-line bg-raised text-text shadow-overlay '
   + 'transition-panel starting:open:opacity-0 [position-area:block-end_span-inline-start] [position-try-fallbacks:flip-inline] '
   + 'not-supports-[position-area:block-end]:top-15 not-supports-[position-area:block-end]:right-3'
 const popoverItem = 'flex gap-x-3 gap-y-2 border-t border-line px-4 py-3'
@@ -40,11 +42,12 @@ const iconButton = 'relative size-touch cursor-pointer place-items-center rounde
 
 const runIcons: Record<RunningItem['status'], IconName> = { running: 'play', thawing: 'droplet', stalled: 'pause' }
 
-export function Frame({ sections, current, attention, running, lostAt, plainHttp = location.protocol === 'http:', onSignOut, children }: FrameProps) {
+export function Frame({ sections = [], current = '', attention, running = [], lostAt, plainHttp = location.protocol === 'http:', onSignOut, children }: FrameProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const menuButton = useRef<HTMLButtonElement>(null)
   const id = useId()
   const lost = lostAt !== undefined
+  const hasMenu = sections.some((s) => !s.blocked)
   return (
     <div class="flex min-h-full flex-col">
       <a class="absolute top-2 left-2 z-1 rounded-control bg-action px-4 py-3 type-button text-on-action underline not-focus:sr-only" href={`#${id}-content`}>Skip to content</a>
@@ -53,18 +56,19 @@ export function Frame({ sections, current, attention, running, lostAt, plainHttp
         setMenuOpen(false)
         menuButton.current?.focus()
       }}>
-        <button ref={menuButton} class={`${iconButton} hidden max-desktop:grid ${menuOpen ? 'border-text' : 'border-field'}`} type="button" aria-label="Menu" aria-expanded={menuOpen} aria-controls={`${id}-nav`}
-          onClick={() => setMenuOpen(!menuOpen)}><Mark open={menuOpen} /></button>
-        <a class="mr-4 flex min-h-touch items-center gap-2.5 max-desktop:mr-auto" href="/"><Mark class="max-desktop:hidden" /><Wordmark /></a>
-        <nav id={`${id}-nav`} aria-label="Main"
+        {hasMenu && <button ref={menuButton} class={`${iconButton} hidden max-desktop:grid ${menuOpen ? 'border-text' : 'border-field'}`} type="button" aria-label="Menu" aria-expanded={menuOpen} aria-controls={`${id}-nav`}
+          onClick={() => setMenuOpen(!menuOpen)}><Mark open={menuOpen} /></button>}
+        <a class={`flex min-h-touch items-center gap-2.5 max-desktop:mr-auto ${sections.length ? 'mr-4' : 'mr-auto'}`} href="/"><Mark class={hasMenu ? 'max-desktop:hidden' : ''} /><Wordmark /></a>
+        {sections.length > 0 && <nav id={`${id}-nav`} aria-label="Main"
           class={`mr-auto max-desktop:order-2 max-desktop:-mx-3 max-desktop:-mb-2.5 max-desktop:basis-[calc(100%+2*var(--space-12))] max-desktop:border-t max-desktop:border-line ${menuOpen ? '' : 'max-desktop:hidden'}`}
           onClick={(e) => { if ((e.target as Element).closest('a')) setMenuOpen(false) }}>
           <NavLinks items={sections} current={current} listOnPhone />
           {onSignOut && <p class="flex items-center px-4 text-muted desktop:hidden">Signed in as admin<Button kind="link" onClick={onSignOut}>Sign out</Button></p>}
-        </nav>
+        </nav>}
         {/* Both are removed while the connection is lost, because their numbers may be wrong. */}
         {!lost && running.length > 0 && <RunningNow runs={running} hiddenOnPhone={menuOpen} />}
-        {!lost && <Attention items={attention} />}
+        {!lost && attention && <Attention items={attention} />}
+        {onSignOut && <Account onSignOut={onSignOut} />}
       </header>
       <div role="status">
         {lost && (
@@ -118,7 +122,7 @@ function RunningNow({ runs, hiddenOnPhone }: { runs: RunningItem[]; hiddenOnPhon
         <Icon name={runIcons[runs[0].status]} />
         {runs.length === 1 ? runs[0].summary : `${runs.length} running`}
       </button>
-      <div id={id} class={popover} popover="auto" role="dialog" aria-label="Running now">
+      <div id={id} class={`${popover} w-[380px]`} popover="auto" role="dialog" aria-label="Running now">
         <h2 class="px-4 py-3 type-button">Running now · {runs.length}</h2>
         {runs.map((run) => (
           <div key={run.title} class={`${popoverItem} flex-col`}>
@@ -142,7 +146,7 @@ function Attention({ items }: { items: AttentionItem[] }) {
         <Icon name="bell" size={20} />
         {count > 0 && <span class="absolute -top-1.5 -right-1.5 min-w-5 rounded-[10px] bg-danger px-[5px] py-0.5 type-caption font-semibold text-on-action">{count}</span>}
       </button>
-      <div id={id} class={popover} popover="auto" role="dialog" aria-label="Needs attention">
+      <div id={id} class={`${popover} w-[380px]`} popover="auto" role="dialog" aria-label="Needs attention">
         <h2 class="px-4 py-3 type-button">Needs attention · {count}</h2>
         {items.map(({ title, text, action }) => (
           <div key={title} class={popoverItem}>
@@ -151,6 +155,20 @@ function Attention({ items }: { items: AttentionItem[] }) {
           </div>
         ))}
         <p class="border-t border-line px-4 py-3 text-muted">{count ? 'Nothing else needs attention.' : 'Nothing needs attention.'}</p>
+      </div>
+    </div>
+  )
+}
+
+/** The phone has the same in its menu. */
+function Account({ onSignOut }: { onSignOut: () => void }) {
+  const id = useId()
+  return (
+    <div class="max-desktop:hidden">
+      <button class={`${iconButton} grid border-field`} type="button" popovertarget={id} aria-label="Account"><Icon name="account" size={20} /></button>
+      <div id={id} class={`${popover} w-max`} popover="auto" role="dialog" aria-label="Account">
+        <h2 class="px-4 py-3 type-button">Signed in as admin</h2>
+        <div class={popoverItem}><Button onClick={onSignOut}>Sign out</Button></div>
       </div>
     </div>
   )

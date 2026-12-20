@@ -29,7 +29,8 @@ func openStore(configDir string) (*store, error) {
 		return nil, err
 	}
 	path := filepath.Join(configDir, "rusticle.db")
-	db, err := sql.Open("sqlite", path)
+	// Transactions take the write lock at once, and wait for another process that holds it.
+	db, err := sql.Open("sqlite", path+"?_txlock=immediate&_busy_timeout=5000")
 	if err != nil {
 		return nil, err
 	}
@@ -133,4 +134,23 @@ func syncPath(path string) error {
 func schemaVersion(db *sql.DB) (v int, err error) {
 	err = db.QueryRow("PRAGMA user_version").Scan(&v)
 	return v, err
+}
+
+// adminPassword returns the stored hash, or "" while setup is unfinished.
+func (s *store) adminPassword() (hash string, err error) {
+	err = s.QueryRow("SELECT password FROM admin").Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return hash, err
+}
+
+// createAdmin returns false if there already is an admin password.
+func (s *store) createAdmin(hash string) (bool, error) {
+	res, err := s.Exec("INSERT INTO admin (id, password) VALUES (1, ?) ON CONFLICT DO NOTHING", hash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }

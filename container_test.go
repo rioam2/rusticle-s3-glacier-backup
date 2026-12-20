@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,6 +117,33 @@ func TestImageContents(t *testing.T) {
 	docker(t, "cp", create(t, image(t))+":/etc/ssl/certs/ca-certificates.crt", t.TempDir())
 }
 
+// claim sets the admin password with the code from the log and returns a signed-in client.
+// It also signs in again, because hashing passwords takes the most memory.
+func claim(t *testing.T, container, url string) *http.Client {
+	t.Helper()
+	code := regexp.MustCompile(`one-time code: (\S+)`).FindStringSubmatch(docker(t, "logs", container))
+	if code == nil {
+		t.Fatal("the log has no one-time code")
+	}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	for _, request := range [][2]string{
+		{"/api/setup", `{"code": "` + code[1] + `", "password": "correct horse battery"}`},
+		{"/api/session", `{"password": "correct horse battery"}`},
+		{"/api/session", `{"password": "correct horse battery"}`},
+	} {
+		res, err := client.Post(url+request[0], "application/json", strings.NewReader(request[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 204 {
+			t.Fatalf("POST %s = %d", request[0], res.StatusCode)
+		}
+	}
+	return client
+}
+
 // TestComposeService checks the container the way compose.yaml runs it.
 func TestComposeService(t *testing.T) {
 	t.Parallel()
@@ -132,7 +160,15 @@ func TestComposeService(t *testing.T) {
 	t.Cleanup(func() { compose("down", "-v") })
 	compose("up", "--no-build", "--wait", "--wait-timeout", "60") // waits until Docker calls it healthy
 	id := compose("ps", "-q", "rusticle")
-	url := "http://" + compose("port", "rusticle", "8080")
+	address := compose("port", "rusticle", "8080")
+	if strings.HasPrefix(address, "127.") {
+		t.Errorf("published on %s, so other computers can't open it", address)
+	}
+	url := "http://" + address
+	client := claim(t, id, url)
+	if key := inside(t, id, "stat -c '%u %a' /config/encryption.key"); key != "0 600" {
+		t.Errorf("owner and mode of the encryption key = %s, want 0 600", key)
+	}
 
 	status := inside(t, id, "cat /proc/1/status")
 	if !regexp.MustCompile(`(?m)^Uid:\s+0\s+0\s`).MatchString(status) {
@@ -164,7 +200,7 @@ func TestComposeService(t *testing.T) {
 	for range 500 {
 		// Pages that come and go. The body is only closed, because a stream has no end.
 		for _, path := range append(paths, "/api/events") {
-			res, err := http.Get(url + path)
+			res, err := client.Get(url + path)
 			if err != nil {
 				t.Fatal(err)
 			}

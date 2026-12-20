@@ -58,10 +58,10 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	start(t, configDir, newClock())
+	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 1 {
-		t.Errorf("database version = %d after start, want 1", v)
+	if v := schemaVersion(t, db); v != 2 {
+		t.Errorf("database version = %d after start, want 2", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)
@@ -71,6 +71,20 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 	var word string
 	if err := copyDB.QueryRow("SELECT word FROM kept").Scan(&word); err != nil || word != "precious" {
 		t.Errorf("copy holds %q, %v", word, err)
+	}
+}
+
+// The first release stored nothing, so its users set up Rusticle after upgrading.
+func TestFirstReleaseUpgradesIntoSetup(t *testing.T) {
+	configDir := t.TempDir()
+	db := filepath.Join(configDir, "rusticle.db")
+	edit(t, db, "PRAGMA user_version = 1")
+	i := start(t, options(configDir, newClock())).claim(t)
+	if a := i.send(t, "GET", "/api/session", nil); a.State != "signedIn" {
+		t.Errorf("session = %+v after claiming", a)
+	}
+	if v := schemaVersion(t, db+".v1.bak"); v != 1 {
+		t.Errorf("copy version = %d, want 1", v)
 	}
 }
 
@@ -143,17 +157,21 @@ func TestUnusableDatabaseIsUnhealthy(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			configDir := t.TempDir()
-			url := start(t, configDir, newClock())
-			var h health
-			if code := getJSON(t, url+"/api/health", &h); code != 200 {
-				t.Fatalf("health = %d %+v before the damage", code, h)
+			i := start(t, options(configDir, newClock()))
+			if a := i.send(t, "GET", "/api/health", nil); a.status != 200 {
+				t.Fatalf("health = %+v before the damage", a)
 			}
 			if err := breakIt(filepath.Join(configDir, "rusticle.db")); err != nil {
 				t.Fatal(err)
 			}
 
-			if code := getJSON(t, url+"/api/health", &h); code != 503 || h.Status != "unhealthy" || h.Error == "" {
-				t.Errorf("health = %d %+v, want 503 unhealthy with an error", code, h)
+			for range 2 {
+				if a := i.send(t, "GET", "/api/health", nil); a.status != 503 || a.Status != "unhealthy" {
+					t.Errorf("health = %+v, want 503 unhealthy", a)
+				}
+			}
+			if n := strings.Count(i.log.String(), "the database is damaged"); n != 1 {
+				t.Errorf("the log gives the reason %d times, want once:\n%s", n, i.log)
 			}
 		})
 	}

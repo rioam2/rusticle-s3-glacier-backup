@@ -2,8 +2,8 @@ services:
   rusticle:
     build: .
     image: ${RUSTICLE_IMAGE:-rusticle}
-    # Only this computer can open the page, because there is no sign-in yet.
-    ports: ["127.0.0.1:${RUSTICLE_PORT:-8080}:8080"]
+    # Everyone on your network can open the sign-in page. Never forward this port from the internet.
+    ports: ["${RUSTICLE_PORT:-8080}:8080"]
     volumes: ["config:/config"]
     restart: unless-stopped
     mem_limit: 2g

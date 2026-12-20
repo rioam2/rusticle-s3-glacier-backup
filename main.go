@@ -19,14 +19,22 @@ import (
 
 func main() {
 	listen := flag.String("listen", ":8080", "address to serve the UI and API on")
-	configDir := flag.String("config", "/config", "folder that holds the database")
+	configDir := flag.String("config", "/config", "folder that holds the database and the encryption key")
 	rustic := flag.String("rustic", "rustic", "rustic binary to use")
+	keyFile := flag.String("key-file", "", "file with the encryption key, such as a Docker secret; without it, Rusticle makes encryption.key in the config folder")
+	proxies := flag.String("trusted-proxies", "", "addresses or networks of your reverse proxies, separated by commas")
 	flag.Parse()
 
-	var err error
+	trusted, err := service.ParseProxies(*proxies)
+	if err != nil {
+		log.Fatalf("-trusted-proxies: %v", err)
+	}
 	switch flag.Arg(0) {
 	case "":
-		err = serve(service.Options{Listen: *listen, ConfigDir: *configDir, Rustic: *rustic, Now: time.Now})
+		err = serve(service.Options{
+			Listen: *listen, ConfigDir: *configDir, Rustic: *rustic, KeyFile: *keyFile, TrustedProxies: trusted,
+			Now: time.Now, Log: log.Default(),
+		})
 	case "healthcheck":
 		err = healthcheck(*listen)
 	default:
