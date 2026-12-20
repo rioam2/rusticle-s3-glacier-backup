@@ -84,7 +84,9 @@ export function ConfirmDialog({ open, title, consequences, children, note, keep,
       {children}
       <div class="flex flex-wrap items-center justify-end gap-3 border-t border-line pt-4">
         {note && <span class="mr-auto text-muted">{note}</span>}
-        <Button autoFocus onClick={onClose}>{keep}</Button>
+        <Button
+          // oxlint-disable-next-line jsx-a11y/no-autofocus -- a dialog has to take the focus, and this is the safe choice
+          autoFocus onClick={onClose}>{keep}</Button>
         <Button kind="dangerFinal" busy={busy} disabledReason={disabledReason} onClick={onConfirm}>{action}</Button>
       </div>
     </Dialog>

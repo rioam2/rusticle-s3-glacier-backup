@@ -209,7 +209,7 @@ function Patterns() {
           ]} />
       </Part>
       <Part title="Cost and wait estimate">
-        <Panel><Details rows={[['Retrieval', '$3.10'], ['Data transfer out', '$10.40'], ['Estimated total', <b>About $14.20</b>], ['Wait before download', 'About 12 hours'], ['Space needed', '412 GB. 1.2 TB is free in /restore.']]} /></Panel>
+        <Panel><Details rows={[['Retrieval', '$3.10'], ['Data transfer out', '$10.40'], ['Estimated total', <b key="total">About $14.20</b>], ['Wait before download', 'About 12 hours'], ['Space needed', '412 GB. 1.2 TB is free in /restore.']]} /></Panel>
         <p class="type-caption text-muted">Estimate, not a quote. Prices are placeholders dated 1 Dec 2026.</p>
       </Part>
       <Part title="Long-running progress">

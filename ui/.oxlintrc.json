@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // Setting this replaces the default plugins, so they are listed too.
+  "plugins": ["eslint", "typescript", "unicorn", "oxc", "react", "jsx-a11y", "import", "promise"],
+  "categories": { "correctness": "error" },
+  "rules": {
+    "react/rules-of-hooks": "error", // not in the correctness category
+    // These only protect the automatic memoization of React Compiler, which Preact doesn't use.
+    "react/incompatible-library": "off",
+    "react/preserve-manual-memoization": "off",
+    // It asks for output and dialog where role="status" and popovers are right.
+    "jsx-a11y/prefer-tag-over-role": "off"
+  },
+  // Preact also takes the plain HTML name.
+  "settings": { "jsx-a11y": { "attributes": { "for": ["htmlFor", "for"] } } },
+  "options": { "denyWarnings": true, "reportUnusedDisableDirectives": "error" }
+}

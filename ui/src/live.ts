@@ -12,6 +12,7 @@ const retryDelay = 2_000
 /**
  * Follows the service while the page is visible. Call it once per page: a browser allows
  * only six connections to one site over plain HTTP.
+ * onSessionEnd must stay the same function between renders, because a new one reconnects.
  * lostAt is when the last update came in, or null if none did.
  * Updates also stop when the session ends, which only the service can tell from a lost connection.
  */
@@ -71,6 +72,6 @@ export function useLive(onSessionEnd: (session: Session) => void) {
       document.removeEventListener('visibilitychange', onVisibility)
       stop()
     }
-  }, [])
+  }, [onSessionEnd])
   return { state, lostAt }
 }

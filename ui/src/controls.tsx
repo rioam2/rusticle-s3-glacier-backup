@@ -39,7 +39,9 @@ export function Button({ children, kind = 'secondary', icon, type = 'button', hr
   const look = `${buttonBase} ${buttonKinds[kind]}`
   if (href && !disabledReason) return <a class={look} href={href} onClick={onClick}>{content}</a>
   const button = (
-    <button class={look} type={type} autoFocus={autoFocus} disabled={!!disabledReason} aria-describedby={disabledReason && reason}
+    <button class={look} type={type}
+      // oxlint-disable-next-line jsx-a11y/no-autofocus -- only ConfirmDialog sets it
+      autoFocus={autoFocus} disabled={!!disabledReason} aria-describedby={disabledReason && reason}
       aria-busy={busy} aria-disabled={busy}
       onClick={busy ? (e) => e.preventDefault() : onClick}>
       {content}

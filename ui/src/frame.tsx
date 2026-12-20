@@ -51,6 +51,7 @@ export function Frame({ sections = [], current = '', attention, running = [], lo
   return (
     <div class="flex min-h-full flex-col">
       <a class="absolute top-2 left-2 z-1 rounded-control bg-action px-4 py-3 type-button text-on-action underline not-focus:sr-only" href={`#${id}-content`}>Skip to content</a>
+      {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- only catches Escape from the menu inside it */}
       <header class="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-b border-line px-10 py-2.5 max-desktop:gap-2.5 max-desktop:px-3" onKeyDown={(e) => {
         if (e.key !== 'Escape' || !menuOpen) return
         setMenuOpen(false)
@@ -59,12 +60,14 @@ export function Frame({ sections = [], current = '', attention, running = [], lo
         {hasMenu && <button ref={menuButton} class={`${iconButton} hidden max-desktop:grid ${menuOpen ? 'border-text' : 'border-field'}`} type="button" aria-label="Menu" aria-expanded={menuOpen} aria-controls={`${id}-nav`}
           onClick={() => setMenuOpen(!menuOpen)}><Mark open={menuOpen} /></button>}
         <a class={`flex min-h-touch items-center gap-2.5 max-desktop:mr-auto ${sections.length ? 'mr-4' : 'mr-auto'}`} href="/"><Mark class={hasMenu ? 'max-desktop:hidden' : ''} /><Wordmark /></a>
-        {sections.length > 0 && <nav id={`${id}-nav`} aria-label="Main"
+        {sections.length > 0 && (
+          // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- only catches clicks on the links inside it, which the keyboard makes too
+          <nav id={`${id}-nav`} aria-label="Main"
           class={`mr-auto max-desktop:order-2 max-desktop:-mx-3 max-desktop:-mb-2.5 max-desktop:basis-[calc(100%+2*var(--space-12))] max-desktop:border-t max-desktop:border-line ${menuOpen ? '' : 'max-desktop:hidden'}`}
           onClick={(e) => { if ((e.target as Element).closest('a')) setMenuOpen(false) }}>
           <NavLinks items={sections} current={current} listOnPhone />
           {onSignOut && <p class="flex items-center px-4 text-muted desktop:hidden">Signed in as admin<Button kind="link" onClick={onSignOut}>Sign out</Button></p>}
-        </nav>}
+        </nav>)}
         {/* Both are removed while the connection is lost, because their numbers may be wrong. */}
         {!lost && running.length > 0 && <RunningNow runs={running} hiddenOnPhone={menuOpen} />}
         {!lost && attention && <Attention items={attention} />}
@@ -99,7 +102,9 @@ function NavLinks({ items, current, listOnPhone }: { items: Section[]; current: 
       {items.map((item) => (
         <li key={item.name}>
           {item.blocked
-            ? <a class={look(item)} role="link" aria-disabled="true">{item.name}</a>
+            ? (
+              // oxlint-disable-next-line jsx-a11y/anchor-is-valid -- a disabled link has no address
+              <a class={look(item)} role="link" aria-disabled="true">{item.name}</a>)
             : <a class={look(item)} href={item.href} aria-current={item.name === current ? 'page' : undefined}>{item.name}</a>}
         </li>
       ))}

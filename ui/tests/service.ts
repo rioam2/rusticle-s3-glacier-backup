@@ -52,9 +52,11 @@ export class Service {
 }
 
 export const test = base.extend<{ service: Service }>({
+  // oxlint-disable-next-line no-empty-pattern -- Playwright requires a destructured first argument
   service: async ({}, use) => {
     const service = new Service()
     await service.start()
+    // oxlint-disable-next-line react/rules-of-hooks -- Playwright's use, not React's
     await use(service)
     await service.stop('SIGKILL')
     rmSync(service.config, { recursive: true })

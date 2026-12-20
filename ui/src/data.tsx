@@ -25,12 +25,14 @@ export function LedgerEntry({ margin, title, status, meta, children }: {
 /** Scrolls sideways in its own box when it is too wide. */
 export function Table({ label, columns, children }: { label: string; columns: string[]; children: ComponentChildren }) {
   return (
-    <div class="relative overflow-x-auto rounded-control border border-line bg-surface" role="region" aria-label={label} tabIndex={0}>
+    <section class="relative overflow-x-auto rounded-control border border-line bg-surface" aria-label={label}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- so that the keyboard can scroll it
+      tabIndex={0}>
       <table class="w-full min-w-[760px] tabular-nums [&_td]:h-13 [&_td]:px-3.5 [&_td]:py-2">
         <thead><tr>{columns.map((c) => <th key={c} class="px-3.5 py-2.5 text-left type-overline text-muted" scope="col">{c}</th>)}</tr></thead>
         <tbody>{children}</tbody>
       </table>
-    </div>
+    </section>
   )
 }
 
@@ -135,11 +137,13 @@ export type LogLine = { time: string; text: string; level?: 'warn' | 'error' }
 
 export function Log({ label, lines }: { label: string; lines: LogLine[] }) {
   return (
-    <div class="max-h-[480px] overflow-auto rounded-control border border-line bg-ground p-3 type-data" role="region" aria-label={label} tabIndex={0}>
+    <section class="max-h-[480px] overflow-auto rounded-control border border-line bg-ground p-3 type-data" aria-label={label}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- so that the keyboard can scroll it
+      tabIndex={0}>
       {lines.map(({ time, text, level }, i) => (
         <div key={i} class={`flex gap-3 ${level ? logTones[level] : ''}`}><span class="text-muted">{time}</span><span class="min-w-0 wrap-anywhere">{level && `${level.toUpperCase()} `}{text}</span></div>
       ))}
-    </div>
+    </section>
   )
 }
 

@@ -18,12 +18,12 @@ export function Setup({ onDone }: { onDone: () => void }) {
   const [wrong, setWrong] = useState(0)
   const { busy, failed, pause, attempt } = useAttempts()
   const heading = useRef<HTMLHeadingElement>(null)
-  const moved = useRef(false)
+  const movedRef = useRef(false)
   const move = (to: number) => {
-    moved.current = true
+    movedRef.current = true
     setStep(to)
   }
-  useEffect(() => { if (moved.current) heading.current?.focus() }, [step])
+  useEffect(() => { if (movedRef.current) heading.current?.focus() }, [step])
   useEffect(() => { if (wrong) document.getElementById('code')?.focus() }, [wrong])
 
   const send = async (path: string, body: Record<string, string>, onRight: () => void) => {
