@@ -32,6 +32,9 @@ jobs:
       - name: Build the UI
         working-directory: ui
         run: pnpm run check && pnpm run build
+      - name: Lint the UI and check its formatting
+        working-directory: ui
+        run: pnpm run lint && pnpm run format:check
       - run: go vet -tags container ./...
       - run: go test -race -count=1 ./...
       - name: Browser tests

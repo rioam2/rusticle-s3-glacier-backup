@@ -4,31 +4,135 @@ const ring = <circle cx="12" cy="12" r="9" />
 
 // The 24px line set from boards B2-Identity and DS-2 to DS-5.
 const icons = {
-  check: <>{ring}<path d="M8 12.5l2.8 2.8 5.4-5.8" /></>,
-  warning: <><path d="M12 4.2l9 15.6H3z" /><path d="M12 10v4.2M12 17.2v.1" /></>,
-  clock: <>{ring}<path d="M12 7v5.2l3.2 2" /></>,
-  cross: <>{ring}<path d="M9 9l6 6M15 9l-6 6" /></>,
-  info: <>{ring}<path d="M12 11v5M12 8v.1" /></>,
-  hourglass: <><path d="M7 4h10M7 20h10M8 4c0 5 8 5 8 8s-8 3-8 8" /><path d="M16 4c0 5-8 5-8 8" /></>,
-  play: <>{ring}<path d="M10 8.5l5.5 3.5-5.5 3.5z" /></>,
-  pause: <>{ring}<path d="M10 8.5v7M14 8.5v7" /></>,
-  slash: <>{ring}<path d="M5.6 5.6l12.8 12.8" /></>,
+  check: (
+    <>
+      {ring}
+      <path d="M8 12.5l2.8 2.8 5.4-5.8" />
+    </>
+  ),
+  warning: (
+    <>
+      <path d="M12 4.2l9 15.6H3z" />
+      <path d="M12 10v4.2M12 17.2v.1" />
+    </>
+  ),
+  clock: (
+    <>
+      {ring}
+      <path d="M12 7v5.2l3.2 2" />
+    </>
+  ),
+  cross: (
+    <>
+      {ring}
+      <path d="M9 9l6 6M15 9l-6 6" />
+    </>
+  ),
+  info: (
+    <>
+      {ring}
+      <path d="M12 11v5M12 8v.1" />
+    </>
+  ),
+  hourglass: (
+    <>
+      <path d="M7 4h10M7 20h10M8 4c0 5 8 5 8 8s-8 3-8 8" />
+      <path d="M16 4c0 5-8 5-8 8" />
+    </>
+  ),
+  play: (
+    <>
+      {ring}
+      <path d="M10 8.5l5.5 3.5-5.5 3.5z" />
+    </>
+  ),
+  pause: (
+    <>
+      {ring}
+      <path d="M10 8.5v7M14 8.5v7" />
+    </>
+  ),
+  slash: (
+    <>
+      {ring}
+      <path d="M5.6 5.6l12.8 12.8" />
+    </>
+  ),
   bolt: <path d="M13 3L5 13.5h6L10 21l8-10.5h-6z" />,
-  minus: <>{ring}<path d="M8 12h8" /></>,
+  minus: (
+    <>
+      {ring}
+      <path d="M8 12h8" />
+    </>
+  ),
   unknown: <circle cx="12" cy="12" r="9" stroke-dasharray="3 3.2" />,
-  droplet: <><path d="M12 3c3 4 6 7 6 11a6 6 0 01-12 0c0-4 3-7 6-11z" /><path d="M9.5 14.5a2.5 2.5 0 002.5 2.5" /></>,
-  run: <><path d="M4 12a8 8 0 103-6.2" /><path d="M4 4.5V9h4.5" /></>,
-  refresh: <><path d="M20 12a8 8 0 11-2.6-5.9" /><path d="M20 4v4.5h-4.5" /></>,
-  key: <><rect x="5" y="10.5" width="14" height="9.5" rx="2" /><path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5" /></>,
-  eye: <><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" /><circle cx="12" cy="12" r="2.8" /></>,
-  bell: <><path d="M6 16.5V11a6 6 0 0112 0v5.5l1.5 1.5h-15z" /><path d="M10 20.5a2 2 0 004 0" /></>,
-  account: <><circle cx="12" cy="8" r="4" /><path d="M4.5 20a7.5 7.5 0 0115 0" /></>,
+  droplet: (
+    <>
+      <path d="M12 3c3 4 6 7 6 11a6 6 0 01-12 0c0-4 3-7 6-11z" />
+      <path d="M9.5 14.5a2.5 2.5 0 002.5 2.5" />
+    </>
+  ),
+  run: (
+    <>
+      <path d="M4 12a8 8 0 103-6.2" />
+      <path d="M4 4.5V9h4.5" />
+    </>
+  ),
+  refresh: (
+    <>
+      <path d="M20 12a8 8 0 11-2.6-5.9" />
+      <path d="M20 4v4.5h-4.5" />
+    </>
+  ),
+  key: (
+    <>
+      <rect x="5" y="10.5" width="14" height="9.5" rx="2" />
+      <path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+      <circle cx="12" cy="12" r="2.8" />
+    </>
+  ),
+  bell: (
+    <>
+      <path d="M6 16.5V11a6 6 0 0112 0v5.5l1.5 1.5h-15z" />
+      <path d="M10 20.5a2 2 0 004 0" />
+    </>
+  ),
+  account: (
+    <>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4.5 20a7.5 7.5 0 0115 0" />
+    </>
+  ),
   folder: <path d="M3.5 7.5a2 2 0 012-2h4l2 2.2h7a2 2 0 012 2v7.8a2 2 0 01-2 2h-13a2 2 0 01-2-2z" />,
   chevron: <path d="M9 6l6 6-6 6" />,
   list: <path d="M4 6h16M4 12h16M4 18h10" />,
-  rocket: <g transform="rotate(45 12 12)"><path d="M12 1.5c2.8 2.2 4 5.2 4 8.8l-1.3 4h-5.4L8 10.3c0-3.6 1.2-6.6 4-8.8z" /><circle cx="12" cy="8.5" r="1.5" /><path d="M8 11.5L5.8 15l2.6.3M16 11.5l2.2 3.5-2.6.3M10.5 17.5L12 21l1.5-3.5" /></g>,
-  sneaker: <><g transform="rotate(-8 14 13)"><path d="M8 18v-7.5c0-.6.4-1 1-1.1l3.5-.9 1.5 2.4c1.8.4 3.6 1.2 5.2 2.4.9.7 1.3 1.6 1.3 2.7V18z" /><path d="M8 18h11M11 12.8l1-1.5M13.5 13.5l.9-1.3" /></g><path d="M1.5 11h3.5M1 14.5h4M2 18h3" /></>,
-  snowflake: <><path d="M12 2.5v19M3.8 7.25l16.4 9.5M20.2 7.25l-16.4 9.5" /><path d="M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5M4.6 11.2l3.4-.9-.9-3.4M19.4 12.8l-3.4.9.9 3.4M7.1 17.1l.9-3.4-3.4-.9M16.9 6.9l-.9 3.4 3.4.9" /></>,
+  rocket: (
+    <g transform="rotate(45 12 12)">
+      <path d="M12 1.5c2.8 2.2 4 5.2 4 8.8l-1.3 4h-5.4L8 10.3c0-3.6 1.2-6.6 4-8.8z" />
+      <circle cx="12" cy="8.5" r="1.5" />
+      <path d="M8 11.5L5.8 15l2.6.3M16 11.5l2.2 3.5-2.6.3M10.5 17.5L12 21l1.5-3.5" />
+    </g>
+  ),
+  sneaker: (
+    <>
+      <g transform="rotate(-8 14 13)">
+        <path d="M8 18v-7.5c0-.6.4-1 1-1.1l3.5-.9 1.5 2.4c1.8.4 3.6 1.2 5.2 2.4.9.7 1.3 1.6 1.3 2.7V18z" />
+        <path d="M8 18h11M11 12.8l1-1.5M13.5 13.5l.9-1.3" />
+      </g>
+      <path d="M1.5 11h3.5M1 14.5h4M2 18h3" />
+    </>
+  ),
+  snowflake: (
+    <>
+      <path d="M12 2.5v19M3.8 7.25l16.4 9.5M20.2 7.25l-16.4 9.5" />
+      <path d="M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5M4.6 11.2l3.4-.9-.9-3.4M19.4 12.8l-3.4.9.9 3.4M7.1 17.1l.9-3.4-3.4-.9M16.9 6.9l-.9 3.4 3.4.9" />
+    </>
+  ),
 } satisfies Record<string, JSX.Element>
 
 export type IconName = keyof typeof icons
@@ -36,8 +140,18 @@ export type IconName = keyof typeof icons
 /** Icons are decoration: the words beside them carry the meaning. */
 export function Icon({ name, size = 16, class: extra = '' }: { name: IconName; size?: number; class?: string }) {
   return (
-    <svg class={`flex-none ${extra}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      stroke-width={size < 16 ? 2 : 1.75} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <svg
+      class={`flex-none ${extra}`}
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width={size < 16 ? 2 : 1.75}
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
       {icons[name]}
     </svg>
   )
@@ -48,8 +162,23 @@ export function Mark({ open = false, class: extra = '' }: { open?: boolean; clas
   const bar = 'origin-center transition-panel [transform-box:fill-box]'
   return (
     <svg class={`flex-none fill-action ${extra}`} width="26" height="26" viewBox="0 0 28 28" aria-hidden="true">
-      <rect class={`${bar} ${open ? 'translate-y-[8.75px] rotate-45 scale-y-50' : ''}`} x="3" y="3" width="22" height="4.5" rx="1.5" />
-      <rect class={`${bar} ${open ? 'translate-y-[1.75px] -rotate-45 scale-x-[1.467] scale-y-50 opacity-100' : ''}`} x="6.5" y="10" width="15" height="4.5" rx="1.5" opacity=".7" />
+      <rect
+        class={`${bar} ${open ? 'translate-y-[8.75px] scale-y-50 rotate-45' : ''}`}
+        x="3"
+        y="3"
+        width="22"
+        height="4.5"
+        rx="1.5"
+      />
+      <rect
+        class={`${bar} ${open ? 'translate-y-[1.75px] scale-x-[1.467] scale-y-50 -rotate-45 opacity-100' : ''}`}
+        x="6.5"
+        y="10"
+        width="15"
+        height="4.5"
+        rx="1.5"
+        opacity=".7"
+      />
       <rect class={`${bar} ${open ? 'opacity-0' : ''}`} x="10" y="17" width="8" height="4.5" rx="1.5" opacity=".45" />
       <rect class={`${bar} fill-brand ${open ? 'opacity-0' : ''}`} x="12.4" y="24" width="3.2" height="2.6" rx="1" />
     </svg>

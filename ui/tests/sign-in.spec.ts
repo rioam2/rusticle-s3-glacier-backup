@@ -57,7 +57,9 @@ test('claiming a new install, signing out and signing in', async ({ page, servic
   await expect(page.getByText(/Forgot|reset/i)).toHaveCount(0)
   await button(page, 'Show Admin password').click()
   await signIn(page, 'not the password')
-  await expect(newPassword(page)).toHaveAccessibleDescription('That password is not correct. Check for a typo and try again.')
+  await expect(newPassword(page)).toHaveAccessibleDescription(
+    'That password is not correct. Check for a typo and try again.',
+  )
   await expect(newPassword(page)).toBeFocused()
   await expect(newPassword(page)).toHaveAttribute('type', 'password')
   await signIn(page, password)
@@ -117,17 +119,23 @@ test('a failed sign-out says so and can be tried again', async ({ page, service 
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
 })
 
-test('opening and returning to the page are activity, and the check after a lost stream is not', async ({ page, service }) => {
+test('opening and returning to the page are activity, and the check after a lost stream is not', async ({
+  page,
+  service,
+}) => {
   await service.claim(page)
   const asked: string[] = []
-  page.on('request', (r) => { if (r.url().includes('/api/session')) asked.push(new URL(r.url()).search) })
+  page.on('request', (r) => {
+    if (r.url().includes('/api/session')) asked.push(new URL(r.url()).search)
+  })
   await page.goto(service.url)
   await expect(page.getByText('The service is running')).toBeVisible()
   expect(asked).toEqual([''])
-  const show = (visible: boolean) => page.evaluate((visible) => {
-    Object.defineProperty(document, 'hidden', { value: !visible, configurable: true })
-    document.dispatchEvent(new Event('visibilitychange'))
-  }, visible)
+  const show = (visible: boolean) =>
+    page.evaluate((visible) => {
+      Object.defineProperty(document, 'hidden', { value: !visible, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, visible)
   await show(false)
   expect(asked).toEqual([''])
   await show(true)
@@ -158,10 +166,15 @@ test('a session that ended by inactivity says so', async ({ page, service }) => 
   // The service's 12 hours are tested in Go. Here it only has to say why the session ended.
   await page.route('**/api/session', (route) => route.fulfill({ json: { state: 'signedOut', ended: 'inactivity' } }))
   await page.goto(service.url)
-  await expect(page.getByRole('status').filter({ hasText: 'You were signed out' })).toContainText('after 12 hours with no activity')
+  await expect(page.getByRole('status').filter({ hasText: 'You were signed out' })).toContainText(
+    'after 12 hours with no activity',
+  )
 })
 
-test('setup finished elsewhere leads to sign in, and a changed code back to the first step', async ({ page, service }) => {
+test('setup finished elsewhere leads to sign in, and a changed code back to the first step', async ({
+  page,
+  service,
+}) => {
   const choose = async () => {
     await code(page).fill(service.code)
     await button(page, 'Continue').click()
@@ -187,7 +200,9 @@ test('an encryption key that others can read needs attention', async ({ page, se
   chmodSync(join(service.config, 'encryption.key'), 0o644)
   await page.goto(service.url)
   await button(page, 'Needs attention: 1 item').click()
-  await expect(page.getByRole('dialog', { name: 'Needs attention' })).toContainText('The encryption key file is not private')
+  await expect(page.getByRole('dialog', { name: 'Needs attention' })).toContainText(
+    'The encryption key file is not private',
+  )
   await expect(page.getByText('The service is running')).toBeVisible()
 })
 
@@ -203,13 +218,18 @@ test('a service that does not answer is reported', async ({ page, service }) => 
 })
 
 for (const colorScheme of ['dark', 'light'] as const) {
-  for (const [size, viewport] of Object.entries({ desktop: { width: 1280, height: 900 }, tablet: { width: 740, height: 900 }, phone })) {
+  for (const [size, viewport] of Object.entries({
+    desktop: { width: 1280, height: 900 },
+    tablet: { width: 740, height: 900 },
+    phone,
+  })) {
     test(`setup and sign in are accessible in ${colorScheme} on ${size}`, async ({ page, service }) => {
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
       await page.setViewportSize(viewport)
       const check = async (name: string) => {
         await expectAccessible(page)
-        if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, `${size}-${colorScheme}-${name}.png`), fullPage: true })
+        if (process.env.SHOTS)
+          await page.screenshot({ path: join(process.env.SHOTS, `${size}-${colorScheme}-${name}.png`), fullPage: true })
       }
       await page.goto(service.url)
       await expect(code(page)).toBeVisible()
@@ -253,7 +273,9 @@ for (const colorScheme of ['dark', 'light'] as const) {
         await page.unroute('**/api/session')
       }
       await page.route('**/api/session', (route) => route.fulfill({ json: { state: 'setup' } }))
-      await page.route('**/api/setup/code', (route) => route.fulfill({ status: 429, headers: { 'Retry-After': '60' }, json: { reopensAt: new Date() } }))
+      await page.route('**/api/setup/code', (route) =>
+        route.fulfill({ status: 429, headers: { 'Retry-After': '60' }, json: { reopensAt: new Date() } }),
+      )
       await page.reload()
       await code(page).fill('AAAA-AAAA')
       await button(page, 'Continue').click()

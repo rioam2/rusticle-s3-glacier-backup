@@ -92,6 +92,8 @@ cd ui
 pnpm install --frozen-lockfile
 pnpm run build       # into internal/service/web/dist
 pnpm run check       # types
+pnpm run lint        # oxlint, where warnings fail too
+pnpm run format      # oxfmt; CI runs format:check, which changes nothing
 pnpm test            # browser tests, which need Google Chrome and build everything themselves
 ```
 

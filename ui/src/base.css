@@ -50,53 +50,146 @@
 
 /* Type sizes are in the components layer so that utilities such as font-semibold can change them. */
 @layer components {
-  .type-display { font: var(--type-display); letter-spacing: -.01em; }
-  .type-title { font: var(--type-title); }
-  .type-lead { font: var(--type-lead); }
-  .type-body { font: var(--type-body); }
-  .type-label { font: var(--type-label); }
-  .type-button { font: var(--type-button); }
-  .type-caption { font: var(--type-caption); }
-  .type-overline { font: var(--type-overline); letter-spacing: .08em; text-transform: uppercase; }
-  .type-data { font: var(--type-data); }
+  .type-display {
+    font: var(--type-display);
+    letter-spacing: -0.01em;
+  }
+  .type-title {
+    font: var(--type-title);
+  }
+  .type-lead {
+    font: var(--type-lead);
+  }
+  .type-body {
+    font: var(--type-body);
+  }
+  .type-label {
+    font: var(--type-label);
+  }
+  .type-button {
+    font: var(--type-button);
+  }
+  .type-caption {
+    font: var(--type-caption);
+  }
+  .type-overline {
+    font: var(--type-overline);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .type-data {
+    font: var(--type-data);
+  }
 }
 
-@utility focus-ring { outline: var(--focus-outline); outline-offset: 2px; }
+@utility focus-ring {
+  outline: var(--focus-outline);
+  outline-offset: 2px;
+}
 
-@utility transition-fast { transition: color var(--motion-fast), background-color var(--motion-fast), border-color var(--motion-fast), translate var(--motion-fast); }
-@utility transition-panel { transition: opacity var(--motion-panel), translate var(--motion-panel), rotate var(--motion-panel), scale var(--motion-panel); }
-@utility transition-value { transition: width var(--motion-value); }
+@utility transition-fast {
+  transition:
+    color var(--motion-fast),
+    background-color var(--motion-fast),
+    border-color var(--motion-fast),
+    translate var(--motion-fast);
+}
+@utility transition-panel {
+  transition:
+    opacity var(--motion-panel),
+    translate var(--motion-panel),
+    rotate var(--motion-panel),
+    scale var(--motion-panel);
+}
+@utility transition-value {
+  transition: width var(--motion-value);
+}
 
 /* For progress that can't be measured. One pair of stripes is 16px wide across the diagonal, so 22.627px along the bar. */
 @utility stripes {
-  background: repeating-linear-gradient(135deg, var(--color-status-info) 0 8px, color-mix(in srgb, var(--color-status-info) 45%, transparent) 8px 16px) 0 0 / 22.627px 22.627px;
+  background: repeating-linear-gradient(
+      135deg,
+      var(--color-status-info) 0 8px,
+      color-mix(in srgb, var(--color-status-info) 45%, transparent) 8px 16px
+    )
+    0 0 / 22.627px 22.627px;
   animation: stripes var(--motion-stripe) infinite;
 }
-@keyframes stripes { to { background-position-x: 22.627px; } }
+@keyframes stripes {
+  to {
+    background-position-x: 22.627px;
+  }
+}
 
 /* The menu of a select. Browsers without base-select show their own, which works the same. */
 @utility select-menu {
   appearance: none;
   @supports (appearance: base-select) {
-    &, &::picker(select) { appearance: base-select; }
-    &::picker-icon { display: none; }
-    &::picker(select) { border: var(--border-rule); border-radius: var(--radius-control); background: var(--color-raised); color: var(--color-text); box-shadow: var(--elevation-overlay); }
-    & option { min-height: var(--size-touch-min); padding: 0 var(--space-12); }
-    & option + option { border-top: var(--border-rule); }
-    & option:hover, & option:focus-visible { background: var(--color-line); outline-offset: -2px; }
+    &,
+    &::picker(select) {
+      appearance: base-select;
+    }
+    &::picker-icon {
+      display: none;
+    }
+    &::picker(select) {
+      border: var(--border-rule);
+      border-radius: var(--radius-control);
+      background: var(--color-raised);
+      color: var(--color-text);
+      box-shadow: var(--elevation-overlay);
+    }
+    & option {
+      min-height: var(--size-touch-min);
+      padding: 0 var(--space-12);
+    }
+    & option + option {
+      border-top: var(--border-rule);
+    }
+    & option:hover,
+    & option:focus-visible {
+      background: var(--color-line);
+      outline-offset: -2px;
+    }
   }
 }
 
 @layer base {
-  html, body, #app { height: 100%; }
-  body { @apply bg-ground text-text; font: var(--type-body); }
-  h1 { font: var(--type-display); letter-spacing: -.01em; }
-  h2, h3 { font: var(--type-title); }
-  code { font: var(--type-data); @apply wrap-anywhere; }
-  :focus-visible { @apply focus-ring; }
-  ::placeholder { @apply text-dim; }
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+  body {
+    @apply bg-ground text-text;
+    font: var(--type-body);
+  }
+  h1 {
+    font: var(--type-display);
+    letter-spacing: -0.01em;
+  }
+  h2,
+  h3 {
+    font: var(--type-title);
+  }
+  code {
+    font: var(--type-data);
+    @apply wrap-anywhere;
+  }
+  :focus-visible {
+    @apply focus-ring;
+  }
+  ::placeholder {
+    @apply text-dim;
+  }
 
   @media (prefers-reduced-motion: reduce) {
-    *, ::before, ::after, ::backdrop { transition: none !important; animation: none !important; }
+    *,
+    ::before,
+    ::after,
+    ::backdrop {
+      transition: none !important;
+      animation: none !important;
+    }
   }
 }

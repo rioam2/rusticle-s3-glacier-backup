@@ -5,15 +5,21 @@ import { Frame } from './frame'
 import { useAttempts, type Session } from './session'
 
 const endings = {
-  inactivity: 'Your session ended after 12 hours with no activity. Nothing running on the server was stopped. Sign in to carry on where you were.',
-  unknown: 'Your session is no longer valid. Rusticle may have restarted, or you signed out in another tab. Sign in to carry on where you were.',
+  inactivity:
+    'Your session ended after 12 hours with no activity. Nothing running on the server was stopped. Sign in to carry on where you were.',
+  unknown:
+    'Your session is no longer valid. Rusticle may have restarted, or you signed out in another tab. Sign in to carry on where you were.',
 }
 
 /** Lets password managers save the password under a name. */
-export const AccountName = () => <input type="text" name="username" autoComplete="username" value="admin" readOnly hidden />
+export const AccountName = () => (
+  <input type="text" name="username" autoComplete="username" value="admin" readOnly hidden />
+)
 
 export const NoAnswer = () => (
-  <Banner tone="danger" title="Rusticle could not do this" takeFocus>Your stored backups are not affected. Check that the container is running and read its log, then try again.</Banner>
+  <Banner tone="danger" title="Rusticle could not do this" takeFocus>
+    Your stored backups are not affected. Check that the container is running and read its log, then try again.
+  </Banner>
 )
 
 export function Paused({ what, wrong, minutes, safe }: { what: string; wrong: string; minutes: number; safe: string }) {
@@ -42,16 +48,44 @@ export function SignIn({ ended, onDone }: { ended?: Session['ended']; onDone: ()
   return (
     <Frame>
       <div class="mx-auto flex max-w-[440px] flex-col gap-4 desktop:pt-6">
-        <div><h1>Sign in</h1><p class="mt-1.5 type-lead text-muted">Use the admin password you chose during setup.</p></div>
-        {pause ? <Paused what="Sign in" wrong="passwords" minutes={pause.minutes} safe="Backups keep running while you wait, and nothing has changed." />
-          : failed ? <NoAnswer />
-          : ended && !wrong && <Banner tone="warn" title="You were signed out">{endings[ended]}</Banner>}
+        <div>
+          <h1>Sign in</h1>
+          <p class="type-lead mt-1.5 text-muted">Use the admin password you chose during setup.</p>
+        </div>
+        {pause ? (
+          <Paused
+            what="Sign in"
+            wrong="passwords"
+            minutes={pause.minutes}
+            safe="Backups keep running while you wait, and nothing has changed."
+          />
+        ) : failed ? (
+          <NoAnswer />
+        ) : (
+          ended &&
+          !wrong && (
+            <Banner tone="warn" title="You were signed out">
+              {endings[ended]}
+            </Banner>
+          )
+        )}
         <form class="grid gap-4" onSubmit={submit}>
           <AccountName />
           {/* The key hides the password again after a wrong attempt. */}
-          <TextField key={wrong} id="password" label="Admin password" name="password" secret autoComplete="current-password" value={password} onInput={setPassword}
-            error={wrong && !pause ? 'That password is not correct. Check for a typo and try again.' : undefined} />
-          <Button kind="primary" type="submit" busy={busy} disabledReason={pause && availableAgain(pause.reopens)}>Sign in</Button>
+          <TextField
+            key={wrong}
+            id="password"
+            label="Admin password"
+            name="password"
+            secret
+            autoComplete="current-password"
+            value={password}
+            onInput={setPassword}
+            error={wrong && !pause ? 'That password is not correct. Check for a typo and try again.' : undefined}
+          />
+          <Button kind="primary" type="submit" busy={busy} disabledReason={pause && availableAgain(pause.reopens)}>
+            Sign in
+          </Button>
         </form>
       </div>
     </Frame>
