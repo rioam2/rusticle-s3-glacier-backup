@@ -126,7 +126,7 @@ pnpm switches itself to the version and checksum pinned in `ui/package.json`. Wh
 
 [ui/pnpm-workspace.yaml](ui/pnpm-workspace.yaml) guards against hijacked packages: a version must be a week old, must not lose proof of origin, and can't run install scripts unless listed. If an install is refused, pick an older version. Add an exception only for an urgent security fix, for that exact version.
 
-rustic's version and checksums are set in [scripts/fetch-rustic.sh](scripts/fetch-rustic.sh). The service and container tests also assert the version, so update them when you change it.
+rustic's version and checksums are set in [scripts/fetch-rustic.sh](scripts/fetch-rustic.sh). The service and container tests also assert the version, so update them when you change it. Then run `scripts/check-rustic.sh`, which checks the [rustic behavior the design depends on](docs/research/rustic-behavior.md). It needs jq, OpenSSL and 8 GB of free disk.
 
 ## License
 
