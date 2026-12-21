@@ -11,6 +11,9 @@ regex = '''(?:^|\D)(?:123456789012\D)*(\d{4}-?\d{4}-?\d{4})(?:$|[^0-9a-f])|(?:^|
 [[rules.allowlists]]
 description = "Account ID that AWS uses in its own documentation"
 regexes = ['''^123456789012$''']
+[[rules.allowlists]]
+description = "Package hashes, whose digits can run to 12 at either end"
+paths = ['''^scripts/s3-test-server\.txt$''']
 
 [[rules]]
 id = "email-address"
