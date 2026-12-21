@@ -72,6 +72,22 @@ Keep the key. Rusticle refuses to start if the key is missing or isn't the one i
 
 Some NAS disks, such as Unraid's flash drive, ignore file permissions. If others may be able to read `encryption.key`, Rusticle keeps running and says so in its log and under the bell.
 
+## Create the storage on AWS
+
+Rusticle can't use the storage yet. With [Terraform](https://developer.hashicorp.com/terraform/install) 1.7 or later and AWS admin credentials on your own computer, run this from `terraform/`:
+
+```sh
+terraform init
+terraform apply -var region=eu-north-1   # choose your region; there is no default
+```
+
+It creates a hot and a cold bucket for each storage class: Instant Retrieval, Flexible Retrieval and Deep Archive. Classes that no plan uses hold no data. The state stays in `terraform/` on your computer, so keep it.
+
+- Buckets are versioned, private and HTTPS-only. Cold buckets lock data in governance mode for the class's minimum duration: 90, 90 and 180 days.
+- Deleted and replaced data is kept for the recovery window, 90 days by default. Change it with `-var recovery_window_days=<days>`.
+- Bucket names include your account ID. To use other names, for example for an existing repository, set `bucket_names`.
+- Terraform refuses to change a repository's storage class or to destroy its buckets.
+
 ## Upgrades
 
 Before changing the database, a new version copies it to `rusticle.db.v<number>.bak` in the config folder. An older version won't start on a database that a newer one has changed. To go back:
@@ -101,6 +117,7 @@ Then, from the top folder:
 
 ```sh
 go test ./...        # service and script tests
+scripts/test-terraform.sh  # Terraform, planned without an AWS account; needs Terraform
 scripts/scan.sh      # secrets, account IDs, email addresses and personal paths in this branch's commits
 ```
 
