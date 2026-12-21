@@ -67,7 +67,10 @@ Only moto was run here. The others are rated from their own documentation, so tr
 | Thaw timing, expiry and retrieval tiers. A pack being thawed is already readable | Stand-in, partly: tests set how many status reads a thaw takes. Real AWS acceptance for the rest |
 | Lifecycle rules: storage class fallback, expiry of old versions and delete markers | Real AWS run. Every upload names its class, so the fallback is never needed |
 | Storage metrics: AWS publishes them daily, moto never does | Stand-in: tests put the metric, and the backup key reads it [stand_in] |
-| Alarm evaluation: moto never changes an alarm's state by itself | Stand-in: tests set the state, and the backup key reads it [stand_in]. Real AWS acceptance for the alarms themselves |
+| Alarm evaluation: moto never changes an alarm's state by itself, and publishes no SNS metrics for the alarms to count | Stand-in: tests set the state, and the backup key reads it [stand_in]. Real AWS acceptance for the alarms themselves |
+| Delete marker events: moto announces a deletion as `ObjectRemoved:Delete`, which the mass-deletion topic doesn't subscribe to [stand_in] | Real AWS acceptance. New snapshots are announced as on AWS |
+| SNS topic policies that let S3 publish: not evaluated | Real AWS acceptance |
+| The budget: moto can't read a budget's subscribers back, so `check-s3.sh` doesn't create it | Terraform tests (`scripts/test-terraform.sh`) and real AWS |
 | Alert email: nothing is sent, and email subscriptions count as neither confirmed nor pending | Stand-in: a queue on the same topic receives each alert [stand_in]. Real AWS acceptance for the email and its confirmation |
 | Object Lock governance bypass and the minimum storage duration charges | Real AWS run ([#11](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/11) for the rollback script) |
 
@@ -126,6 +129,7 @@ The same server stands in for the AWS calls Rusticle makes besides rustic's:
 
 - **Thaw requests and status:** the restore key requests a thaw, and HeadObject reports `ongoing-request="true"`, then `"false"`. The state manager in moto's `/moto-api/state-manager/set-transition` sets how many reads a thaw takes. The backup key's HeadObject is refused.
 - **Storage metrics:** a test puts `BucketSizeBytes` in the `AWS/S3` namespace, and the backup key reads it with GetMetricStatistics.
-- **Alarm state:** a test creates an alarm and sets its state, and the backup key reads it with DescribeAlarms.
+- **Alarm state:** a test sets the state of the missed-backup alarm that Terraform created, and the backup key reads it with DescribeAlarms. Its email starts off, as the spec requires.
+- **Bucket events:** a new object under `snapshots/` in a cold bucket is announced on the topic the missed-backup alarm counts.
 - **Alert email:** the backup key publishes to the alert topic, and a queue subscribed to the same topic receives the message.
 - **Refused reads:** as in [classes], `AccessDenied` for the backup key and `InvalidObjectState` before a thaw.

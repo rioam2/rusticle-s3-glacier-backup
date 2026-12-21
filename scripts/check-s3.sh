@@ -276,9 +276,9 @@ interrupted_upload() {
 
 # What the same server stands in for besides S3 storage.
 stand_in() {
-	local cold topic queue
+	local cold alerts snapshots deletions
 	cold=$(bucket DEEP_ARCHIVE cold)
-	topic=$(as admin aws sns list-topics --query "Topics[?ends_with(TopicArn, ':rusticle-alerts')].TopicArn" --output text)
+	topic() { as admin aws sns list-topics --query "Topics[?ends_with(TopicArn, ':$1')].TopicArn" --output text; }
 
 	# Thaws that take time: each pack becomes readable after its status has been read twice.
 	curl -fsS -H 'Content-Type: application/json' -d '{"model_name": "s3::keyrestore", "transition": {"progression": "manual", "times": 2}}' \
@@ -305,24 +305,39 @@ stand_in() {
 		--end-time "$(python3 -c 'import datetime as d; print((d.datetime.now(d.UTC) + d.timedelta(hours=1)).isoformat())')" \
 		--period 86400 --statistics Maximum --query 'Datapoints[0].Maximum' --output text)"
 
-	# Alarm state: the test server doesn't evaluate alarms, so tests set their state.
-	as admin aws cloudwatch put-metric-alarm --alarm-name check-s3 --namespace AWS/S3 --metric-name PutRequests \
-		--statistic Sum --period 86400 --evaluation-periods 1 --threshold 1 --comparison-operator LessThanThreshold
-	as admin aws cloudwatch set-alarm-state --alarm-name check-s3 --state-value ALARM --state-reason test
-	check "backup key reading an alarm's state" "ALARM True" "$(as backup aws cloudwatch describe-alarms --alarm-names check-s3 \
-		--query 'MetricAlarms[0].[StateValue,ActionsEnabled]' --output text | tr '\t' ' ')"
+	# Alarm state: the test server never evaluates alarms, so tests set their state.
+	as admin aws cloudwatch set-alarm-state --alarm-name rusticle-missed-backup --state-value ALARM --state-reason test
+	check "backup key reading the missed-backup alarm, which starts with its email off" "ALARM False" \
+		"$(as backup aws cloudwatch describe-alarms --alarm-names rusticle-missed-backup \
+			--query 'MetricAlarms[0].[StateValue,ActionsEnabled]' --output text | tr '\t' ' ')"
 
-	# Alert email: the test server sends no email, so a queue on the same topic receives the alerts.
-	queue=$(as admin aws sqs create-queue --queue-name check-s3 --query QueueUrl --output text)
-	as admin aws sns subscribe --topic-arn "$topic" --protocol email --notification-endpoint alerts@example.com >>log
-	as admin aws sns subscribe --topic-arn "$topic" --protocol sqs --notification-endpoint \
-		"$(as admin aws sqs get-queue-attributes --queue-url "$queue" --attribute-names QueueArn --query Attributes.QueueArn --output text)" >>log
+	# The test server sends no email, so a queue on each topic receives what the topic sends.
+	listen() { # <topic name>: prints the URL of a queue subscribed to the topic
+		local url
+		url=$(as admin aws sqs create-queue --queue-name "check-$1" --query QueueUrl --output text)
+		as admin aws sns subscribe --topic-arn "$(topic "$1")" --protocol sqs --notification-endpoint \
+			"$(as admin aws sqs get-queue-attributes --queue-url "$url" --attribute-names QueueArn --query Attributes.QueueArn --output text)" >>log
+		echo "$url"
+	}
+	received() { # <queue URL>: the next message, or nothing
+		as admin aws sqs receive-message --queue-url "$1" --wait-time-seconds 5 --output json |
+			jq -r '.Messages[0].Body // empty | fromjson | .Message'
+	}
+	alerts=$(listen rusticle-alerts)
 	# Real AWS counts 0 confirmed and 1 pending until the email's link is followed.
 	check "email subscriptions the test server counts as confirmed and pending" "0 0" "$(as backup aws sns get-topic-attributes \
-		--topic-arn "$topic" --query 'Attributes.[SubscriptionsConfirmed,SubscriptionsPending]' --output text | tr '\t' ' ')"
-	as backup aws sns publish --topic-arn "$topic" --subject 'Rusticle test' --message 'check-s3 alert' >>log
-	check "an alert published with the backup key arrives" 'check-s3 alert' "$(as admin aws sqs receive-message --queue-url "$queue" \
-		--wait-time-seconds 5 --query 'Messages[0].Body' --output text | jq -r .Message)"
+		--topic-arn "$(topic rusticle-alerts)" --query 'Attributes.[SubscriptionsConfirmed,SubscriptionsPending]' --output text | tr '\t' ' ')"
+	as backup aws sns publish --topic-arn "$(topic rusticle-alerts)" --subject 'Rusticle test' --message 'check-s3 alert' >>log
+	check "an alert published with the backup key arrives" 'check-s3 alert' "$(received "$alerts")"
+
+	# The events the missed-backup and mass-deletion alarms count.
+	snapshots=$(listen rusticle-new-snapshots) deletions=$(listen rusticle-delete-markers)
+	s3api backup put-object --bucket "$cold" --key snapshots/check-s3 --body pack --storage-class DEEP_ARCHIVE --checksum-algorithm CRC32C >>log
+	check "a new object under snapshots/ is announced" ObjectCreated:Put "$(received "$snapshots" | jq -r '.Records[0].eventName')"
+	s3api backup delete-object --bucket "$cold" --key snapshots/check-s3 >>log
+	# AWS announces a delete marker; moto announces ObjectRemoved:Delete, which the topic doesn't subscribe to.
+	check "delete markers the test server announces" 0 "$(received "$deletions" | count)"
+	check "a deletion announced as a new snapshot" 0 "$(received "$snapshots" | count)"
 }
 
 ### Start the test server and apply the Terraform configuration to it
@@ -366,9 +381,14 @@ provider "aws" {
     sts        = "$endpoint"
   }
 }
+
+# moto can't read a budget's subscribers back, so Terraform would wait forever.
+resource "aws_budgets_budget" "monthly" {
+  count = 0
+}
 END
 terraform -chdir="$work/terraform" init -input=false >/dev/null
-env -u AWS_ENDPOINT_URL terraform -chdir="$work/terraform" apply -auto-approve -input=false -var region=eu-north-1 >"$work/apply.log" 2>&1 ||
+env -u AWS_ENDPOINT_URL terraform -chdir="$work/terraform" apply -auto-approve -input=false -var region=eu-north-1 -var alert_email=alerts@example.com >"$work/apply.log" 2>&1 ||
 	{ tail -n 30 "$work/apply.log"; echo "terraform apply failed" >&2; exit 1; }
 terraform -chdir="$work/terraform" output -raw settings_block >"$work/settings.json"
 
