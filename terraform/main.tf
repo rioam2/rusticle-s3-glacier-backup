@@ -32,8 +32,16 @@ variable "bucket_names" {
   }
 }
 
+locals {
+  project_tag = "rusticle"
+}
+
 provider "aws" {
   region = var.region
+  # The budget counts what carries this tag.
+  default_tags {
+    tags = { Project = local.project_tag }
+  }
 }
 
 data "aws_caller_identity" "current" {}

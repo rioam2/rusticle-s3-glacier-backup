@@ -74,17 +74,24 @@ Some NAS disks, such as Unraid's flash drive, ignore file permissions. If others
 
 ## Create the storage on AWS
 
-Rusticle can't use the storage yet. With [Terraform](https://developer.hashicorp.com/terraform/install) 1.7 or later and AWS admin credentials on your own computer, run this from `terraform/`:
+Rusticle can't use the storage yet. You need [Terraform](https://developer.hashicorp.com/terraform/install) 1.7 or later and AWS admin credentials on your own computer. Create `terraform/terraform.tfvars` with your choices, which Git ignores and every later `terraform apply` reads:
+
+```hcl
+region      = "eu-north-1"         # choose your region; there is no default
+alert_email = "you@example.com"    # where AWS sends alerts and budget warnings
+```
+
+Then run this from `terraform/`:
 
 ```sh
 terraform init
-terraform apply -var region=eu-north-1   # choose your region; there is no default
+terraform apply
 ```
 
 It creates a hot and a cold bucket for each storage class: Instant Retrieval, Flexible Retrieval and Deep Archive. Classes that no plan uses hold no data. The state stays in `terraform/` on your computer, so keep it.
 
 - Buckets are versioned, private and HTTPS-only. Cold buckets lock data in governance mode for the class's minimum duration: 90, 90 and 180 days.
-- Deleted and replaced data is kept for the recovery window, 90 days by default. Change it with `-var recovery_window_days=<days>`.
+- Deleted and replaced data is kept for the recovery window, 90 days by default. Change it with `recovery_window_days`.
 - Bucket names include your account ID. To use other names, for example for an existing repository, set `bucket_names`.
 - Terraform refuses to change a repository's storage class or to destroy its buckets.
 - A settings bucket holds Rusticle's encrypted settings copy. It is versioned, private, HTTPS-only and kept for the same recovery window, but has no lock.
@@ -105,6 +112,35 @@ scripts/simulate-policies.sh
 ```
 
 It uses AWS's policy simulator, which checks the users' policies but not bucket policies or the lock.
+
+### Alerts from AWS
+
+AWS itself watches the cold buckets, so you hear about trouble even if the NAS is dead. Every alert goes to `alert_email`.
+
+1. **Confirm the email.** AWS sends a confirmation link to `alert_email` after the first apply. Until you click it, no alert arrives.
+2. **Turn on cost tracking.** Terraform tags everything it creates with `Project = rusticle`, and the budget counts only tagged costs. In the AWS console, open Billing and Cost Management, then Cost allocation tags, and activate `Project`. It can take a day to appear there after the first apply. Until it is active, the budget stays at $0 and never warns.
+3. **Turn on the missed-backup alarm after the first backup has finished.** It starts off, because a first upload can take longer than its window. Add this line to `terraform.tfvars`, then run `terraform apply` again:
+
+   ```hcl
+   missed_backup_alarm_enabled = true
+   ```
+
+| Alarm | Fires when | Change it with |
+|---|---|---|
+| `rusticle-missed-backup` | No new snapshot from any plan, in any storage class, for 48 hours. You get another email when backups return. | `missed_backup_window_hours`, at most 168 (CloudWatch's limit of 7 days). Every plan together must produce a snapshot at least this often. |
+| `rusticle-mass-deletion` | More than 500 files are deleted from the cold buckets within a day. | `mass_deletion_threshold`. Maintenance deletes files too, so keep it above what a normal prune removes. |
+| `rusticle-monthly` budget | Spending reaches 80% of the monthly budget, or is forecast to pass it. | `monthly_budget_usd`, $10 by default. |
+
+Rusticle reads the window and the threshold from AWS, so change them only in Terraform.
+
+The missed-backup alarm is a backstop for a dead NAS. It can't tell when only one plan or one storage class stops; Rusticle's late-plan alerts cover that.
+
+**What the mass-deletion alarm misses:**
+
+- Slow deletion: someone with the backup key who deletes fewer files a day than the threshold.
+- Overwritten files, which create no delete marker. Only Rusticle's weekly maintenance check finds them.
+- If the container itself is compromised, neither the alarm nor the maintenance check can be relied on.
+- Data whose lock has ended is protected only by the recovery window.
 
 ## Upgrades
 

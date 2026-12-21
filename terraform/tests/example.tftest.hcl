@@ -6,7 +6,8 @@ mock_provider "aws" {
 }
 
 variables {
-  region = "eu-north-1"
+  region      = "eu-north-1"
+  alert_email = "alerts@example.com"
 }
 
 run "creates_a_repository_for_each_storage_class" {
@@ -174,5 +175,216 @@ run "keys_use_managed_policies_and_stay_out_of_state" {
       "aws iam delete-access-key --user-name rusticle-restore --access-key-id",
     ] : strcontains(output.key_commands, cmd)])
     error_message = "The output must give the exact commands for creating and deleting both keys."
+  }
+}
+
+run "missed_backup_alarm_fires_when_no_snapshot_arrives_and_starts_disabled" {
+  command = plan
+
+  assert {
+    condition = {
+      namespace  = aws_cloudwatch_metric_alarm.missed_backup.namespace
+      metric     = aws_cloudwatch_metric_alarm.missed_backup.metric_name
+      topic      = aws_cloudwatch_metric_alarm.missed_backup.dimensions.TopicName
+      statistic  = aws_cloudwatch_metric_alarm.missed_backup.statistic
+      period     = aws_cloudwatch_metric_alarm.missed_backup.period
+      evaluated  = aws_cloudwatch_metric_alarm.missed_backup.evaluation_periods
+      datapoints = aws_cloudwatch_metric_alarm.missed_backup.datapoints_to_alarm
+      operator   = aws_cloudwatch_metric_alarm.missed_backup.comparison_operator
+      threshold  = aws_cloudwatch_metric_alarm.missed_backup.threshold
+      missing    = aws_cloudwatch_metric_alarm.missed_backup.treat_missing_data
+      } == {
+      namespace  = "AWS/SNS"
+      metric     = "NumberOfMessagesPublished"
+      topic      = "rusticle-new-snapshots"
+      statistic  = "Sum"
+      period     = 3600
+      evaluated  = 48
+      datapoints = 48
+      operator   = "LessThanThreshold"
+      threshold  = 1
+      missing    = "breaching"
+    }
+    error_message = "The missed-backup alarm must fire after 48 hours in a row without a new snapshot, and treat silence as missed."
+  }
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.missed_backup.actions_enabled == false
+    error_message = "The missed-backup alarm must start disabled, so the first upload doesn't set it off."
+  }
+  assert {
+    condition = alltrue([for a in [aws_cloudwatch_metric_alarm.missed_backup.alarm_actions, aws_cloudwatch_metric_alarm.missed_backup.ok_actions] :
+    a == toset(["arn:aws:sns:eu-north-1:123456789012:rusticle-alerts"])])
+    error_message = "The missed-backup alarm must email both when it fires and when backups return."
+  }
+}
+
+run "missed_backup_alarm_can_be_enabled_and_its_window_changed" {
+  command = plan
+  variables {
+    missed_backup_alarm_enabled = true
+    missed_backup_window_hours  = 168
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.missed_backup.actions_enabled
+    error_message = "The missed-backup alarm must be enabled when asked."
+  }
+  assert {
+    condition = [aws_cloudwatch_metric_alarm.missed_backup.evaluation_periods, aws_cloudwatch_metric_alarm.missed_backup.datapoints_to_alarm,
+    aws_cloudwatch_metric_alarm.missed_backup.period] == [168, 168, 3600]
+    error_message = "The window must be stored on the alarm itself, so it can be read back from AWS."
+  }
+}
+
+run "missed_backup_window_cannot_exceed_7_days" {
+  command = plan
+  variables {
+    missed_backup_window_hours = 169
+  }
+  expect_failures = [var.missed_backup_window_hours]
+}
+
+run "every_cold_bucket_reports_new_snapshots_and_the_settings_bucket_does_not" {
+  command = plan
+
+  assert {
+    condition = {
+      for c, n in aws_s3_bucket_notification.cold : n.bucket => [for t in n.topic : [t.topic_arn, toset(t.events), t.filter_prefix]
+      if t.topic_arn == "arn:aws:sns:eu-north-1:123456789012:rusticle-new-snapshots"]
+      } == {
+      for c in ["glacier-ir", "glacier", "deep-archive"] : "rusticle-123456789012-${c}-cold" => [
+        ["arn:aws:sns:eu-north-1:123456789012:rusticle-new-snapshots", toset(["s3:ObjectCreated:*"]), "snapshots/"]
+      ]
+    }
+    error_message = "Each cold bucket, and no other, must report new snapshots to the topic the missed-backup alarm watches."
+  }
+}
+
+run "mass_deletion_alarm_fires_on_many_delete_markers_in_a_day" {
+  command = plan
+
+  assert {
+    condition = {
+      metric    = aws_cloudwatch_metric_alarm.mass_deletion.metric_name
+      topic     = aws_cloudwatch_metric_alarm.mass_deletion.dimensions.TopicName
+      statistic = aws_cloudwatch_metric_alarm.mass_deletion.statistic
+      period    = aws_cloudwatch_metric_alarm.mass_deletion.period
+      evaluated = aws_cloudwatch_metric_alarm.mass_deletion.evaluation_periods
+      operator  = aws_cloudwatch_metric_alarm.mass_deletion.comparison_operator
+      threshold = aws_cloudwatch_metric_alarm.mass_deletion.threshold
+      missing   = aws_cloudwatch_metric_alarm.mass_deletion.treat_missing_data
+      enabled   = aws_cloudwatch_metric_alarm.mass_deletion.actions_enabled
+      actions   = aws_cloudwatch_metric_alarm.mass_deletion.alarm_actions
+      } == {
+      metric    = "NumberOfMessagesPublished"
+      topic     = "rusticle-delete-markers"
+      statistic = "Sum"
+      period    = 86400
+      evaluated = 1
+      operator  = "GreaterThanThreshold"
+      threshold = 500
+      missing   = "notBreaching"
+      enabled   = true
+      actions   = toset(["arn:aws:sns:eu-north-1:123456789012:rusticle-alerts"])
+    }
+    error_message = "The mass-deletion alarm must email when more than 500 delete markers appear in a day, and stay quiet when there are none."
+  }
+  assert {
+    condition = {
+      for c, n in aws_s3_bucket_notification.cold : n.bucket => [for t in n.topic : [toset(t.events), t.filter_prefix == null]
+      if t.topic_arn == "arn:aws:sns:eu-north-1:123456789012:rusticle-delete-markers"]
+      } == {
+      for c in ["glacier-ir", "glacier", "deep-archive"] : "rusticle-123456789012-${c}-cold" => [
+        [toset(["s3:ObjectRemoved:DeleteMarkerCreated"]), true]
+      ]
+    }
+    error_message = "Each cold bucket must report every delete marker to the topic the mass-deletion alarm watches."
+  }
+}
+
+run "mass_deletion_threshold_can_be_changed" {
+  command = plan
+  variables {
+    mass_deletion_threshold = 2000
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.mass_deletion.threshold == 2000
+    error_message = "The threshold must be stored on the alarm itself, so it can be read back from AWS."
+  }
+}
+
+run "only_the_cold_buckets_of_this_account_may_publish_bucket_events" {
+  command = plan
+
+  assert {
+    condition = [for p in [aws_sns_topic_policy.new_snapshots, aws_sns_topic_policy.delete_markers] : jsondecode(p.policy).Statement] == [
+      for t in ["rusticle-new-snapshots", "rusticle-delete-markers"] : [{
+        Sid       = "ColdBuckets"
+        Effect    = "Allow"
+        Principal = { Service = "s3.amazonaws.com" }
+        Action    = "sns:Publish"
+        Resource  = "arn:aws:sns:eu-north-1:123456789012:${t}"
+        Condition = {
+          ArnEquals    = { "aws:SourceArn" = [for c in ["glacier-ir", "glacier", "deep-archive"] : "arn:aws:s3:::rusticle-123456789012-${c}-cold"] }
+          StringEquals = { "aws:SourceAccount" = "123456789012" }
+        }
+      }]
+    ]
+    error_message = "Only the three cold buckets, in this account, may publish to the bucket event topics."
+  }
+}
+
+run "alerts_are_emailed" {
+  command = plan
+
+  assert {
+    condition = [aws_sns_topic_subscription.alert_email.topic_arn, aws_sns_topic_subscription.alert_email.protocol, aws_sns_topic_subscription.alert_email.endpoint] == [
+      "arn:aws:sns:eu-north-1:123456789012:rusticle-alerts", "email", "alerts@example.com",
+    ]
+    error_message = "The alert topic must email the given address."
+  }
+}
+
+run "alert_email_must_be_an_address" {
+  command = plan
+  variables {
+    alert_email = "not an address"
+  }
+  expect_failures = [var.alert_email]
+}
+
+run "monthly_budget_warns_before_and_at_the_limit" {
+  command = plan
+  variables {
+    monthly_budget_usd = 25
+  }
+
+  assert {
+    condition = {
+      type   = aws_budgets_budget.monthly.budget_type
+      period = aws_budgets_budget.monthly.time_unit
+      limit  = [tonumber(aws_budgets_budget.monthly.limit_amount), aws_budgets_budget.monthly.limit_unit]
+      filter = toset([for f in aws_budgets_budget.monthly.cost_filter : "${f.name} ${join(",", f.values)}"])
+      } == {
+      type   = "COST"
+      period = "MONTHLY"
+      limit  = [25, "USD"]
+      filter = toset(["TagKeyValue user:Project$rusticle"])
+    }
+    error_message = "The budget must count this month's cost of everything tagged Project=rusticle against the chosen limit."
+  }
+  assert {
+    condition = toset([for n in aws_budgets_budget.monthly.notification : {
+      kind      = n.notification_type
+      operator  = n.comparison_operator
+      threshold = n.threshold
+      unit      = n.threshold_type
+      to        = n.subscriber_email_addresses
+      }]) == toset([
+      { kind = "ACTUAL", operator = "GREATER_THAN", threshold = 80, unit = "PERCENTAGE", to = toset(["alerts@example.com"]) },
+      { kind = "FORECASTED", operator = "GREATER_THAN", threshold = 100, unit = "PERCENTAGE", to = toset(["alerts@example.com"]) },
+    ])
+    error_message = "The budget must email at 80% of actual spending and when the forecast passes 100%."
   }
 }
