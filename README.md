@@ -87,6 +87,24 @@ It creates a hot and a cold bucket for each storage class: Instant Retrieval, Fl
 - Deleted and replaced data is kept for the recovery window, 90 days by default. Change it with `-var recovery_window_days=<days>`.
 - Bucket names include your account ID. To use other names, for example for an existing repository, set `bucket_names`.
 - Terraform refuses to change a repository's storage class or to destroy its buckets.
+- A settings bucket holds Rusticle's encrypted settings copy. It is versioned, private, HTTPS-only and kept for the same recovery window, but has no lock.
+
+### Keys and the settings block
+
+Terraform creates a backup user and a restore user, but no keys, so no secret enters its state. Afterwards it prints:
+
+- `settings_block`: versioned JSON naming the region, each repository's buckets and the settings bucket. It holds no secrets; paste it into Rusticle. Show it again with `terraform output -raw settings_block`.
+- `key_commands`: the exact AWS CLI commands for creating and deleting both keys. Run them with your admin credentials.
+
+The backup key can add and hide data, read the hot buckets and the settings copy, and read bucket settings, alarms and storage metrics. It can't read or thaw archived data, permanently delete a version, change bucket settings, or publish to any topic but Rusticle's alerts. Create a restore key only for a restore, and delete it afterwards: it can read and thaw everything, but can't write or delete.
+
+To prove these limits in your account, run this with your admin credentials and [jq](https://jqlang.org) after applying:
+
+```sh
+scripts/simulate-policies.sh
+```
+
+It uses AWS's policy simulator, which checks the users' policies but not bucket policies or the lock.
 
 ## Upgrades
 
@@ -99,7 +117,7 @@ Before changing the database, a new version copies it to `rusticle.db.v<number>.
 
 ## Develop and test
 
-You need Go 1.27.4 or later, Node 24 or later, [pnpm](https://pnpm.io/installation) 12, Git and curl. The tests start the real service and download the pinned rustic into `bin/` on first use.
+You need Go 1.27.4 or later, Node 24 or later, [pnpm](https://pnpm.io/installation) 12, Git, curl and jq. The tests start the real service and download the pinned rustic into `bin/` on first use.
 
 Build the UI first, because it is embedded in the Go program:
 

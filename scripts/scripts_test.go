@@ -86,3 +86,43 @@ func TestScan(t *testing.T) {
 		})
 	}
 }
+
+func TestSimulatePoliciesFailsWhenAKeyCanDoTooMuchOrTooLittle(t *testing.T) {
+	dir := t.TempDir()
+	// Stand-ins for Terraform and the AWS CLI. The simulator gives every check the same answer.
+	fakes := map[string]string{
+		"terraform": `#!/bin/sh
+echo '{"version":1,"region":"eu-north-1","repositories":[{"class":"GLACIER","hot":"example-hot","cold":"example-cold"}],"settings_bucket":"example-settings"}'
+`,
+		"aws": `#!/bin/sh
+case "$1 $2" in
+"sts get-caller-identity") echo 123456789012 ;;
+"iam simulate-principal-policy") echo "$*" >>"$CALLS"; echo "$DECISION" ;;
+*) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`,
+	}
+	for name, body := range fakes {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for decision, refused := range map[string]string{
+		"allowed":      "expected denied, got allowed",
+		"implicitDeny": "expected allowed, got implicitDeny",
+	} {
+		cmd := exec.Command("./simulate-policies.sh")
+		calls := filepath.Join(dir, "calls-"+decision)
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "DECISION="+decision, "CALLS="+calls)
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), refused) {
+			t.Errorf("every check %s: %v; want a failure reporting %q\n%s", decision, err, refused, out)
+		}
+		simulated, _ := os.ReadFile(calls)
+		for _, class := range []string{"GLACIER", "STANDARD", "DEEP_ARCHIVE"} {
+			if !strings.Contains(string(simulated), "ContextKeyValues="+class+",") {
+				t.Errorf("no cold upload was simulated with storage class %s", class)
+			}
+		}
+	}
+}
