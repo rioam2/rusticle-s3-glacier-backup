@@ -1,0 +1,434 @@
+#!/usr/bin/env bash
+# Runs rustic backup, maintenance and restore over S3 against a local test
+# server that has the real Terraform configuration and key policies applied,
+# and checks the other AWS behavior Rusticle relies on. No AWS account: the
+# test server is moto, run by s3-test-server.py. docs/research/s3-test-server.md
+# explains the results and lists what the test server can't prove.
+# Needs python3, terraform, the AWS CLI, curl, jq, openssl and network access
+# to download moto, the AWS provider and rustic.
+# Usage: check-s3.sh [section ...]
+# shellcheck disable=SC2317 # sections are called by name
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(cd "$(mktemp -d)" && pwd -P)
+cleanup() {
+	trap - EXIT
+	[ -z "${server:-}" ] || kill "$server" 2>/dev/null || true
+	for pid in $(jobs -p); do kill -9 "$pid" 2>/dev/null || true; done
+	wait 2>/dev/null || true
+	rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+### Helpers
+
+check() { # <what> <expected> <actual>
+	if [ "$2" = "$3" ]; then echo "ok    $1: $3"; else echo "FAIL  $1: expected $2, got $3"; fi
+}
+check_that() { # <what> <test arguments>
+	local what=$1
+	shift
+	if [ "$@" ]; then echo "ok    $what ($*)"; else echo "FAIL  $what (not true: $*)"; fi
+}
+note() { echo "      $*"; }
+count() { grep -c . || true; }
+exit_code() { # also leaves the command's output in the file "output"
+	local code=0
+	"$@" >output 2>&1 || code=$?
+	cat output >>log
+	echo $code
+}
+says_done() { grep -q '^restore done' "$1" && echo yes || echo no; }
+random() { # <seed> <bytes>: repeatable data that can't be compressed
+	openssl enc -aes-128-ctr -K "$(printf '%032x' "$1")" -iv 00000000000000000000000000000000 </dev/zero 2>/dev/null | head -c "$2"
+}
+sha=$(command -v sha256sum || echo shasum -a 256)
+# shellcheck disable=SC2086 # splits $sha on purpose
+hashes() { (cd "$1" && find . -type f -exec $sha {} + | sort); }
+same_files() { cmp -s <(hashes "$1") <(hashes "$2") && echo same || echo different; }
+seconds() { python3 -c 'import time; print(time.time())'; }
+
+# The S3 test server is the only AWS these commands can reach.
+export AWS_DEFAULT_REGION=eu-north-1 AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER=
+as() { # <admin|backup|restore> <command ...>: runs the command with that identity's key
+	local id secret
+	read -r id secret <"$work/keys/$1"
+	shift
+	AWS_ACCESS_KEY_ID=$id AWS_SECRET_ACCESS_KEY=$secret "$@"
+}
+s3api() { as "$1" aws s3api "${@:2}"; }
+# Nothing from the user's environment or rustic profiles reaches these runs.
+rustic() { # <identity> <profile> <rustic arguments ...>: the key reaches rustic only through AWS_* variables
+	local id secret
+	read -r id secret <"$work/keys/$1"
+	env -i "HOME=$work/home" PATH=/usr/bin:/bin RUSTIC_NO_PROGRESS=true RUSTIC_NO_CACHE=true RUSTIC_PASSWORD=test \
+		"AWS_ACCESS_KEY_ID=$id" "AWS_SECRET_ACCESS_KEY=$secret" "$work/rustic" -P "$work/profiles/$2" "${@:3}"
+}
+bucket() { jq -r --arg class "$1" --arg kind "$2" '.repositories[] | select(.class == $class)[$kind]' "$work/settings.json"; }
+profile() { # <name> <storage class> <root> [extra lines for [repository.options-cold]]
+	local name=$1 class=$2 root=$3
+	shift 3
+	cat >"$work/profiles/$name.toml" <<-END
+		[repository]
+		repository = "opendal:s3"
+		repo-hot = "opendal:s3"
+
+		[repository.options]
+		region = "eu-north-1"
+		endpoint = "$endpoint"
+		root = "$root"
+
+		[repository.options-hot]
+		bucket = "$(bucket "$class" hot)"
+
+		[repository.options-cold]
+		bucket = "$(bucket "$class" cold)"
+		default_storage_class = "$class"
+		$(printf '%s\n' "$@")
+	END
+}
+objects() { # <identity> <bucket> <prefix>: "key size class checksum" for every object
+	s3api "$1" list-objects-v2 --bucket "$2" --prefix "$3" --output json |
+		jq -r '.Contents[]? | "\(.Key) \(.Size) \(.StorageClass) \(.ChecksumAlgorithm[0]? // "none")"'
+}
+packs() { awk '$2 > 0 && $1 ~ /data\/..\/[0-9a-f]{64}$/ {sub(/.*\//, "", $1); print $1}' | sort; }
+# Requests the test server refused since a line of its log.
+refused_since() { tail -n +$(($1 + 1)) "$work/server.log" | grep -cE '" 40[13] ' || true; }
+log_lines() { wc -l <"$work/server.log" | tr -d ' '; }
+
+cat >"$work/record" <<'END'
+#!/bin/sh
+out=$1; shift
+printf '%s\n' "$@" >>"$out"
+END
+chmod +x "$work/record"
+pack_list() { # <identity> <profile> <list> <restore arguments>: the packs a restore needs, from a dry run
+	local list=$PWD/$3
+	: >"$list"
+	rustic "$1" "$2" --dry-run --dry-run-warmup --warm-up-batch 100 \
+		--warm-up-command "$work/record $list %ids" restore "${@:4}" >>log 2>&1
+	sort -o "$list" "$list"
+}
+thaw() { # <cold bucket> <list>: requests a thaw of each listed pack with the restore key
+	while read -r p; do
+		s3api restore restore-object --bucket "$1" --key "data/${p:0:2}/$p" \
+			--restore-request 'Days=1,GlacierJobParameters={Tier=Bulk}' >>log 2>&1
+	done <"$2"
+}
+read_refusal() { # <identity> <bucket> <key>: the error a read gets, or "readable"
+	if s3api "$1" get-object --bucket "$2" --key "$3" /dev/null >output 2>&1; then echo readable; else
+		grep -oE 'error occurred \([A-Za-z]+\)' output | sed 's/.*(\(.*\))/\1/' || echo unknown
+	fi
+}
+
+### Sections
+
+# Backup, maintenance and restore in each storage class, each with its own key.
+classes() {
+	for class in GLACIER_IR GLACIER DEEP_ARCHIVE; do repository "$class"; done
+}
+repository() {
+	local class=$1 hot cold
+	hot=$(bucket "$class" hot) cold=$(bucket "$class" cold)
+	profile "$class" "$class" / 'checksum_algorithm = "crc32c"'
+	rm -rf src && mkdir -p src/a src/b
+	for i in 1 2 3 4 5 6; do random "$i" 1500000 >src/a/$i; random "10$i" 700000 >src/b/$i; done
+	random 200 9000000 >src/a/large
+	random 300 1000 >src/b/tiny
+	check "$class: the backup key can run rustic init" no \
+		"$([ "$(exit_code rustic backup "$class" init)" = 0 ] && echo yes || echo no)"
+	grep -q 'HeadObject.*/config' output && note "rustic init reads cold/config with HeadObject, which the backup key may not"
+	check "$class: init with the admin key" 0 "$(exit_code rustic admin "$class" init --set-datapack-size 2MiB)"
+
+	start=$(log_lines)
+	check "$class: first backup" 0 "$(exit_code rustic backup "$class" backup --as-path /source src)"
+	random 400 2000000 >src/b/later
+	check "$class: second backup" 0 "$(exit_code rustic backup "$class" backup --as-path /source src)"
+	check "$class: forget" 0 "$(exit_code rustic backup "$class" forget --keep-last 1)"
+	check "$class: prune" 0 "$(exit_code rustic backup "$class" prune --max-unused 0B)"
+	check "$class: prune again, deleting what the first marked" 0 "$(exit_code rustic backup "$class" prune --keep-marked 0s --max-unused 0B)"
+	check "$class: check" 0 "$(exit_code rustic backup "$class" check)"
+	check "$class: requests refused during backup and maintenance" 0 "$(refused_since "$start")"
+
+	objects admin "$cold" "" >cold-objects
+	objects admin "$hot" "" >hot-objects
+	check "$class: cold objects in another storage class" 0 "$(awk -v c="$class" '$3 != c' cold-objects | count)"
+	check "$class: cold objects without a checksum" 0 "$(awk '$4 == "none"' cold-objects | count)"
+	check_that "$class: cold objects under 128 KB checked" "$(awk '$2 < 131072' cold-objects | count)" -gt 0
+	check "$class: hot objects in another storage class" 0 "$(awk '$3 != "STANDARD"' hot-objects | count)"
+	check "$class: one snapshot object in each bucket" "1 1" \
+		"$(grep -c '^snapshots/[0-9a-f]\{64\} ' cold-objects) $(grep -c '^snapshots/[0-9a-f]\{64\} ' hot-objects)"
+	comm -23 <(packs <cold-objects) <(packs <hot-objects) >data-packs # the hot bucket has the tree packs only
+
+	start=$(log_lines)
+	pack_list backup "$class" whole latest dry-whole
+	check "$class: whole snapshot, backup key: packs missing from the list or listed needlessly" 0 "$(comm -3 data-packs whole | count)"
+	pack_list backup "$class" selected "latest:/source" dry-selected --glob /a/3 --glob /b/tiny
+	check_that "$class: selected files: fewer packs than the whole snapshot" "$(count <selected)" -lt "$(count <whole)"
+	check "$class: requests refused during the dry runs" 0 "$(refused_since "$start")"
+
+	first=$(head -1 selected)
+	check "$class: backup key reading a pack" AccessDenied "$(read_refusal backup "$cold" "data/${first:0:2}/$first")"
+	if [ "$class" = GLACIER_IR ]; then
+		check "$class: restore key reading a pack" readable "$(read_refusal restore "$cold" "data/${first:0:2}/$first")"
+	else
+		check "$class: restore key reading a pack before a thaw" InvalidObjectState "$(read_refusal restore "$cold" "data/${first:0:2}/$first")"
+		check_that "$class: restore before a thaw fails" "$(exit_code rustic restore "$class" restore latest:/source out-early)" -ne 0
+		thaw "$cold" selected
+		check "$class: thaw status after a thaw" 'ongoing-request="false"' \
+			"$(s3api restore head-object --bucket "$cold" --key "data/${first:0:2}/$first" --query Restore --output text | cut -d, -f1)"
+	fi
+	mkdir -p want/a want/b && cp src/a/3 want/a/ && cp src/b/tiny want/b/
+	check "$class: selected files: restore with only the listed packs thawed" 0 \
+		"$(exit_code rustic restore "$class" restore latest:/source out-selected --glob /a/3 --glob /b/tiny)"
+	check "$class: and it printed \"restore done\"" yes "$(says_done output)"
+	check "$class: selected files: hashes match the source" same "$(same_files want out-selected)"
+	[ "$class" = GLACIER_IR ] || thaw "$cold" <(comm -23 whole selected)
+	check "$class: whole snapshot: restore" 0 "$(exit_code rustic restore "$class" restore latest:/source out-whole)"
+	check "$class: whole snapshot: hashes match the source" same "$(same_files src out-whole)"
+	rm -rf src want out-*
+}
+
+# Upload checksums, which S3 requires for uploads that Object Lock retains.
+checksums() {
+	local cold hot
+	cold=$(bucket GLACIER cold) hot=$(bucket GLACIER hot)
+	random 1 1000 >small
+	refused() { [ "$(exit_code "$@")" != 0 ] && echo refused || echo accepted; }
+	check "cold upload without a checksum" refused "$(AWS_REQUEST_CHECKSUM_CALCULATION=when_required \
+		refused s3api admin put-object --bucket "$cold" --key checksums/none --body small --storage-class GLACIER)"
+	check "cold upload with a crc32c checksum" accepted "$(refused s3api admin put-object --bucket "$cold" \
+		--key checksums/crc32c --body small --storage-class GLACIER --checksum-algorithm CRC32C)"
+	check "hot upload without a checksum" accepted "$(AWS_REQUEST_CHECKSUM_CALCULATION=when_required \
+		refused s3api admin put-object --bucket "$hot" --key checksums/none --body small)"
+	profile nochecksum GLACIER /nochecksum
+	check_that "rustic without checksum_algorithm fails to create a repository" \
+		"$(exit_code rustic admin nochecksum init)" -ne 0
+
+	# A pack far larger than S3's 5 MB minimum part size.
+	profile large GLACIER /large 'checksum_algorithm = "crc32c"'
+	mkdir src && random 2 100000000 >src/file
+	rustic admin large init --set-datapack-size 64MiB >>log 2>&1
+	start=$(log_lines)
+	check "backup with large packs" 0 "$(exit_code rustic backup large backup src)"
+	objects admin "$cold" large/ >large-objects
+	note "largest pack: $(awk '{print $2}' large-objects | sort -n | tail -1) bytes"
+	check "multipart uploads started by rustic" 0 "$(tail -n +$((start + 1)) "$work/server.log" | grep -c '?uploads' || true)"
+	check "large: cold objects without a checksum or in another class" 0 "$(awk '$4 == "none" || $3 != "GLACIER"' large-objects | count)"
+}
+
+# rustic's S3 throttle option, which OpenDAL applies to each bucket separately.
+throttle() {
+	local rate=$((4 * 1048576)) burst=$((16 * 1048576)) bytes=50331648 cold
+	cold=$(bucket GLACIER cold)
+	profile throttle GLACIER /throttle 'checksum_algorithm = "crc32c"' 'throttle = "4MiB,16MiB"'
+	rustic admin throttle init --set-datapack-size 4MiB >>log 2>&1
+	for run in 1 2 3; do
+		rm -rf src && mkdir src && random "$run" $bytes >src/file
+		before=$(objects admin "$cold" throttle/ | awk '{s += $2} END {print s + 0}')
+		start=$(seconds)
+		check "run $run: backup at 4 MiB/s" 0 "$(exit_code rustic backup throttle backup src)"
+		took=$(python3 -c "import time; print(time.time() - $start)")
+		sent=$(($(objects admin "$cold" throttle/ | awk '{s += $2} END {print s + 0}') - before))
+		# The first burst passes at once; the rest at the set rate.
+		expected=$(python3 -c "print(($sent - $burst) / $rate)")
+		ratio=$(python3 -c "print(round($took / $expected, 2))")
+		note "run $run: $sent bytes to the cold bucket in $(python3 -c "print(round($took, 1))") s; at the set rate, $(python3 -c "print(round($expected, 1))") s"
+		check_that "run $run: took 0.95 to 1.25 times as long as the set rate allows" \
+			"$(python3 -c "print(int(0.95 <= $ratio <= 1.25))")" = 1
+	done
+	profile tight GLACIER /tight 'checksum_algorithm = "crc32c"' 'throttle = "4MiB,1MiB"'
+	rustic admin tight init --set-datapack-size 4MiB >>log 2>&1
+	check_that "a burst smaller than a pack makes the backup fail" "$(exit_code rustic backup tight backup src)" -ne 0
+	check "and the error says why" yes "$(grep -q 'burst size is smaller' output && echo yes || echo no)"
+}
+
+# A backup stopped after rustic saved an index, then pruned, then run again.
+interrupted_upload() {
+	local total=300000000 hot
+	hot=$(bucket GLACIER hot)
+	# Throttled so that it can be stopped partway; small chunks reach the 50,000 that make rustic save an index.
+	profile interrupted GLACIER /interrupted 'checksum_algorithm = "crc32c"' 'throttle = "20MiB,64MiB"'
+	profile resumed GLACIER /interrupted 'checksum_algorithm = "crc32c"'
+	rustic admin interrupted init --set-datapack-size 4MiB --set-chunk-size 2KiB --set-chunk-min-size 1KiB --set-chunk-max-size 8KiB >>log 2>&1
+	mkdir src && random 1 $total >src/file
+	rustic backup interrupted backup --as-path /source src >>log 2>&1 &
+	pid=$! # a subshell, whose child is rustic
+	end=$((SECONDS + 120))
+	until [ "$(objects admin "$hot" interrupted/index/ | awk '$2 > 0' | count)" -gt 0 ]; do
+		[ $SECONDS -lt $end ] || { echo "FAIL  timed out waiting for an index"; return 1; }
+		kill -0 $pid 2>/dev/null || { echo "FAIL  the backup finished before it could be stopped"; return 1; }
+	done
+	pkill -KILL -P $pid
+	wait $pid 2>/dev/null || true
+	check "snapshots after SIGKILL" 0 "$(objects admin "$hot" interrupted/snapshots/ | awk '$2 > 0' | count)"
+	indexed=$(rustic backup resumed repoinfo --json 2>>log | jq '[.index.blobs[] | select(.blob_type == "data") | .data_size] | add')
+	check_that "some data was indexed, but not all" "$indexed" -lt $total
+	note "$indexed of $total bytes are in the saved index"
+	for _ in 1 2; do
+		check "prune with --keep-pack 30d" 0 "$(exit_code rustic backup resumed prune --keep-pack 30d --keep-marked 0s)"
+	done
+	uploaded=$(rustic backup resumed backup --json --as-path /source src 2>>log | jq .summary.data_added_files)
+	check "the next backup uploads only what was not indexed" $((total - indexed)) "$uploaded"
+}
+
+# What the same server stands in for besides S3 storage.
+stand_in() {
+	local cold topic queue
+	cold=$(bucket DEEP_ARCHIVE cold)
+	topic=$(as admin aws sns list-topics --query "Topics[?ends_with(TopicArn, ':rusticle-alerts')].TopicArn" --output text)
+
+	# Thaws that take time: each pack becomes readable after its status has been read twice.
+	curl -fsS -H 'Content-Type: application/json' -d '{"model_name": "s3::keyrestore", "transition": {"progression": "manual", "times": 2}}' \
+		"$endpoint/moto-api/state-manager/set-transition" >>log
+	random 1 1000 >pack
+	s3api backup put-object --bucket "$cold" --key stand-in/pack --body pack --storage-class DEEP_ARCHIVE --checksum-algorithm CRC32C >>log
+	s3api restore restore-object --bucket "$cold" --key stand-in/pack --restore-request 'Days=1,GlacierJobParameters={Tier=Bulk}'
+	status() { s3api restore head-object --bucket "$cold" --key stand-in/pack --query Restore --output text | cut -d, -f1; }
+	check "thaw status, first read" 'ongoing-request="true"' "$(status)"
+	check "thaw status, second read" 'ongoing-request="false"' "$(status)"
+	curl -fsS -H 'Content-Type: application/json' -d '{"model_name": "s3::keyrestore", "transition": {"progression": "immediate"}}' \
+		"$endpoint/moto-api/state-manager/set-transition" >>log
+	check "backup key reading thaw status with HeadObject" refused \
+		"$(s3api backup head-object --bucket "$cold" --key stand-in/pack >>log 2>&1 && echo allowed || echo refused)"
+	check "a listing reports thaw status" no "$(s3api backup list-objects-v2 --bucket "$cold" --prefix stand-in/ \
+		--optional-object-attributes RestoreStatus --output json | jq -r 'if any(.Contents[]; .RestoreStatus) then "yes" else "no" end')"
+
+	# Storage metrics: AWS publishes these daily; tests put them.
+	as admin aws cloudwatch put-metric-data --namespace AWS/S3 --metric-name BucketSizeBytes --unit Bytes --value 123456 \
+		--dimensions "BucketName=$cold,StorageType=DeepArchiveStorage"
+	check "backup key reading a storage metric" 123456.0 "$(as backup aws cloudwatch get-metric-statistics --namespace AWS/S3 \
+		--metric-name BucketSizeBytes --dimensions "Name=BucketName,Value=$cold" Name=StorageType,Value=DeepArchiveStorage \
+		--start-time "$(python3 -c 'import datetime as d; print((d.datetime.now(d.UTC) - d.timedelta(days=1)).isoformat())')" \
+		--end-time "$(python3 -c 'import datetime as d; print((d.datetime.now(d.UTC) + d.timedelta(hours=1)).isoformat())')" \
+		--period 86400 --statistics Maximum --query 'Datapoints[0].Maximum' --output text)"
+
+	# Alarm state: the test server doesn't evaluate alarms, so tests set their state.
+	as admin aws cloudwatch put-metric-alarm --alarm-name check-s3 --namespace AWS/S3 --metric-name PutRequests \
+		--statistic Sum --period 86400 --evaluation-periods 1 --threshold 1 --comparison-operator LessThanThreshold
+	as admin aws cloudwatch set-alarm-state --alarm-name check-s3 --state-value ALARM --state-reason test
+	check "backup key reading an alarm's state" "ALARM True" "$(as backup aws cloudwatch describe-alarms --alarm-names check-s3 \
+		--query 'MetricAlarms[0].[StateValue,ActionsEnabled]' --output text | tr '\t' ' ')"
+
+	# Alert email: the test server sends no email, so a queue on the same topic receives the alerts.
+	queue=$(as admin aws sqs create-queue --queue-name check-s3 --query QueueUrl --output text)
+	as admin aws sns subscribe --topic-arn "$topic" --protocol email --notification-endpoint alerts@example.com >>log
+	as admin aws sns subscribe --topic-arn "$topic" --protocol sqs --notification-endpoint \
+		"$(as admin aws sqs get-queue-attributes --queue-url "$queue" --attribute-names QueueArn --query Attributes.QueueArn --output text)" >>log
+	# Real AWS counts 0 confirmed and 1 pending until the email's link is followed.
+	check "email subscriptions the test server counts as confirmed and pending" "0 0" "$(as backup aws sns get-topic-attributes \
+		--topic-arn "$topic" --query 'Attributes.[SubscriptionsConfirmed,SubscriptionsPending]' --output text | tr '\t' ' ')"
+	as backup aws sns publish --topic-arn "$topic" --subject 'Rusticle test' --message 'check-s3 alert' >>log
+	check "an alert published with the backup key arrives" 'check-s3 alert' "$(as admin aws sqs receive-message --queue-url "$queue" \
+		--wait-time-seconds 5 --query 'Messages[0].Body' --output text | jq -r .Message)"
+}
+
+### Start the test server and apply the Terraform configuration to it
+
+all="classes checksums throttle interrupted_upload stand_in"
+[ $# -gt 0 ] || eval "set -- $all"
+platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+"$here/fetch-rustic.sh" "$platform" "$work/rustic"
+mkdir "$work/home" "$work/keys" "$work/profiles"
+python3 -m venv "$work/venv"
+"$work/venv/bin/pip" install -q --disable-pip-version-check --require-hashes --no-deps -r "$here/s3-test-server.txt"
+port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+endpoint=http://127.0.0.1:$port
+"$work/venv/bin/python" "$here/s3-test-server.py" -p "$port" >"$work/server.log" 2>&1 &
+server=$!
+end=$((SECONDS + 30))
+until curl -fs "$endpoint/moto-api/" >/dev/null; do
+	[ $SECONDS -lt $end ] || { tail "$work/server.log"; echo "the test server didn't start" >&2; exit 1; }
+	sleep 0.2
+done
+echo "$("$work/rustic" --version) on $platform; test server: moto $("$work/venv/bin/python" -c 'import moto; print(moto.__version__)')"
+export AWS_ENDPOINT_URL=$endpoint
+echo test test >"$work/keys/admin" # accepted until the server starts checking keys
+
+mkdir "$work/terraform"
+(cd "$here/../terraform" && tar -cf - --exclude .terraform --exclude 'terraform.tfstate*' --exclude tests .) | tar -xf - -C "$work/terraform"
+# Every service the configuration uses must be listed, or Terraform reaches real AWS.
+cat >"$work/terraform/test_server_override.tf" <<END
+provider "aws" {
+  access_key                  = "test"
+  secret_key                  = "test"
+  skip_credentials_validation = true
+  skip_metadata_api_check     = true
+  s3_use_path_style           = true
+  endpoints {
+    budgets    = "$endpoint"
+    cloudwatch = "$endpoint"
+    iam        = "$endpoint"
+    s3         = "$endpoint"
+    sns        = "$endpoint"
+    sts        = "$endpoint"
+  }
+}
+END
+terraform -chdir="$work/terraform" init -input=false >/dev/null
+env -u AWS_ENDPOINT_URL terraform -chdir="$work/terraform" apply -auto-approve -input=false -var region=eu-north-1 >"$work/apply.log" 2>&1 ||
+	{ tail -n 30 "$work/apply.log"; echo "terraform apply failed" >&2; exit 1; }
+terraform -chdir="$work/terraform" output -raw settings_block >"$work/settings.json"
+
+# The admin key stays all-powerful; the others are created as the Terraform output says.
+key() { as admin aws iam create-access-key --user-name "$1" --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text; }
+as admin aws iam create-user --user-name check-s3-admin >/dev/null
+as admin aws iam put-user-policy --user-name check-s3-admin --policy-name all \
+	--policy-document '{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}'
+key rusticle-backup >"$work/keys/backup"
+key rusticle-restore >"$work/keys/restore"
+key check-s3-admin >"$work/keys/admin.new" && mv "$work/keys/admin.new" "$work/keys/admin"
+
+# moto ignores most policy conditions, which would make each statement with
+# one apply to every request. Those statements are removed and listed here.
+echo "Statements removed because the test server can't evaluate their conditions:"
+cd "$work"
+for arn in $(as admin aws iam list-policies --scope Local --query 'Policies[].Arn' --output text); do
+	version=$(as admin aws iam get-policy --policy-arn "$arn" --query Policy.DefaultVersionId --output text)
+	as admin aws iam get-policy-version --policy-arn "$arn" --version-id "$version" --query PolicyVersion.Document --output json >policy.json
+	jq -r --arg name "${arn##*/}" '.Statement[] | select(.Condition) | "  \($name): \(.Sid)"' policy.json
+	if jq -e 'any(.Statement[]; .Condition)' policy.json >/dev/null; then
+		jq -c '.Statement |= map(select(.Condition | not))' policy.json >stripped.json
+		as admin aws iam create-policy-version --policy-arn "$arn" --policy-document file://stripped.json --set-as-default >/dev/null
+	fi
+done
+rm -f policy.json stripped.json
+for b in $(as admin aws s3api list-buckets --query 'Buckets[].Name' --output text); do
+	if as admin aws s3api get-bucket-policy --bucket "$b" --query Policy --output text >policy.json 2>/dev/null; then
+		jq -r --arg name "$b" '.Statement[] | select(.Condition) | "  \($name): \(.Sid)"' policy.json
+		jq -c '.Statement |= map(select(.Condition | not))' policy.json >stripped.json
+		if [ "$(jq '.Statement | length' stripped.json)" = 0 ]; then
+			as admin aws s3api delete-bucket-policy --bucket "$b"
+		else
+			as admin aws s3api put-bucket-policy --bucket "$b" --policy file://stripped.json
+		fi
+	fi
+done
+rm -f policy.json stripped.json
+# From here on, every S3 request is checked against its key's policies.
+curl -fsS -H 'Content-Type: text/plain' --data-binary 0 "$endpoint/moto-api/reset-auth" >/dev/null
+
+### Run the sections one after another, as they share the server
+
+failed=0
+for section in "$@"; do
+	printf '\n== %s\n' "$section"
+	mkdir "$work/$section"
+	(
+		trap - EXIT
+		cd "$work/$section"
+		$section >result 2>errors # a failing command ends the section here, because of set -e
+		echo finished >>result
+	) || true
+	sed '/^finished$/d' "$work/$section/result"
+	# A section that stopped early must not look like a pass.
+	if ! grep -q '^finished$' "$work/$section/result"; then
+		echo "FAIL  stopped early"
+		tail -n 20 "$work/$section/errors" "$work/$section/log" 2>/dev/null | sed "s|$work|WORK|g"
+	fi
+	if ! grep -q '^finished$' "$work/$section/result" || grep -q '^FAIL' "$work/$section/result"; then failed=1; fi
+done
+[ $failed = 0 ] && printf '\nAll checks passed.\n' || printf '\nSome checks FAILED.\n'
+exit $failed
