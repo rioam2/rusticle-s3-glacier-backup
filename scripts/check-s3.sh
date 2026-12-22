@@ -12,6 +12,7 @@ set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(cd "$(mktemp -d)" && pwd -P)
+. "$here/s3-test-server.sh"
 cleanup() {
 	trap - EXIT
 	[ -z "${server:-}" ] || kill "$server" 2>/dev/null || true
@@ -347,46 +348,12 @@ all="classes checksums throttle interrupted_upload stand_in"
 platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 "$here/fetch-rustic.sh" "$platform" "$work/rustic"
 mkdir "$work/home" "$work/keys" "$work/profiles"
-python3 -m venv "$work/venv"
-"$work/venv/bin/pip" install -q --disable-pip-version-check --require-hashes --no-deps -r "$here/s3-test-server.txt"
-port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-endpoint=http://127.0.0.1:$port
-"$work/venv/bin/python" "$here/s3-test-server.py" -p "$port" >"$work/server.log" 2>&1 &
-server=$!
-end=$((SECONDS + 30))
-until curl -fs "$endpoint/moto-api/" >/dev/null; do
-	[ $SECONDS -lt $end ] || { tail "$work/server.log"; echo "the test server didn't start" >&2; exit 1; }
-	sleep 0.2
-done
+start_test_server
 echo "$("$work/rustic" --version) on $platform; test server: moto $("$work/venv/bin/python" -c 'import moto; print(moto.__version__)')"
 export AWS_ENDPOINT_URL=$endpoint
 echo test test >"$work/keys/admin" # accepted until the server starts checking keys
 
-mkdir "$work/terraform"
-(cd "$here/../terraform" && tar -cf - --exclude .terraform --exclude 'terraform.tfstate*' --exclude tests .) | tar -xf - -C "$work/terraform"
-# Every service the configuration uses must be listed, or Terraform reaches real AWS.
-cat >"$work/terraform/test_server_override.tf" <<END
-provider "aws" {
-  access_key                  = "test"
-  secret_key                  = "test"
-  skip_credentials_validation = true
-  skip_metadata_api_check     = true
-  s3_use_path_style           = true
-  endpoints {
-    budgets    = "$endpoint"
-    cloudwatch = "$endpoint"
-    iam        = "$endpoint"
-    s3         = "$endpoint"
-    sns        = "$endpoint"
-    sts        = "$endpoint"
-  }
-}
-
-# moto can't read a budget's subscribers back, so Terraform would wait forever.
-resource "aws_budgets_budget" "monthly" {
-  count = 0
-}
-END
+copy_terraform "$work/terraform"
 terraform -chdir="$work/terraform" init -input=false >/dev/null
 env -u AWS_ENDPOINT_URL terraform -chdir="$work/terraform" apply -auto-approve -input=false -var region=eu-north-1 -var alert_email=alerts@example.com >"$work/apply.log" 2>&1 ||
 	{ tail -n 30 "$work/apply.log"; echo "terraform apply failed" >&2; exit 1; }
