@@ -1,0 +1,52 @@
+# Copy to .github/workflows/ in your own repository.
+# Shows what a pull request would change on AWS, and fails once a week if AWS
+# no longer matches main. docs/guides/remote-state-and-pipeline.md explains it.
+name: Terraform plan
+
+on:
+  pull_request:
+    paths: ["terraform/**", ".github/workflows/terraform-*.yml"]
+  schedule:
+    - cron: "17 5 * * 1" # Mondays, 05:17 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    # GitHub gives pull requests from forks neither secrets nor an AWS sign-in.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # signs in to AWS without a stored key
+    env:
+      ROLE: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipeline-rusticle-plan
+      STATE_BUCKET: pipeline-rusticle-${{ secrets.AWS_ACCOUNT_ID }}-state
+      TF_VAR_region: ${{ vars.AWS_REGION }}
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.6
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - run: terraform init -input=false -lockfile=readonly -backend-config="bucket=$STATE_BUCKET" -backend-config="region=$AWS_REGION"
+      - name: Plan
+        run: |
+          code=0
+          terraform plan -input=false -lock-timeout=5m -detailed-exitcode || code=$?
+          # 2 means there are changes, which only the weekly check treats as a failure.
+          if [ "$code" = 2 ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then code=0; fi
+          if [ "$code" = 2 ]; then echo "::error::AWS no longer matches main. The plan above shows how."; fi
+          exit "$code"

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks the Terraform configuration without an AWS account: format, validate,
-# and plan every storage class against a stand-in provider.
+# and plan every storage class against a stand-in provider. Then does the same
+# for the optional pipeline, and lints its example workflows. Needs Go.
 # Usage: test-terraform.sh
 set -eu
 
@@ -23,4 +24,10 @@ if out=$(terraform plan -no-color -input=false -lock=false 2>&1); then
 fi
 echo "$out" | grep -q 'The root module input variable "region" is not set, and has no default' ||
 	{ echo "$out"; echo "region must have no default" >&2; exit 1; }
+
+cd pipeline
+terraform init -backend=false -input=false -lockfile=readonly >/dev/null
+terraform validate
+terraform test
+go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 examples/*.yml
 echo "ok"

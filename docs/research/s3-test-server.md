@@ -3,7 +3,7 @@
 Checked on 2026-12-22 with **rustic 0.12.0** and **moto 5.2.7**, on macOS (arm64). CI runs it on Linux (amd64). Run every check again with:
 
 ```sh
-scripts/check-s3.sh               # everything, about 15 minutes
+scripts/check-s3.sh               # everything, about 16 minutes
 scripts/check-s3.sh throttle      # one section
 ```
 
@@ -174,3 +174,14 @@ The attack drill deletes everything in Instant Retrieval, overwrites everything 
 - **Observed:** the AWS CLI ends a copy source at the first `?versionId=`, so `rollback.sh` names a file that contains this text in another form.
 - **AWS documentation** (not reproduced here): the date of a file uploaded in parts is when its upload started, so a thief can backdate a version by up to a day, after which the lifecycle rule ends unfinished uploads. The guide says to choose a time before the theft.
 - **Not covered:** names with a line break, which moto can't store. `scripts/rollback_test.go` tests them with a stand-in for the AWS CLI, along with failures partway and storage that changes after the preview.
+
+## Remote state and the pipeline's roles [remote_state]
+
+This follows the [remote state and pipeline guide](../guides/remote-state-and-pipeline.md) with its example files:
+
+- **Observed:** after moving the state to S3, a plan had nothing to change, the list of resources was the same and the local state file held none. Moving it back also left nothing to change.
+- **Observed:** with the plan role, a plan was made and no request was refused. With the apply role, that saved plan was applied, and no request was refused.
+- **Observed:** a second apply of the same plan was refused as stale, and a plan was refused while someone else held the lock.
+- **Observed:** neither role could read objects in the hot or settings bucket or delete one from the hot bucket, and the plan role couldn't write the state.
+
+**Not proved here:** who may use the roles, because moto checks neither GitHub's token nor the trust policy. moto also names some S3 permissions differently from AWS and doesn't check other services, so a missing permission would show only on real AWS. The apply role's rule against attaching unrelated policies is removed because it has a condition; `scripts/test-terraform.sh` checks how it is written.
