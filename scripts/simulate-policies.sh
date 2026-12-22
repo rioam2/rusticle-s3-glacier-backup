@@ -7,11 +7,12 @@
 set -eu
 
 block=$(terraform -chdir="$(dirname "$0")/../terraform" output -raw settings_block)
+users=$(terraform -chdir="$(dirname "$0")/../terraform" output -json user_names)
 account=$(aws sts get-caller-identity --query Account --output text)
 region=$(echo "$block" | jq -r .region)
 settings=$(echo "$block" | jq -r .settings_bucket)
-backup="arn:aws:iam::$account:user/rusticle-backup"
-restore="arn:aws:iam::$account:user/rusticle-restore"
+backup="arn:aws:iam::$account:user/$(echo "$users" | jq -r .backup)"
+restore="arn:aws:iam::$account:user/$(echo "$users" | jq -r .restore)"
 topic="arn:aws:sns:$region:$account:rusticle-alerts"
 failures=0
 

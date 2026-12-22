@@ -1,6 +1,16 @@
 # The backup and restore identities. Terraform creates the users and their
 # policies but never their keys, so no secret enters the state: the user runs
 # the printed commands instead.
+variable "user_names" {
+  description = "IAM user names to use instead of the default ones, for example to adopt users that already exist."
+  type = object({
+    backup  = optional(string, "rusticle-backup")
+    restore = optional(string, "rusticle-restore")
+  })
+  default  = {}
+  nullable = false
+}
+
 locals {
   classes  = ["GLACIER_IR", "GLACIER", "DEEP_ARCHIVE"]
   hot      = [for c in local.classes : "arn:aws:s3:::${module.repository[c].buckets.hot}"]
@@ -17,11 +27,11 @@ resource "aws_sns_topic" "alerts" {
 }
 
 resource "aws_iam_user" "backup" {
-  name = "rusticle-backup"
+  name = var.user_names.backup
 }
 
 resource "aws_iam_user" "restore" {
-  name = "rusticle-restore"
+  name = var.user_names.restore
 }
 
 # Managed policies, because AWS limits a user's inline policies to 2,048 characters.
@@ -152,6 +162,11 @@ resource "aws_iam_user_policy_attachment" "backup" {
 resource "aws_iam_user_policy_attachment" "restore" {
   user       = aws_iam_user.restore.name
   policy_arn = aws_iam_policy.restore.arn
+}
+
+output "user_names" {
+  description = "Names of the backup and restore users."
+  value       = { backup = aws_iam_user.backup.name, restore = aws_iam_user.restore.name }
 }
 
 output "key_commands" {
