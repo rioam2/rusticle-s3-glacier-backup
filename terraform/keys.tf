@@ -57,6 +57,13 @@ resource "aws_iam_policy" "backup" {
         Resource = [for b in local.cold : "${b}/*"]
       },
       {
+        # rustic init checks that config doesn't exist yet, with HeadObject.
+        Sid      = "ColdConfig"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = [for b in local.cold : "${b}/config"]
+      },
+      {
         # Conditional writes with If-Match need GetObject as well as PutObject.
         Sid      = "SettingsCopy"
         Effect   = "Allow"
@@ -64,9 +71,17 @@ resource "aws_iam_policy" "backup" {
         Resource = ["${local.settings}/*"]
       },
       {
-        Sid      = "DenyColdReadThawAndUnlock"
+        # Everything but what the statements above allow, because a deny on every
+        # cold object would also refuse config.
+        Sid         = "DenyOtherReads"
+        Effect      = "Deny"
+        Action      = ["s3:GetObject"]
+        NotResource = concat([for b in concat(local.hot, [local.settings]) : "${b}/*"], [for b in local.cold : "${b}/config"])
+      },
+      {
+        Sid      = "DenyColdThawAndUnlock"
         Effect   = "Deny"
-        Action   = ["s3:GetObject", "s3:RestoreObject", "s3:PutObjectRetention", "s3:BypassGovernanceRetention"]
+        Action   = ["s3:RestoreObject", "s3:PutObjectRetention", "s3:BypassGovernanceRetention"]
         Resource = [for b in local.cold : "${b}/*"]
       },
       {

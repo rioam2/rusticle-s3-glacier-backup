@@ -13,9 +13,9 @@ It starts moto on a local port, applies the real Terraform configuration to it, 
 
 | Question | Answer |
 |---|---|
-| Which test server? | moto, through [s3-test-server.py](../../scripts/s3-test-server.py), which changes three things in it |
+| Which test server? | moto, through [s3-test-server.py](../../scripts/s3-test-server.py), which changes four things in it |
 | Do backup, prune and check work while the backup key can't read cold objects? | Yes, in all three storage classes, with no refused request |
-| Can the backup key create a repository? | **No.** `rustic init` reads `config` in the cold bucket with HeadObject, which the backup key may not |
+| Can the backup key create a repository? | Yes, in all three storage classes, at the top of a bucket. `config` is the one cold object the backup key may read, because `rustic init` checks for it with HeadObject |
 | Is the dry run's pack list complete over S3 with only the backup key? | Yes, for a whole snapshot and for selected files |
 | Do cold uploads carry a checksum and the right storage class? | Yes, every object, including objects under 128 KB. Without `checksum_algorithm`, rustic can't write to a cold bucket |
 | Does rustic use multipart uploads? | No. A 68 MB pack was sent in one request |
@@ -25,9 +25,9 @@ It starts moto on a local port, applies the real Terraform configuration to it, 
 
 ## Results that contradict the spec
 
-These need a decision from the owner. The spec is unchanged.
+The first is settled. The second needs a decision from the owner.
 
-1. **The backup key can't create a repository.** The spec says a repository is created when a plan first uses its storage class, and the backup key is the only key Rusticle keeps. **Observed** in every class: `rustic init` sends HeadObject for `config` in the cold bucket and stops when it is refused. AWS counts HeadObject as `s3:GetObject`, which the backup policy denies on cold objects, so **inferred:** real AWS refuses it the same way. Backup, forget, prune, check and dry runs never read a cold object. Allowing `s3:GetObject` on the cold bucket's `config` object alone would let `init` through: in a run that allowed it on every cold object, `init` succeeded, and Flexible Retrieval and Deep Archive packs still answered `InvalidObjectState`. Instant Retrieval packs became readable, so allowing more than `config` would weaken the design.
+1. **The backup key couldn't create a repository. Settled in [#63](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/63).** The spec says a repository is created when a plan first uses its storage class, and the backup key is the only key Rusticle keeps. **Observed** in every class: `rustic init` sends HeadObject for `config` in the cold bucket and stops when it is refused. AWS counts HeadObject as `s3:GetObject`, which the backup policy denied on every cold object. The policy now allows it on `config` at the top of each cold bucket and still denies it on every other cold object. **Observed [classes]:** with that policy, `init` succeeds in every class with no refused request. **Not covered:** a repository in a folder of the bucket (`root` other than `/`) has its `config` elsewhere, so the backup key can't create one. Real AWS hasn't been tried.
 2. **An upload limit lets one pack through at full speed.** The spec wants one upload speed limit for the install. **Observed [throttle]:** a backup fails at once with "burst size is smaller than the required size" when a pack is larger than the burst. **Source (OpenDAL 0.58.2, `ThrottleLayer`):** the burst is the most that can pass at once, so it must be at least the largest pack. **Source (rustic_core 0.13.0; 0.14.0 in rustic 0.12.0 not checked):** data packs start at 32 MiB and grow by 32 MiB for each square root of the repository's size in GiB, up to 4,076 MiB. **Inferred:** a 1 TiB repository makes packs of about 1 GiB, so the burst lets about 1 GiB through unthrottled after each pause. Setting a pack size limit when the repository is created would keep the burst small. The limit can't be added later without repacking.
 
 ## Choosing a server
@@ -46,10 +46,11 @@ Only moto was run here. The others are rated from their own documentation, so tr
 
 ## Changes to moto
 
-[s3-test-server.py](../../scripts/s3-test-server.py) runs moto with three changes. Each makes it closer to AWS or skips a check it gets wrong:
+[s3-test-server.py](../../scripts/s3-test-server.py) runs moto with four changes. Each makes it closer to AWS or skips a check it gets wrong:
 
 - **Checksums with Object Lock.** moto requires `Content-MD5` or `x-amz-sdk-checksum-algorithm` on uploads that Object Lock retains. AWS also accepts an `x-amz-checksum-crc32c` header alone, which is all rustic sends. **Observed:** without the change, `rustic init` fails on the first cold upload. Uploads with no checksum at all are still refused.
 - **Signatures aren't checked.** **Observed:** moto rejects rustic's listings with `SignatureDoesNotMatch`, although the AWS CLI's listings with the same key pass. The key still decides whose policies apply.
+- **`NotResource` works.** The backup policy denies reads of everything except the objects it names, with `NotResource`. **Source:** moto ignores that element and lets the statement permit every request, so without the change the backup key could read every cold object.
 - **Only S3 requests are checked against policies.** **Observed:** the backup key was refused CloudWatch reads and publishing to the alert topic, which its policy allows. **Source:** moto takes the action name from the request's signing scope, so CloudWatch requests become `monitoring:*`, and checks other services' requests against the resource `*` by default, which a policy naming the alert topic doesn't match.
 
 `check-s3.sh` also removes, before the run, every policy statement that has a condition, and prints them. **Source:** moto evaluates only `StringEquals`, and treats a statement whose condition it can't evaluate as if it always applied. The three storage class statements would refuse every cold upload, and the HTTPS-only bucket policies would refuse everything.
@@ -78,13 +79,13 @@ Checks named "a listing reports thaw status: no" and "email subscriptions the te
 
 ## Backup, maintenance and restore [classes]
 
-For each storage class: two backups, `forget --keep-last 1`, two prunes and `check`, all with the backup key. Then pack lists with the backup key, and restores with the restore key.
+For each storage class: `init`, two backups, `forget --keep-last 1`, two prunes and `check`, all with the backup key. Then pack lists with the backup key, and restores with the restore key.
 
-- **Observed:** backup, forget, prune and check exited with 0, and the test server refused no request during them or during the dry runs.
+- **Observed:** init, backup, forget, prune and check exited with 0, and the test server refused no request during them or during the dry runs.
 - **Observed:** every object in each cold bucket, 265 of them under 128 KB, had the plan's storage class and a crc32c checksum, including the empty folder markers rustic writes and the snapshot, index and key files. Hot objects were all `STANDARD`.
 - **Observed:** each bucket held one object under `snapshots/` after `forget --keep-last 1`, with `root = "/"`.
 - **Observed:** for the whole snapshot, the dry run with the backup key listed exactly the data packs in the cold bucket. For two selected files it listed 2 or 3 packs of 9 or 10.
-- **Observed:** reading a cold pack with the backup key gave `AccessDenied`. With the restore key, Flexible Retrieval and Deep Archive gave `InvalidObjectState` until thawed, and Instant Retrieval was readable. A restore before the thaw failed (exit code 134).
+- **Observed:** reading a cold pack with the backup key gave `AccessDenied`, and so did one object of every other kind and the names `data/config`, `config/x` and `configx`. Reading `config` itself worked in Instant Retrieval and gave `InvalidObjectState` in the other two classes, where HeadObject still works. With the restore key, Flexible Retrieval and Deep Archive gave `InvalidObjectState` until thawed, and Instant Retrieval was readable. A restore before the thaw failed (exit code 134).
 - **Observed:** with only the selected files' packs thawed, their restore exited with 0, printed `restore done` and matched the source. After thawing the rest, the whole snapshot did too.
 
 This settles "To verify early" item 1 on S3, apart from thaw status in listings.

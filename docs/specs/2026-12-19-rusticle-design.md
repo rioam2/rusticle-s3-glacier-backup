@@ -377,7 +377,8 @@ Recovery covers a lost NAS, a lost or damaged config folder, and a planned move 
 - The UI works over plain HTTP on a local network, with a clear warning that is repeated where the restore key is entered. HTTPS is provided by the user's reverse proxy and recommended in the docs, which also say never to expose the app to the internet.
 - Session cookies are always hidden from scripts and limited to the same site. Over HTTPS they are also marked secure. Proxy headers are trusted only from proxies the user configures. Requests that change state are protected against cross-site forgery.
 - The recovery kit contains the repository password, settings block and restore instructions for every storage class, including unused ones, so starting to use another class doesn't make it outdated. If an existing repository is connected, its password is included too. It contains no AWS keys, but gives the steps for creating new ones. It also explains recovery, and warns against keeping the kit or the AWS login only on the NAS, including in a password manager hosted there. It can be downloaded again after re-entering the admin password. **(call)**
-- The check that a backup key is suitably limited uses only harmless requests, such as reading an archived object that doesn't exist.
+- The backup key can read one object in each cold bucket: `config`, at the top of the bucket. `rustic init` checks for it before creating a repository. It holds the repository's encrypted settings and no backed-up data. Every other cold object is explicitly denied.
+- The check that a backup key is suitably limited uses only harmless requests, such as reading an archived object that doesn't exist. That object must not be `config`, which the key may read.
 - AWS secrets and passwords never appear in command arguments, logs or API responses.
 
 ### Alerts
