@@ -20,7 +20,7 @@ export type RunningItem = {
 }
 
 type FrameProps = {
-  /** Without sections that can be opened, the phone has no menu. */
+  /** Without sections that can be opened or a way to sign out, the phone has no menu. */
   sections?: Section[]
   /** The name of the current section. */
   current?: string
@@ -58,7 +58,7 @@ export function Frame({
   const menuButton = useRef<HTMLButtonElement>(null)
   const id = useId()
   const lost = lostAt !== undefined
-  const hasMenu = sections.some((s) => !s.blocked)
+  const hasMenu = !!onSignOut || sections.some((s) => !s.blocked)
   return (
     <div class="flex min-h-full flex-col">
       <a

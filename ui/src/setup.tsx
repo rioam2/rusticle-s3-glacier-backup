@@ -1,10 +1,12 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
+import { ConnectionTest, useConnectionTest } from './connection'
 import { Actions, Button, TextField } from './controls'
+import { Banner } from './feedback'
 import { Frame } from './frame'
 import { Icon } from './icons'
 import { useAttempts } from './session'
-import { AccountName, availableAgain, NoAnswer, Paused } from './sign-in'
+import { AccountName, availableAgain, NoAnswer, Paused, useSignOut } from './sign-in'
 
 const steps = [
   {
@@ -17,11 +19,19 @@ const steps = [
     title: 'Choose the admin password',
     text: 'You use it to sign in to this web page. It is not the repository password and not an AWS key.',
   },
+  {
+    name: 'Connect AWS',
+    title: 'Connect to AWS',
+    text: 'Paste what Terraform printed and the backup key. Rusticle tests the connection and checks that the key cannot read archived data.',
+  },
 ]
 const minLength = 12 // the service checks this too
 
-export function Setup({ onDone }: { onDone: () => void }) {
-  const [step, setStep] = useState(0)
+/** onDone asks the service again how far setup is. connect is set once someone is signed in. */
+export function Setup({ connect, onDone }: { connect: boolean; onDone: () => void }) {
+  const [typing, setStep] = useState(0)
+  const step = connect ? 2 : typing
+  const { onSignOut, error: signOutError } = useSignOut(onDone)
   const [code, setCode] = useState('')
   const [wrong, setWrong] = useState(0)
   const { busy, failed, pause, attempt } = useAttempts()
@@ -57,7 +67,10 @@ export function Setup({ onDone }: { onDone: () => void }) {
   )
   const paused = pause && availableAgain(pause.reopens)
   return (
-    <Frame sections={[{ name: 'Overview', href: '/', blocked: true }]}>
+    <Frame
+      sections={['Overview', 'Settings'].map((name) => ({ name, href: '/', blocked: true }))}
+      onSignOut={connect ? onSignOut : undefined}
+    >
       <div class="grid items-start gap-x-14 desktop:grid-cols-[minmax(0,1fr)_300px]">
         <div class="max-w-[680px]">
           <p class="type-overline text-muted">
@@ -70,8 +83,10 @@ export function Setup({ onDone }: { onDone: () => void }) {
           <span class="sr-only" role="status">
             Step {step + 1} of {steps.length}, {steps[step].title}
           </span>
-          {problem && <div class="mb-5">{problem}</div>}
-          {step === 0 ? (
+          {(signOutError || problem) && <div class="mb-5">{signOutError || problem}</div>}
+          {connect ? (
+            <ConnectForm onDone={onDone} />
+          ) : step === 0 ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault()
@@ -143,13 +158,15 @@ export function Setup({ onDone }: { onDone: () => void }) {
             ))}
           </ol>
           <p class="mt-3 text-muted">The other sections open when setup is finished.</p>
-          <div class="mt-3.5 border-t border-line py-3.5 text-muted">
-            <h2 class="type-overline mb-1.5">Why a code</h2>
-            <p>
-              Until setup is finished, anyone on your network who opens this page could claim it. The code proves you
-              control the container.
-            </p>
-          </div>
+          {!connect && (
+            <div class="mt-3.5 border-t border-line py-3.5 text-muted">
+              <h2 class="type-overline mb-1.5">Why a code</h2>
+              <p>
+                Until setup is finished, anyone on your network who opens this page could claim it. The code proves you
+                control the container.
+              </p>
+            </div>
+          )}
         </aside>
       </div>
     </Frame>
@@ -238,6 +255,92 @@ function PasswordForm({
           Continue
         </Button>
         <Button onClick={onBack}>Back</Button>
+      </Buttons>
+    </form>
+  )
+}
+
+const fieldNames = { settingsBlock: 'settings block', keyId: 'backup key ID', secretKey: 'backup secret key' }
+
+/** There is no way back from here: the admin password is already saved, and can't be changed yet. */
+function ConnectForm({ onDone }: { onDone: () => void }) {
+  const [form, setForm] = useState({ settingsBlock: '', keyId: '', secretKey: '' })
+  const { test, run, clear } = useConnectionTest(onDone)
+  const refused = test.refusal?.field
+  useEffect(() => {
+    if (refused) document.getElementById(refused)?.focus()
+  }, [refused])
+  const field = (name: keyof typeof form) => ({
+    id: name,
+    name,
+    value: form[name],
+    onInput: (value: string) => {
+      setForm({ ...form, [name]: value })
+      clear() // the result was about other values
+    },
+    error: refused === name ? test.refusal!.error : undefined,
+  })
+  const tested = !test.busy && test.checks
+  const incomplete = !form.settingsBlock.trim() || !form.keyId.trim() || !form.secretKey.trim()
+  return (
+    <form
+      class="flex flex-col gap-4.5"
+      onSubmit={(e) => {
+        e.preventDefault()
+        run('/api/connection', form)
+      }}
+    >
+      <fieldset class="flex min-w-0 flex-col gap-4.5" disabled={test.busy}>
+        <legend class="sr-only">Settings block and backup key</legend>
+        <TextField
+          {...field('settingsBlock')}
+          label="Settings block"
+          multiline={6}
+          placeholder="Paste the settings block here"
+          hint="Paste the text Terraform printed after it finished. It holds no secrets."
+        />
+        <TextField {...field('keyId')} label="Backup key ID" autoComplete="off" placeholder="AKIA…" />
+        <TextField
+          {...field('secretKey')}
+          label="Backup secret key"
+          secret
+          autoComplete="off"
+          hint="Stored encrypted on this NAS and never shown again."
+        />
+      </fieldset>
+      {location.protocol === 'http:' && (
+        <Banner tone="warn" title="This page uses plain HTTP">
+          Anyone on your network could read what you type here. Use it only on a network you trust, or put Rusticle
+          behind HTTPS.
+        </Banner>
+      )}
+      <ConnectionTest
+        test={test}
+        passed="Rusticle can reach every repository in the settings block. The key cannot read archived data or permanently delete anything. The settings block and the key are saved."
+      />
+      <Buttons>
+        {tested && (
+          <Button
+            kind="primary"
+            onClick={onDone}
+            disabledReason={test.passed ? undefined : 'The test has to pass to continue.'}
+          >
+            Continue
+          </Button>
+        )}
+        <Button
+          kind={tested || test.busy ? 'secondary' : 'primary'}
+          icon={tested ? 'refresh' : undefined}
+          type="submit"
+          busy={test.busy}
+          disabledReason={
+            incomplete
+              ? 'Paste the settings block and enter the backup key to test.'
+              : refused && `Fix the ${fieldNames[refused]} to test.`
+          }
+        >
+          {test.busy ? 'Testing…' : tested ? 'Test again' : 'Test connection'}
+        </Button>
       </Buttons>
     </form>
   )

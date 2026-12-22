@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks'
 
-/** ended is set when the browser still has a session that is over. "unknown" is often a restart. */
-export type Session = { state: 'setup' | 'signedOut' | 'signedIn'; ended?: 'inactivity' | 'unknown' }
+/** "connect" is the last step of setup, after signing in. ended is set when the browser still has a session that is over. "unknown" is often a restart. */
+export type Session = { state: 'setup' | 'connect' | 'signedOut' | 'signedIn'; ended?: 'inactivity' | 'unknown' }
 
 /** Asking counts as activity and keeps the session alive, unless it is passive: nobody opened or returned to the page. */
 export async function getSession({ passive = false } = {}): Promise<Session> {

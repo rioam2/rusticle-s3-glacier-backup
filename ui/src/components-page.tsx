@@ -149,7 +149,7 @@ function Fields() {
         <TextField
           label="Exclusions"
           value={'*.tmp\n**/cache/**'}
-          multiline
+          multiline={3}
           hint="One pattern per line. Rusticle’s own cache is excluded for you."
         />
         <Select label="Schedule" value={schedule} options={schedules} onChange={setSchedule} />
@@ -344,12 +344,13 @@ function Data() {
           items={[
             { name: 'Reach the repository on AWS', state: 'passed' },
             { name: 'Check the backup key is limited', state: 'checking' },
-            { name: 'Write and read back a test object', state: 'waiting' },
             {
               name: 'Confirm it cannot read archived data',
               state: 'failed',
-              detail: 'this key can read archived data. Use the backup key.',
+              detail: 'This key can read archived data, so it is not the backup key.',
             },
+            { name: 'Confirm the repositories are new and empty', state: 'waiting' },
+            { name: 'A check after a failed one', state: 'notRun' },
           ]}
         />
       </Part>

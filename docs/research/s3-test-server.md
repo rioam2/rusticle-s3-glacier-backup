@@ -13,7 +13,7 @@ It starts moto on a local port, applies the real Terraform configuration to it, 
 
 | Question | Answer |
 |---|---|
-| Which test server? | moto, through [s3-test-server.py](../../scripts/s3-test-server.py), which changes five things in it |
+| Which test server? | moto, through [s3-test-server.py](../../scripts/s3-test-server.py), which changes six things in it |
 | Do backup, prune and check work while the backup key can't read cold objects? | Yes, in all three storage classes, with no refused request |
 | Can the backup key create a repository? | Yes, in all three storage classes, at the top of a bucket. `config` is the one cold object the backup key may read, because `rustic init` checks for it with HeadObject |
 | Is the dry run's pack list complete over S3 with only the backup key? | Yes, for a whole snapshot and for selected files |
@@ -46,12 +46,13 @@ Only moto was run here. The others are rated from their own documentation, so tr
 
 ## Changes to moto
 
-[s3-test-server.py](../../scripts/s3-test-server.py) runs moto with five changes. Each makes it closer to AWS or skips a check it gets wrong:
+[s3-test-server.py](../../scripts/s3-test-server.py) runs moto with six changes. Each makes it closer to AWS or skips a check it gets wrong:
 
 - **Checksums with Object Lock.** moto requires `Content-MD5` or `x-amz-sdk-checksum-algorithm` on uploads that Object Lock retains. AWS also accepts an `x-amz-checksum-crc32c` header alone, which is all rustic sends. **Observed:** without the change, `rustic init` fails on the first cold upload. Uploads with no checksum at all are still refused.
 - **Signatures aren't checked.** **Observed:** moto rejects rustic's listings with `SignatureDoesNotMatch`, although the AWS CLI's listings with the same key pass. The key still decides whose policies apply.
 - **`NotResource` works.** The backup policy denies reads of everything except the objects it names, with `NotResource`. **Source:** moto ignores that element and lets the statement permit every request, so without the change the backup key could read every cold object.
 - **Only S3 requests are checked against policies.** **Observed:** the backup key was refused CloudWatch reads and publishing to the alert topic, which its policy allows. **Source:** moto takes the action name from the request's signing scope, so CloudWatch requests become `monitoring:*`, and checks other services' requests against the resource `*` by default, which a policy naming the alert topic doesn't match.
+- **Lock changes have their own permission.** **Observed:** moto answered `PutObjectRetention` for a missing object with status 500, also for the backup key, which its policy denies. **Source:** moto checks the request as `PutObject`, and doesn't look whether the object exists. The key check in setup depends on AWS's answers: 403 if the key may not, 404 if it may.
 - **Thaw status in listings.** moto ignores a listing's request for `RestoreStatus`. The change adds it in the form the AWS API reference describes. It only stands in for AWS: whether real listings behave this way is still to be checked ([#9](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/9)).
 
 `check-s3.sh` also removes, before the run, every policy statement that has a condition, and prints them. **Source:** moto evaluates only `StringEquals`, and treats a statement whose condition it can't evaluate as if it always applied. The three storage class statements would refuse every cold upload, and the HTTPS-only bucket policies would refuse everything.
@@ -64,6 +65,7 @@ Only moto was run here. The others are rated from their own documentation, so tr
 | HTTPS-only bucket policies (removed); the test server uses plain HTTP | Real AWS run before each release |
 | SNS and CloudWatch permissions of each key (not checked) | Policy simulation |
 | Request signatures (not checked) | Real AWS run |
+| AWS's answers to the key check's requests for objects that don't exist: 403 if the key may not, otherwise 404, or 204 for deleting a version | Real AWS run. A different answer makes the check fail, so it never accepts a key by mistake |
 | Checksum values: moto stores them without checking | Real AWS run |
 | Thaw status in object listings: added by `s3-test-server.py`, because moto doesn't return `RestoreStatus` | Real AWS ([#9](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/9)) |
 | Thaw timing, expiry and retrieval tiers. A pack being thawed is already readable | Stand-in, partly: tests set how many status reads a thaw takes. Real AWS acceptance for the rest |
@@ -91,6 +93,14 @@ For each storage class: `init`, two backups, `forget --keep-last 1`, two prunes 
 - **Observed:** with only the selected files' packs thawed, their restore exited with 0, printed `restore done` and matched the source. After thawing the rest, the whole snapshot did too.
 
 This settles "To verify early" item 1 on S3, apart from thaw status in real listings.
+
+## Rusticle's connection test [connection]
+
+The real service tests each key against empty buckets.
+
+- **Observed:** it accepts the backup key, although that key may read `config` in the cold buckets.
+- **Observed:** it refuses the admin and restore keys, and keys that differ from the backup key in one permission: deleting versions, thawing, changing locks or reading cold objects.
+- **Observed:** no bucket held an object, version or delete marker afterwards.
 
 ## Checksums and pack sizes [checksums]
 

@@ -156,7 +156,8 @@ type TextFieldProps = FieldProps & {
   unit?: string
   /** Hides what is typed, with a button to show it. */
   secret?: boolean
-  multiline?: boolean
+  /** The number of lines to show. */
+  multiline?: number
   name?: string
   autoComplete?: 'username' | 'current-password' | 'new-password' | 'off'
 }
@@ -179,7 +180,8 @@ export function TextField({
         multiline ? (
           <textarea
             class={`${box} type-data resize-y px-3 py-2`}
-            rows={3}
+            rows={multiline}
+            spellcheck={false}
             name={name}
             value={value}
             placeholder={placeholder}

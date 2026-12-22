@@ -145,8 +145,20 @@ type answer struct {
 	status              int
 	header              http.Header
 	State, Ended, Error string
+	Field               string
+	SettingsBlock       string
+	KeyID               string
+	TestedAt            time.Time
+	Problem             *struct{ Title, Text string }
+	Limits              map[string]limit
 	Status              string
 	ReopensAt           time.Time
+}
+
+type limit struct {
+	Values []int
+	ReadAt time.Time
+	Failed bool
 }
 
 // send makes one API request. headers are name, value pairs.

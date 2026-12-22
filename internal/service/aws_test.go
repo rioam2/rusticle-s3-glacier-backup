@@ -1,0 +1,136 @@
+package service_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/aws/smithy-go/encoding/cbor"
+)
+
+// standIn answers like AWS does for one key. Every bucket name says what the bucket is for:
+// it ends in "hot", "cold" or "settings". Any request that would change something fails the test.
+type standIn struct {
+	*httptest.Server
+	mu       sync.Mutex
+	extra    []string          // actions the key may do besides those of the backup key, with a bucket, as in "Read example-ir-cold"
+	refused  []string          // the same, for actions taken away
+	errors   []string          // codes of the next answers, one each
+	holds    map[string]string // an object in a bucket
+	missing  string            // a bucket that doesn't exist
+	requests []string
+}
+
+func startStandIn(t *testing.T) *standIn {
+	a := &standIn{holds: map[string]string{}}
+	a.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.answer(t, w, r) }))
+	t.Cleanup(a.Close)
+	return a
+}
+
+// set changes how the stand-in answers from now on.
+func (a *standIn) set(change func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	change()
+}
+
+func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	q := r.URL.Query()
+	fail := func(status int, code string) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(status)
+		fmt.Fprintf(w, "<Error><Code>%s</Code><Message>from the stand-in</Message></Error>", code)
+	}
+	if strings.HasSuffix(r.URL.Path, "/operation/DescribeAlarms") {
+		a.describeAlarms(w)
+		return
+	}
+	var action string
+	switch {
+	case r.Method == "GET" && bucket == "":
+		action = "ListBuckets"
+	case r.Method == "GET" && key == "" && q.Has("object-lock"):
+		action = "ReadLock"
+	case r.Method == "GET" && key == "" && q.Has("lifecycle"):
+		action = "ReadLifecycle"
+	case r.Method == "GET" && key == "":
+		action = "List"
+	case r.Method == "GET":
+		action = "Read"
+	case r.Method == "DELETE" && q.Has("versionId"):
+		action = "DeleteVersion"
+	case r.Method == "POST" && q.Has("restore"):
+		action = "Thaw"
+	case r.Method == "PUT" && q.Has("retention"):
+		action = "Unlock"
+	}
+	if key == "config" || strings.HasPrefix(key, "data/") || action == "" {
+		t.Errorf("%s %s could touch stored data", r.Method, r.URL)
+		fail(400, "BadRequest")
+		return
+	}
+	request := strings.TrimSpace(action + " " + bucket)
+	a.requests = append(a.requests, request)
+	if len(a.errors) > 0 {
+		code := a.errors[0]
+		a.errors = a.errors[1:]
+		fail(403, code)
+		return
+	}
+	if bucket != "" && bucket == a.missing {
+		fail(404, "NoSuchBucket")
+		return
+	}
+	may := action == "List" || action == "ReadLifecycle" || action == "ReadLock" && strings.HasSuffix(bucket, "cold") ||
+		action == "Read" && !strings.HasSuffix(bucket, "cold")
+	if slices.Contains(a.refused, request) || !may && !slices.Contains(a.extra, request) {
+		fail(403, "AccessDenied")
+		return
+	}
+	switch action {
+	case "List":
+		contents := ""
+		if object := a.holds[bucket]; object != "" {
+			contents = "<Contents><Key>" + object + "</Key><Size>1</Size></Contents>"
+		}
+		fmt.Fprintf(w, "<ListBucketResult><Name>%s</Name>%s</ListBucketResult>", bucket, contents)
+	case "ListBuckets":
+		fmt.Fprint(w, "<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>")
+	case "DeleteVersion":
+		w.WriteHeader(204)
+	case "ReadLock":
+		days := 90
+		if strings.Contains(bucket, "-da-") {
+			days = 180
+		}
+		fmt.Fprintf(w, "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>%d</Days></DefaultRetention></Rule></ObjectLockConfiguration>", days)
+	case "ReadLifecycle":
+		fmt.Fprint(w, "<LifecycleConfiguration><Rule><ID>recovery-window</ID><Status>Enabled</Status><Filter></Filter><NoncurrentVersionExpiration><NoncurrentDays>60</NoncurrentDays></NoncurrentVersionExpiration></Rule></LifecycleConfiguration>")
+	default:
+		fail(404, "NoSuchKey")
+	}
+}
+
+func (a *standIn) describeAlarms(w http.ResponseWriter) {
+	w.Header().Set("Smithy-Protocol", "rpc-v2-cbor")
+	w.Header().Set("Content-Type", "application/cbor")
+	if slices.Contains(a.refused, "DescribeAlarms") {
+		w.WriteHeader(403)
+		w.Write(cbor.Encode(cbor.Map{"__type": cbor.String("AccessDenied")}))
+		return
+	}
+	alarm := func(name string, period, periods, threshold uint64) cbor.Value {
+		return cbor.Map{"AlarmName": cbor.String(name), "Period": cbor.Uint(period), "EvaluationPeriods": cbor.Uint(periods), "Threshold": cbor.Float64(threshold)}
+	}
+	w.Write(cbor.Encode(cbor.Map{"MetricAlarms": cbor.List{
+		alarm("rusticle-missed-backup", 3600, 30, 1), alarm("rusticle-mass-deletion", 86400, 1, 400),
+	}}))
+}

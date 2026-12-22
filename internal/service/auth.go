@@ -171,10 +171,17 @@ func (s *Service) session(w http.ResponseWriter, r *http.Request) {
 		s.sessions.keepAlive(token)
 	}
 	signedIn, inactive := s.sessions.check(token)
+	connected, err := s.db.connected()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	body := map[string]string{"state": "signedOut"}
 	switch {
 	case hash == "":
 		body["state"] = "setup"
+	case signedIn && !connected:
+		body["state"] = "connect" // the last step of setup
 	case signedIn:
 		body["state"] = "signedIn"
 	case inactive:
@@ -302,6 +309,7 @@ func readJSON(w http.ResponseWriter, r *http.Request, into any) bool {
 		refuse(w, http.StatusBadRequest, "the request could not be read")
 		return false
 	}
+	http.NewResponseController(w).SetReadDeadline(time.Time{}) // it would cancel requests that take longer
 	return true
 }
 

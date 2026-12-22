@@ -32,6 +32,7 @@ type Options struct {
 	Rustic         string // rustic binary, as a path or a name on PATH
 	KeyFile        string // holds the encryption key; if empty, Rusticle makes one in ConfigDir
 	TrustedProxies Proxies
+	AWSEndpoint    string // a stand-in for AWS in tests; if empty, the real one
 	Now            func() time.Time
 	Log            *log.Logger
 }
@@ -43,6 +44,7 @@ type Service struct {
 	rusticVersion string
 	oneTimeCode   string // printed only while setup is unfinished, and never stored
 	proxies       Proxies
+	awsEndpoint   string
 	attempts      attempts
 	sessions      sessions
 	db            *store
@@ -70,7 +72,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	// Some builds print "rustic 0.12.0" and others "rustic v0.12.0".
 	version := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(out)), "rustic "), "v")
 	s := &Service{
-		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies,
+		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint,
 		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
 		sessions: sessions{now: o.Now, lastUsed: map[string]time.Time{}},
 	}
@@ -97,6 +99,9 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	signedIn := http.NewServeMux()
 	streams, endStreams := context.WithCancel(context.Background())
 	signedIn.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) { s.events(w, r, streams.Done()) })
+	signedIn.HandleFunc("GET /api/connection", s.connection)
+	signedIn.HandleFunc("POST /api/connection", s.connect)
+	signedIn.HandleFunc("POST /api/connection/test", s.retest)
 	mux := http.NewServeMux()
 	mux.Handle("/api/", s.signedInOnly(signedIn))
 	mux.HandleFunc("GET /api/health", s.health)
@@ -106,6 +111,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	mux.HandleFunc("POST /api/setup/code", s.checkCode)
 	mux.HandleFunc("POST /api/setup", s.setup)
 	mux.Handle("/", http.FileServerFS(web))
+	mux.HandleFunc("GET /settings", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, web, "index.html") })
 	mux.Handle("GET /assets/", cacheForever(http.FileServerFS(web)))
 	s.http = &http.Server{Handler: ownSiteOnly(http.NewCrossOriginProtection().Handler(mux)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	s.http.RegisterOnShutdown(endStreams) // otherwise an open page holds up shutdown

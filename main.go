@@ -23,6 +23,7 @@ func main() {
 	rustic := flag.String("rustic", "rustic", "rustic binary to use")
 	keyFile := flag.String("key-file", "", "file with the encryption key, such as a Docker secret; without it, Rusticle makes encryption.key in the config folder")
 	proxies := flag.String("trusted-proxies", "", "addresses or networks of your reverse proxies, separated by commas")
+	awsEndpoint := flag.String("aws-endpoint", "", "address of a test server to use instead of AWS")
 	flag.Parse()
 
 	trusted, err := service.ParseProxies(*proxies)
@@ -32,7 +33,7 @@ func main() {
 	switch flag.Arg(0) {
 	case "":
 		err = serve(service.Options{
-			Listen: *listen, ConfigDir: *configDir, Rustic: *rustic, KeyFile: *keyFile, TrustedProxies: trusted,
+			Listen: *listen, ConfigDir: *configDir, Rustic: *rustic, KeyFile: *keyFile, TrustedProxies: trusted, AWSEndpoint: *awsEndpoint,
 			Now: time.Now, Log: log.Default(),
 		})
 	case "healthcheck":

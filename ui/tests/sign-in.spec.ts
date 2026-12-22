@@ -2,6 +2,7 @@ import { expect, type Page, type Route } from '@playwright/test'
 import { chmodSync } from 'node:fs'
 import { join } from 'node:path'
 import { expectAccessible } from './accessible'
+import { keyId, secretKey, settingsBlock } from './aws'
 import { password, test } from './service'
 
 const phone = { width: 360, height: 740 }
@@ -9,6 +10,12 @@ const code = (page: Page) => page.getByLabel('One-time code')
 const newPassword = (page: Page) => page.getByLabel('Admin password', { exact: true })
 const confirm = (page: Page) => page.getByLabel('Confirm admin password', { exact: true })
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+
+async function connect(page: Page, block = settingsBlock) {
+  await page.getByLabel('Settings block').fill(block)
+  await page.getByLabel('Backup key ID').fill(keyId)
+  await page.getByLabel('Backup secret key', { exact: true }).fill(secretKey)
+}
 
 async function signIn(page: Page, typed: string) {
   await newPassword(page).fill(typed)
@@ -18,9 +25,9 @@ async function signIn(page: Page, typed: string) {
 test('claiming a new install, signing out and signing in', async ({ page, service }) => {
   await page.goto(service.url)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Enter the one-time code')
-  await expect(page.getByText('Set up Rusticle · step 1 of 2')).toBeVisible()
+  await expect(page.getByText('Set up Rusticle · step 1 of 3')).toBeVisible()
   await expect(page.getByRole('contentinfo')).toContainText('Plain HTTP')
-  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toBeDisabled()
+  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Overview' })).toBeDisabled()
   await expect(page.getByRole('button', { name: /attention|Account|Menu/ })).toHaveCount(0)
   await expect(button(page, 'Continue')).toHaveAccessibleDescription('Enter the one-time code to continue.')
 
@@ -32,7 +39,7 @@ test('claiming a new install, signing out and signing in', async ({ page, servic
   await page.keyboard.press('Enter')
 
   await expect(page.getByRole('heading', { name: 'Choose the admin password' })).toBeFocused()
-  await expect(page.getByRole('status').filter({ hasText: 'Step 2 of 2, Choose the admin password' })).toBeAttached()
+  await expect(page.getByRole('status').filter({ hasText: 'Step 2 of 3, Choose the admin password' })).toBeAttached()
   await newPassword(page).fill('8 chars.')
   await confirm(page).fill('8 chars')
   await expect(newPassword(page)).toHaveAccessibleDescription(/This password has 8 characters. Use at least 12./)
@@ -47,6 +54,16 @@ test('claiming a new install, signing out and signing in', async ({ page, servic
   await expect(newPassword(page)).toHaveValue('')
   await newPassword(page).fill(password)
   await confirm(page).fill(password)
+  await button(page, 'Continue').click()
+
+  await expect(page.getByRole('heading', { name: 'Connect to AWS' })).toBeFocused()
+  await expect(page.getByRole('status').filter({ hasText: 'Step 3 of 3, Connect to AWS' })).toBeAttached()
+  await expect(button(page, 'Test connection')).toHaveAccessibleDescription(
+    'Paste the settings block and enter the backup key to test.',
+  )
+  await connect(page)
+  await button(page, 'Test connection').click()
+  await expect(page.getByRole('status').filter({ hasText: 'Connection works' })).toBeVisible()
   await button(page, 'Continue').click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Overview')
 
@@ -69,7 +86,7 @@ test('claiming a new install, signing out and signing in', async ({ page, servic
 })
 
 test('sign out is in the phone menu', async ({ page, service }) => {
-  await service.claim(page)
+  await service.setUp(page)
   await page.setViewportSize(phone)
   await page.goto(service.url)
   await expect(button(page, 'Account')).toBeHidden()
@@ -81,7 +98,7 @@ test('sign out is in the phone menu', async ({ page, service }) => {
 })
 
 test('too many wrong passwords pause sign-in until a stated time', async ({ page, service }) => {
-  await service.claim(page)
+  await service.setUp(page)
   await page.context().clearCookies()
   await page.clock.install()
   await page.goto(service.url)
@@ -98,7 +115,7 @@ test('too many wrong passwords pause sign-in until a stated time', async ({ page
 })
 
 test('a failed sign-out says so and can be tried again', async ({ page, service }) => {
-  await service.claim(page)
+  await service.setUp(page)
   for (const [size, viewport] of Object.entries({ desktop: { width: 1280, height: 900 }, phone })) {
     await page.setViewportSize(viewport)
     await page.goto(service.url)
@@ -123,7 +140,7 @@ test('opening and returning to the page are activity, and the check after a lost
   page,
   service,
 }) => {
-  await service.claim(page)
+  await service.setUp(page)
   const asked: string[] = []
   page.on('request', (r) => {
     if (r.url().includes('/api/session')) asked.push(new URL(r.url()).search)
@@ -149,7 +166,7 @@ test('opening and returning to the page are activity, and the check after a lost
 })
 
 test('a restart signs out without blaming inactivity', async ({ page, service }) => {
-  await service.claim(page)
+  await service.setUp(page)
   await page.goto(service.url)
   await expect(page.getByText('The service is running')).toBeVisible()
   await service.stop()
@@ -162,7 +179,7 @@ test('a restart signs out without blaming inactivity', async ({ page, service })
 })
 
 test('a session that ended by inactivity says so', async ({ page, service }) => {
-  await service.claim(page)
+  await service.setUp(page)
   // The service's 12 hours are tested in Go. Here it only has to say why the session ended.
   await page.route('**/api/session', (route) => route.fulfill({ json: { state: 'signedOut', ended: 'inactivity' } }))
   await page.goto(service.url)
@@ -189,14 +206,14 @@ test('setup finished elsewhere leads to sign in, and a changed code back to the 
   await expect(code(page)).toHaveAccessibleDescription(/That code does not match/)
   await choose()
   const other = await page.context().browser()!.newContext()
-  await service.claim(await other.newPage())
+  await service.setUp(await other.newPage())
   await button(page, 'Continue').click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sign in')
   await other.close()
 })
 
 test('an encryption key that others can read needs attention', async ({ page, service }) => {
-  await service.claim(page)
+  await service.setUp(page)
   chmodSync(join(service.config, 'encryption.key'), 0o644)
   await page.goto(service.url)
   await button(page, 'Needs attention: 1 item').click()
@@ -224,6 +241,7 @@ for (const colorScheme of ['dark', 'light'] as const) {
     phone,
   })) {
     test(`setup and sign in are accessible in ${colorScheme} on ${size}`, async ({ page, service }) => {
+      test.slow() // many screens
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
       await page.setViewportSize(viewport)
       const check = async (name: string) => {
@@ -251,6 +269,30 @@ for (const colorScheme of ['dark', 'light'] as const) {
       await expect(page.getByText('The two passwords differ')).toBeVisible()
       await check('setup-2-differs')
       await confirm(page).fill(password)
+      await button(page, 'Continue').click()
+      await expect(page.getByRole('heading', { name: 'Connect to AWS' })).toBeVisible()
+      await check('setup-3-empty')
+      await connect(page, settingsBlock.replace('"version":1', '"version":3'))
+      await button(page, 'Test connection').click()
+      await expect(page.getByText('This settings block is version 3')).toBeVisible()
+      await check('setup-3-block-refused')
+      await connect(page)
+      service.aws.waiting = true
+      await button(page, 'Test connection').click()
+      await expect(page.getByText('Checking…')).toBeVisible()
+      await check('setup-3-testing')
+      service.aws.tooPowerful = true
+      service.aws.waiting = false
+      await expect(page.getByText('This is not the backup key')).toBeVisible()
+      await check('setup-3-too-powerful')
+      Object.assign(service.aws, { tooPowerful: false, inUse: true })
+      await button(page, 'Test again').click()
+      await expect(page.getByText('This storage is already in use')).toBeVisible()
+      await check('setup-3-in-use')
+      service.aws.inUse = false
+      await button(page, 'Test again').click()
+      await expect(page.getByText('Connection works')).toBeVisible()
+      await check('setup-3-passed')
       await button(page, 'Continue').click()
       await expect(page.getByText('The service is running')).toBeVisible()
       await button(page, size === 'phone' ? 'Menu' : 'Account').click()

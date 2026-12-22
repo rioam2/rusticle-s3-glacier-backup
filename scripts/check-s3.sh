@@ -4,7 +4,7 @@
 # and checks the other AWS behavior Rusticle relies on. No AWS account: the
 # test server is moto, run by s3-test-server.py. docs/research/s3-test-server.md
 # explains the results and lists what the test server can't prove.
-# Needs python3, terraform, the AWS CLI, curl, jq, openssl and network access
+# Needs the built UI, go, python3, terraform, the AWS CLI, curl, jq, openssl and network access
 # to download moto, the AWS provider and rustic.
 # Usage: check-s3.sh [section ...]
 # shellcheck disable=SC2317 # sections are called by name
@@ -129,6 +129,33 @@ empty() { # <storage class>: hides everything in its buckets, because the backup
 }
 
 ### Sections
+
+# Rusticle's own connection test with each key. It comes first, because it wants empty buckets.
+connection() {
+	local cold backup
+	cold=$(jq -c '[.repositories[].cold | "arn:aws:s3:::\(.)/*"]' "$work/settings.json")
+	backup=$(as admin aws iam list-attached-user-policies --user-name rusticle-backup --query 'AttachedPolicies[0].PolicyArn' --output text)
+	as admin aws iam get-policy-version --policy-arn "$backup" --version-id "$(as admin aws iam get-policy \
+		--policy-arn "$backup" --query Policy.DefaultVersionId --output text)" --query PolicyVersion.Document --output json >backup.json
+	# Keys like the backup key, except that one denied action is allowed in the cold buckets.
+	altered() { # <name> <action> <resources>
+		jq -c --arg action "$2" --argjson on "$3" 'del(.Statement[] | select(.Effect == "Deny")) |
+			.Statement += [{Effect: "Allow", Action: $action, Resource: $on}]' backup.json >policy.json
+		as admin aws iam create-user --user-name "$1" >>log
+		as admin aws iam put-user-policy --user-name "$1" --policy-name altered --policy-document file://policy.json
+		as admin aws iam create-access-key --user-name "$1" --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text >"$work/keys/$1"
+	}
+	altered deletes s3:DeleteObjectVersion "$cold"
+	altered thaws s3:RestoreObject "$cold"
+	altered unlocks s3:PutObjectRetention "$cold"
+	altered reads s3:GetObject "$cold"
+	check "Rusticle's connection test accepts the backup key and refuses every other" 0 \
+		"$(exit_code env "RUSTICLE_S3_TEST=$work" go -C "$here/.." test -tags s3 -count=1 -run TestConnectionWithRealPolicies -v ./internal/service)"
+	grep -E '^ *(---|connection_s3)' output | sed 's/^/      /'
+	check "objects, versions and delete markers it left behind" 0 "$(for b in $(jq -r '.settings_bucket, .repositories[].hot, .repositories[].cold' "$work/settings.json"); do
+		s3api admin list-object-versions --bucket "$b" --output json | jq -c '(.Versions // []) + (.DeleteMarkers // []) | .[]'
+	done | count)"
+}
 
 # Backup, maintenance and restore in each storage class, each with its own key.
 classes() {
@@ -406,7 +433,7 @@ follow_guide() {
 
 ### Start the test server and apply the Terraform configuration to it
 
-all="classes checksums throttle interrupted_upload stand_in guide"
+all="connection classes checksums throttle interrupted_upload stand_in guide"
 [ $# -gt 0 ] || eval "set -- $all"
 platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 "$here/fetch-rustic.sh" "$platform" "$work/rustic"

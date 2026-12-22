@@ -217,24 +217,24 @@ const checks = {
   checking: { icon: 'play', look: 'text-info', word: 'Checking…' },
   waiting: { icon: 'unknown', look: '', word: 'Waiting' },
   failed: { icon: 'cross', look: 'text-danger', word: 'Failed' },
+  notRun: { icon: 'unknown', look: '', word: 'Not run' },
 } as const
 
-export function Checklist({
-  label,
-  items,
-}: {
-  label: string
-  items: { name: string; state: keyof typeof checks; detail?: string }[]
-}) {
+export type CheckItem = { name: string; state: keyof typeof checks; detail?: string }
+
+export function Checklist({ label, items }: { label: string; items: CheckItem[] }) {
   return (
     <ul aria-label={label} aria-live="polite">
       {items.map(({ name, state, detail }) => {
         const { icon, look, word } = checks[state]
         return (
-          <li key={name} class="flex min-h-10 flex-wrap items-center gap-x-2.5 border-t border-line py-2">
-            <Icon name={icon} size={18} class={look} />
-            <span>{name}</span>
-            <span class="ml-auto text-muted">{detail ? `${word}: ${detail}` : word}</span>
+          <li key={name} class="flex min-h-10 gap-x-2.5 border-t border-line py-2">
+            <Icon name={icon} size={18} class={`mt-px ${look}`} />
+            <div class="min-w-0 flex-1 wrap-anywhere">
+              {name}
+              {detail && <p class="text-danger">{detail}</p>}
+            </div>
+            <span class={state === 'failed' ? 'font-semibold text-danger' : 'text-muted'}>{word}</span>
           </li>
         )
       })}

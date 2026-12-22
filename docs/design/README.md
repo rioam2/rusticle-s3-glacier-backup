@@ -66,6 +66,7 @@ The boards show these wrongly or incompletely. Build the right-hand column.
 | C-3, C-3b | The short-retention warning appears with the default rules | Warn only when no rule keeps snapshots as long as the class's minimum charge |
 | C-6 | Deleting a plan removes its run history | Run history is kept for a year |
 | B-1, B-1b, B-1p | The user picks between new and existing repositories | Rusticle checks AWS first and offers only the choices that fit, including recovery |
+| B-1, B-1b, B-1p, DS-4 | The connection test writes and reads back a test object | It never writes. Its last check confirms that the repositories are new and empty |
 | B-1b | Unassigned snapshots can be attached to plans | They stay unassigned |
 | E-1 | Two reasons for the larger billed size | Three, shown separately: locked data, data awaiting expiry, and unused data in partly used packs |
 | E-2, E-2b | Webhook presets for ntfy and Discord | One documented JSON body, and no format choice |
@@ -90,7 +91,7 @@ The boards add these, and the spec doesn't cover them. The owner decides before 
 
 | Question | Boards | Ticket |
 |---|---|---|
-| Does the connection test write a test object? In a locked bucket it couldn't be removed until its lock ends | B-1, B-1b, B-1p, DS-4 | #13 |
+| ~~Does the connection test write a test object?~~ **Decided 2026-12-22: no, never.** In a locked bucket it couldn't be removed until its lock ends. The test makes only harmless requests, and says that a missing write permission may only show at the first backup | B-1, B-1b, B-1p, DS-4 | #13 |
 | Can a folder belong to only one plan? | C-3, C-3b | #15 |
 | Is the restore key refused on phones? The backup key can be entered there during setup | D-1p, D-5b | #30 |
 | Does a finished restore check every file against the snapshot, as the page claims? | D-1p, D-6b | #30 |

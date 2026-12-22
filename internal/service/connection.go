@@ -1,0 +1,240 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// lastTest is kept so that pages can show the connection without calling AWS.
+type lastTest struct {
+	TestedAt time.Time        `json:"testedAt"`
+	Problem  *attentionItem   `json:"problem"`
+	Limits   map[string]limit `json:"limits"`
+}
+
+type connection struct {
+	settingsBlock string // as printed by Terraform
+	key           backupKey
+	lastTest      lastTest
+}
+
+type checkState struct {
+	Name   string `json:"name"`
+	State  string `json:"state"` // passed, checking, waiting, failed or notRun
+	Detail string `json:"detail,omitempty"`
+}
+
+// connection is what the settings page shows. It never holds the secret key.
+func (s *Service) connection(w http.ResponseWriter, r *http.Request) {
+	c, err := s.db.connection(s.vault)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if c == nil {
+		refuse(w, http.StatusNotFound, notConnected)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		SettingsBlock string `json:"settingsBlock"`
+		KeyID         string `json:"keyId"`
+		lastTest
+	}{c.settingsBlock, c.key.ID, c.lastTest})
+}
+
+const notConnected = "Rusticle is not connected to AWS yet"
+
+// connect tests a settings block and backup key, and saves them only if every check passes.
+func (s *Service) connect(w http.ResponseWriter, r *http.Request) {
+	var in struct{ SettingsBlock, KeyID, SecretKey string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	refuseField := func(field, reason string) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"field": field, "error": reason + " Nothing was saved."})
+	}
+	block, plain, err := parseSettingsBlock(in.SettingsBlock)
+	c := connection{settingsBlock: plain, key: backupKey{strings.TrimSpace(in.KeyID), strings.TrimSpace(in.SecretKey)}}
+	switch {
+	case err != nil:
+		refuseField("settingsBlock", err.Error())
+	case c.key.ID == "":
+		refuseField("keyId", "Enter the backup key ID.")
+	case c.key.Secret == "":
+		refuseField("secretKey", "Enter the backup secret key.")
+	default:
+		t := &connectionTest{block: block, safe: "Nothing was saved and no data was changed."}
+		s.test(w, r, &c, t, setupChecks, func() error {
+			if c.lastTest.Problem != nil {
+				return nil
+			}
+			return s.db.saveConnection(s.vault, c)
+		})
+	}
+}
+
+// retest tests the stored connection.
+func (s *Service) retest(w http.ResponseWriter, r *http.Request) {
+	c, err := s.db.connection(s.vault)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if c == nil {
+		refuse(w, http.StatusConflict, notConnected)
+		return
+	}
+	block, _, err := parseSettingsBlock(c.settingsBlock)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	t := &connectionTest{block: block, safe: "Your stored backups are not affected."}
+	s.test(w, r, c, t, storedChecks, func() error { return s.db.saveLastTest(c.lastTest) })
+}
+
+// test answers with a stream that repeats the state of all checks after each change. The last
+// message has either a problem or passed set. If the page goes away, nothing is saved.
+func (s *Service) test(w http.ResponseWriter, r *http.Request, c *connection, t *connectionTest, checks []check, save func() error) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no") // nginx would hold updates back
+	states := make([]checkState, len(checks))
+	for n, check := range checks {
+		states[n] = checkState{Name: check.name, State: "waiting"}
+	}
+	send := func(problem *attentionItem, passed bool) {
+		data, _ := json.Marshal(map[string]any{"checks": states, "problem": problem, "passed": passed})
+		fmt.Fprintf(w, "data: %s\n\n", data)
+		http.NewResponseController(w).Flush()
+	}
+
+	t.aws = newAWS(t.block.Region, s.awsEndpoint, c.key)
+	c.lastTest.Problem = nil
+	for n, check := range checks {
+		if n > 0 { // the first one has already passed
+			states[n].State = "checking"
+			send(nil, false)
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), awsTimeout)
+		f := check.run(t, ctx)
+		cancel()
+		if r.Context().Err() != nil {
+			return
+		}
+		if f == nil {
+			states[n].State = "passed"
+			continue
+		}
+		states[n].State, states[n].Detail = "failed", f.detail
+		for later := n + 1; later < len(states); later++ {
+			states[later].State = "notRun"
+		}
+		s.log.Printf("connection test: %s: %s", check.name, f.detail)
+		c.lastTest.Problem = &attentionItem{f.title, f.advice}
+		break
+	}
+	s.updateLimits(r.Context(), c, t)
+	c.lastTest.TestedAt = s.now().UTC()
+	if r.Context().Err() != nil {
+		return
+	}
+	if err := save(); err != nil {
+		s.log.Printf("connection test: %v", err)
+		send(&attentionItem{"Rusticle could not save the result", "No data on AWS was changed. The container log says why. Check that the config folder is not full, then test again."}, false)
+		return
+	}
+	send(c.lastTest.Problem, c.lastTest.Problem == nil)
+}
+
+var limitNames = []string{"lockDays", "recoveryDays", "missedBackupHours", "massDeletion"}
+
+// updateLimits keeps the last known value of each limit that can't be read now.
+func (s *Service) updateLimits(ctx context.Context, c *connection, t *connectionTest) {
+	var values map[string][]int
+	if c.lastTest.Problem == nil {
+		ctx, cancel := context.WithTimeout(ctx, awsTimeout)
+		defer cancel()
+		var err error
+		if values, err = t.aws.readLimits(ctx, t.block); err != nil {
+			s.log.Printf("reading the limits AWS enforces: %v", err)
+		}
+	}
+	now, old := s.now().UTC(), c.lastTest.Limits
+	c.lastTest.Limits = map[string]limit{}
+	for _, name := range limitNames {
+		l := old[name]
+		l.Failed = values[name] == nil
+		if !l.Failed {
+			l.Values, l.ReadAt = values[name], &now
+		}
+		c.lastTest.Limits[name] = l
+	}
+}
+
+const backupKeySecret = "backup-key"
+
+// connection returns nil before setup has connected Rusticle.
+func (s *store) connection(v *vault) (*connection, error) {
+	var c connection
+	var test string
+	var sealed []byte
+	err := s.QueryRow("SELECT settings_block, last_test, value FROM connection JOIN secrets ON name = ?", backupKeySecret).
+		Scan(&c.settingsBlock, &test, &sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	key, err := v.open(backupKeySecret, sealed)
+	if err != nil {
+		return nil, fmt.Errorf("the stored backup key: %w", err)
+	}
+	return &c, errors.Join(json.Unmarshal(key, &c.key), json.Unmarshal([]byte(test), &c.lastTest))
+}
+
+func (s *store) connected() (yes bool, err error) {
+	err = s.QueryRow("SELECT EXISTS (SELECT * FROM connection)").Scan(&yes)
+	return yes, err
+}
+
+func (s *store) saveConnection(v *vault, c connection) error {
+	key, err := json.Marshal(c.key)
+	if err != nil {
+		return err
+	}
+	test, err := json.Marshal(c.lastTest)
+	if err != nil {
+		return err
+	}
+	tx, err := s.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec("INSERT OR REPLACE INTO secrets (name, value) VALUES (?, ?)", backupKeySecret, v.seal(backupKeySecret, key))
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT OR REPLACE INTO connection (id, settings_block, last_test) VALUES (1, ?, ?)", c.settingsBlock, string(test))
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *store) saveLastTest(t lastTest) error {
+	test, err := json.Marshal(t)
+	if err != nil {
+		return err
+	}
+	_, err = s.Exec("UPDATE connection SET last_test = ?", string(test))
+	return err
+}

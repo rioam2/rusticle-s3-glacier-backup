@@ -3,18 +3,22 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { keyId, secretKey, settingsBlock, StandInAWS } from './aws'
 
 export const password = 'correct horse battery'
 
 /** A real service with its own database and port. */
 export class Service {
   readonly config = mkdtempSync(join(tmpdir(), 'rusticle-'))
+  readonly aws = new StandInAWS()
   url = ''
   /** From the log. Only there while setup is unfinished. */
   code = ''
   private process?: ChildProcess
+  private awsUrl?: string
 
   async start() {
+    this.awsUrl ??= await this.aws.start()
     // A restart keeps the port, so an open page finds it again.
     const listen = this.url ? new URL(this.url).host : '127.0.0.1:0'
     const process = (this.process = spawn('../bin/rusticle', [
@@ -24,6 +28,8 @@ export class Service {
       this.config,
       '-rustic',
       '../bin/rustic',
+      '-aws-endpoint',
+      this.awsUrl,
     ]))
     this.url = await new Promise((resolve, reject) => {
       let log = ''
@@ -38,10 +44,17 @@ export class Service {
     })
   }
 
-  /** Finishes setup and signs this page's browser in, for tests about something else. */
+  /** Sets the admin password and signs this page's browser in. */
   async claim(page: Page) {
     const res = await page.request.post(this.url + '/api/setup', { data: { code: this.code, password } })
     expect(res.status()).toBe(204)
+  }
+
+  /** Finishes setup and signs this page's browser in, for tests about something else. */
+  async setUp(page: Page) {
+    await this.claim(page)
+    const res = await page.request.post(this.url + '/api/connection', { data: { settingsBlock, keyId, secretKey } })
+    expect(await res.text()).toContain('"passed":true')
   }
 
   /** Stops answering without closing connections, like a NAS that hangs. */
@@ -51,7 +64,7 @@ export class Service {
 
   /** Tests end with SIGKILL, because a clean stop waits for the browser's spare connections. */
   async stop(signal: NodeJS.Signals = 'SIGTERM') {
-    if (!this.process || this.process.exitCode !== null) return
+    if (!this.process || this.process.exitCode !== null || this.process.signalCode) return
     const exited = new Promise((resolve) => this.process!.on('exit', resolve))
     this.process.kill(signal)
     await exited
@@ -66,6 +79,7 @@ export const test = base.extend<{ service: Service }>({
     // oxlint-disable-next-line react/rules-of-hooks -- Playwright's use, not React's
     await use(service)
     await service.stop('SIGKILL')
+    service.aws.stop()
     rmSync(service.config, { recursive: true })
   },
 })
