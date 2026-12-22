@@ -1,0 +1,135 @@
+# The S3 test server
+
+Checked on 2026-12-22 with **rustic 0.12.0** and **moto 5.2.7**, on macOS (arm64). CI runs it on Linux (amd64). Run every check again with:
+
+```sh
+scripts/check-s3.sh               # everything, about 3 minutes
+scripts/check-s3.sh throttle      # one section
+```
+
+It starts moto on a local port, applies the real Terraform configuration to it, creates the backup and restore keys the way the Terraform output says, and then runs rustic with those keys. Section names appear in brackets. Each finding says whether it was **observed**, read in the **source**, or **inferred**.
+
+## Answers
+
+| Question | Answer |
+|---|---|
+| Which test server? | moto, through [s3-test-server.py](../../scripts/s3-test-server.py), which changes three things in it |
+| Do backup, prune and check work while the backup key can't read cold objects? | Yes, in all three storage classes, with no refused request |
+| Can the backup key create a repository? | **No.** `rustic init` reads `config` in the cold bucket with HeadObject, which the backup key may not |
+| Is the dry run's pack list complete over S3 with only the backup key? | Yes, for a whole snapshot and for selected files |
+| Do cold uploads carry a checksum and the right storage class? | Yes, every object, including objects under 128 KB. Without `checksum_algorithm`, rustic can't write to a cold bucket |
+| Does rustic use multipart uploads? | No. A 68 MB pack was sent in one request |
+| Does `throttle` limit upload speed? | Yes, to within 10%, but a pack larger than its burst fails the backup |
+| Does an interrupted S3 upload resume after maintenance? | Yes. After two prunes with `--keep-pack 30d`, the next backup sent exactly what was not indexed |
+| Does rustic read keys from `AWS_*` variables? | Yes. The profiles name no key |
+
+## Results that contradict the spec
+
+These need a decision from the owner. The spec is unchanged.
+
+1. **The backup key can't create a repository.** The spec says a repository is created when a plan first uses its storage class, and the backup key is the only key Rusticle keeps. **Observed** in every class: `rustic init` sends HeadObject for `config` in the cold bucket and stops when it is refused. AWS counts HeadObject as `s3:GetObject`, which the backup policy denies on cold objects, so **inferred:** real AWS refuses it the same way. Backup, forget, prune, check and dry runs never read a cold object. Allowing `s3:GetObject` on the cold bucket's `config` object alone would let `init` through: in a run that allowed it on every cold object, `init` succeeded, and Flexible Retrieval and Deep Archive packs still answered `InvalidObjectState`. Instant Retrieval packs became readable, so allowing more than `config` would weaken the design.
+2. **An upload limit lets one pack through at full speed.** The spec wants one upload speed limit for the install. **Observed [throttle]:** a backup fails at once with "burst size is smaller than the required size" when a pack is larger than the burst. **Source (OpenDAL 0.58.2, `ThrottleLayer`):** the burst is the most that can pass at once, so it must be at least the largest pack. **Source (rustic_core 0.13.0; 0.14.0 in rustic 0.12.0 not checked):** data packs start at 32 MiB and grow by 32 MiB for each square root of the repository's size in GiB, up to 4,076 MiB. **Inferred:** a 1 TiB repository makes packs of about 1 GiB, so the burst lets about 1 GiB through unthrottled after each pause. Setting a pack size limit when the repository is created would keep the burst small. The limit can't be added later without repacking.
+
+## Choosing a server
+
+Only moto was run here. The others are rated from their own documentation, so treat those cells as unverified.
+
+| | Object Lock | Versioning | Archive storage classes | Key policies | Upload checksums | Also stands in for IAM, SNS, CloudWatch | Runs in CI |
+|---|---|---|---|---|---|---|---|
+| **moto** (observed) | Yes: default retention, locked versions can't be deleted, uploads without a checksum refused | Yes | Yes: `GLACIER` and `DEEP_ARCHIVE` refuse reads with `InvalidObjectState` until thawed | IAM users and policies; S3 only, with gaps below | Stored, not verified | Yes | `pip install`, about 20 s |
+| MinIO | Yes | Yes | No: accepts `STANDARD` and `REDUCED_REDUNDANCY` only | Its own IAM, not AWS's API | Yes | No | No published binaries or images for the free edition since 2025 |
+| Ceph RADOS Gateway | Yes | Yes | Class names can be configured, but objects stay readable | Subset of IAM | Yes | No | Needs a Ceph cluster |
+| LocalStack | Through moto | Through moto | Through moto | Enforced only in the paid edition | Through moto | Yes | Needs an account |
+| Garage, SeaweedFS, Versity Gateway | Varies, none in Garage | Varies, none in Garage | No | No AWS-style identity policies | Varies | No | Yes |
+
+**Chosen: moto.** It is the only one that refuses reads from archived data until a thaw, which most of the security design depends on. It also stands in for IAM, STS, SNS and CloudWatch, so one server covers backups, restores and alerts. Its gaps are listed below, and each is covered elsewhere.
+
+## Changes to moto
+
+[s3-test-server.py](../../scripts/s3-test-server.py) runs moto with three changes. Each makes it closer to AWS or skips a check it gets wrong:
+
+- **Checksums with Object Lock.** moto requires `Content-MD5` or `x-amz-sdk-checksum-algorithm` on uploads that Object Lock retains. AWS also accepts an `x-amz-checksum-crc32c` header alone, which is all rustic sends. **Observed:** without the change, `rustic init` fails on the first cold upload. Uploads with no checksum at all are still refused.
+- **Signatures aren't checked.** **Observed:** moto rejects rustic's listings with `SignatureDoesNotMatch`, although the AWS CLI's listings with the same key pass. The key still decides whose policies apply.
+- **Only S3 requests are checked against policies.** **Observed:** the backup key was refused CloudWatch reads and publishing to the alert topic, which its policy allows. **Source:** moto takes the action name from the request's signing scope, so CloudWatch requests become `monitoring:*`, and checks other services' requests against the resource `*` by default, which a policy naming the alert topic doesn't match.
+
+`check-s3.sh` also removes, before the run, every policy statement that has a condition, and prints them. **Source:** moto evaluates only `StringEquals`, and treats a statement whose condition it can't evaluate as if it always applied. The three storage class statements would refuse every cold upload, and the HTTPS-only bucket policies would refuse everything.
+
+## What the test server can't prove
+
+| Gap | Covered by |
+|---|---|
+| The storage class statements in the backup policy (removed) | Policy simulation: [simulate-policies.sh](../../scripts/simulate-policies.sh) checks each class and the wrong ones |
+| HTTPS-only bucket policies (removed); the test server uses plain HTTP | Real AWS run before each release |
+| SNS and CloudWatch permissions of each key (not checked) | Policy simulation |
+| Request signatures (not checked) | Real AWS run |
+| Checksum values: moto stores them without checking | Real AWS run |
+| Thaw status in object listings: moto doesn't return `RestoreStatus` [stand_in] | Real AWS ([#9](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/9)). Thaw status through HeadObject works, but only with the restore key |
+| Thaw timing, expiry and retrieval tiers. A pack being thawed is already readable | Stand-in, partly: tests set how many status reads a thaw takes. Real AWS acceptance for the rest |
+| Lifecycle rules: storage class fallback, expiry of old versions and delete markers | Real AWS run. Every upload names its class, so the fallback is never needed |
+| Storage metrics: AWS publishes them daily, moto never does | Stand-in: tests put the metric, and the backup key reads it [stand_in] |
+| Alarm evaluation: moto never changes an alarm's state by itself, and publishes no SNS metrics for the alarms to count | Stand-in: tests set the state, and the backup key reads it [stand_in]. Real AWS acceptance for the alarms themselves |
+| Delete marker events: moto announces a deletion as `ObjectRemoved:Delete`, which the mass-deletion topic doesn't subscribe to [stand_in] | Real AWS acceptance. New snapshots are announced as on AWS |
+| SNS topic policies that let S3 publish: not evaluated | Real AWS acceptance |
+| The budget: moto can't read a budget's subscribers back, so `check-s3.sh` doesn't create it | Terraform tests (`scripts/test-terraform.sh`) and real AWS |
+| Alert email: nothing is sent, and email subscriptions count as neither confirmed nor pending | Stand-in: a queue on the same topic receives each alert [stand_in]. Real AWS acceptance for the email and its confirmation |
+| Object Lock governance bypass and the minimum storage duration charges | Real AWS run ([#11](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/11) for the rollback script) |
+
+Checks named "a listing reports thaw status: no" and "email subscriptions the test server counts as confirmed and pending: 0 0" pin these gaps, so a moto upgrade that closes one fails the run until this page is updated.
+
+## Backup, maintenance and restore [classes]
+
+For each storage class: two backups, `forget --keep-last 1`, two prunes and `check`, all with the backup key. Then pack lists with the backup key, and restores with the restore key.
+
+- **Observed:** backup, forget, prune and check exited with 0, and the test server refused no request during them or during the dry runs.
+- **Observed:** every object in each cold bucket, 265 of them under 128 KB, had the plan's storage class and a crc32c checksum, including the empty folder markers rustic writes and the snapshot, index and key files. Hot objects were all `STANDARD`.
+- **Observed:** each bucket held one object under `snapshots/` after `forget --keep-last 1`, with `root = "/"`.
+- **Observed:** for the whole snapshot, the dry run with the backup key listed exactly the data packs in the cold bucket. For two selected files it listed 2 or 3 packs of 9 or 10.
+- **Observed:** reading a cold pack with the backup key gave `AccessDenied`. With the restore key, Flexible Retrieval and Deep Archive gave `InvalidObjectState` until thawed, and Instant Retrieval was readable. A restore before the thaw failed (exit code 134).
+- **Observed:** with only the selected files' packs thawed, their restore exited with 0, printed `restore done` and matched the source. After thawing the rest, the whole snapshot did too.
+
+This settles "To verify early" item 1 on S3, apart from thaw status in listings.
+
+## Checksums and pack sizes [checksums]
+
+- **Observed:** a cold upload without a checksum was refused (with `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`, because the AWS CLI otherwise adds one). The same upload to a hot bucket was accepted.
+- **Observed:** without `checksum_algorithm = "crc32c"`, `rustic init` failed on its first cold upload.
+- **Observed:** with `--set-datapack-size 64MiB`, a 68 MB pack was sent in one PUT. No multipart upload was started in the whole run. **Inferred:** the backup policy's note about multipart uploads, which send no storage class, doesn't apply to rustic.
+
+## Upload speed limit [throttle]
+
+```toml
+[repository.options]
+throttle = "4MiB,16MiB"   # rate per second, burst
+```
+
+| Run | Sent to the cold bucket | Took | At the set rate |
+|---|---|---|---|
+| 1 | 50.3 MB | 8.6 s | 8.0 s |
+| 2 | 50.3 MB | 8.7 s | 8.0 s |
+| 3 | 50.3 MB | 8.7 s | 8.0 s |
+
+- **Observed:** each run took 7 to 9% longer than the rate allows after the first burst, which includes rustic starting and reading the source. The check accepts 0.95 to 1.25 times.
+- **Observed:** with a 1 MiB burst and 4 MiB packs, the backup failed within a second with exit code 1, and the error names the burst.
+- **Source (OpenDAL 0.58.2):** the limit wraps every read and write, so restores would be limited too if the option were passed to them. Each bucket gets its own limiter, so metadata sent to the hot bucket isn't counted against the limit.
+
+This settles "To verify early" item 6, with the burst caveat above.
+
+## Interrupted upload [interrupted_upload]
+
+A 300 MB file with chunks of about 2 KiB, so that rustic saves an index after 50,000 chunks. The backup was slowed to 20 MiB/s and killed with SIGKILL once an index appeared.
+
+- **Observed:** no snapshot was written. 154 MB of 300 MB were in the saved index.
+- **Observed:** two prunes with `--keep-pack 30d --keep-marked 0s` exited with 0, and the next backup sent 146 MB, exactly what was not indexed.
+
+This confirms "To verify early" item 7 on S3, including after maintenance, as [rustic's behavior](rustic-behavior.md#interrupted-uploads-and-pruning-interrupted_upload) found locally.
+
+## The stand-in AWS endpoint [stand_in]
+
+The same server stands in for the AWS calls Rusticle makes besides rustic's:
+
+- **Thaw requests and status:** the restore key requests a thaw, and HeadObject reports `ongoing-request="true"`, then `"false"`. The state manager in moto's `/moto-api/state-manager/set-transition` sets how many reads a thaw takes. The backup key's HeadObject is refused.
+- **Storage metrics:** a test puts `BucketSizeBytes` in the `AWS/S3` namespace, and the backup key reads it with GetMetricStatistics.
+- **Alarm state:** a test sets the state of the missed-backup alarm that Terraform created, and the backup key reads it with DescribeAlarms. Its email starts off, as the spec requires.
+- **Bucket events:** a new object under `snapshots/` in a cold bucket is announced on the topic the missed-backup alarm counts.
+- **Alert email:** the backup key publishes to the alert topic, and a queue subscribed to the same topic receives the message.
+- **Refused reads:** as in [classes], `AccessDenied` for the backup key and `InvalidObjectState` before a thaw.

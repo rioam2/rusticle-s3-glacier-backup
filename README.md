@@ -173,7 +173,10 @@ Then, from the top folder:
 go test ./...        # service and script tests
 scripts/test-terraform.sh  # Terraform, planned without an AWS account; needs Terraform
 scripts/scan.sh      # secrets, account IDs, email addresses and personal paths in this branch's commits
+scripts/check-s3.sh  # backup, maintenance and restore over S3, against a local test server; about 3 minutes
 ```
+
+`check-s3.sh` needs Python 3.11 or later, Terraform, the AWS CLI, jq and OpenSSL, but no AWS account. It applies the Terraform configuration to a local [S3 test server](docs/research/s3-test-server.md), which also lists what that server can't prove.
 
 The container tests also need Docker, and take about a minute because they watch an idle container:
 
