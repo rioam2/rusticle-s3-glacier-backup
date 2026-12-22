@@ -3,7 +3,7 @@
 Checked on 2026-12-22 with **rustic 0.12.0** and **moto 5.2.7**, on macOS (arm64). CI runs it on Linux (amd64). Run every check again with:
 
 ```sh
-scripts/check-s3.sh               # everything, about 3 minutes
+scripts/check-s3.sh               # everything, about 5 minutes
 scripts/check-s3.sh throttle      # one section
 ```
 
@@ -13,7 +13,7 @@ It starts moto on a local port, applies the real Terraform configuration to it, 
 
 | Question | Answer |
 |---|---|
-| Which test server? | moto, through [s3-test-server.py](../../scripts/s3-test-server.py), which changes three things in it |
+| Which test server? | moto, through [s3-test-server.py](../../scripts/s3-test-server.py), which changes four things in it |
 | Do backup, prune and check work while the backup key can't read cold objects? | Yes, in all three storage classes, with no refused request |
 | Can the backup key create a repository? | **No.** `rustic init` reads `config` in the cold bucket with HeadObject, which the backup key may not |
 | Is the dry run's pack list complete over S3 with only the backup key? | Yes, for a whole snapshot and for selected files |
@@ -46,11 +46,12 @@ Only moto was run here. The others are rated from their own documentation, so tr
 
 ## Changes to moto
 
-[s3-test-server.py](../../scripts/s3-test-server.py) runs moto with three changes. Each makes it closer to AWS or skips a check it gets wrong:
+[s3-test-server.py](../../scripts/s3-test-server.py) runs moto with four changes. Each makes it closer to AWS or skips a check it gets wrong:
 
 - **Checksums with Object Lock.** moto requires `Content-MD5` or `x-amz-sdk-checksum-algorithm` on uploads that Object Lock retains. AWS also accepts an `x-amz-checksum-crc32c` header alone, which is all rustic sends. **Observed:** without the change, `rustic init` fails on the first cold upload. Uploads with no checksum at all are still refused.
 - **Signatures aren't checked.** **Observed:** moto rejects rustic's listings with `SignatureDoesNotMatch`, although the AWS CLI's listings with the same key pass. The key still decides whose policies apply.
 - **Only S3 requests are checked against policies.** **Observed:** the backup key was refused CloudWatch reads and publishing to the alert topic, which its policy allows. **Source:** moto takes the action name from the request's signing scope, so CloudWatch requests become `monitoring:*`, and checks other services' requests against the resource `*` by default, which a policy naming the alert topic doesn't match.
+- **Thaw status in listings.** moto ignores a listing's request for `RestoreStatus`. The change adds it in the form the AWS API reference describes. It only stands in for AWS: whether real listings behave this way is still to be checked ([#9](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/9)).
 
 `check-s3.sh` also removes, before the run, every policy statement that has a condition, and prints them. **Source:** moto evaluates only `StringEquals`, and treats a statement whose condition it can't evaluate as if it always applied. The three storage class statements would refuse every cold upload, and the HTTPS-only bucket policies would refuse everything.
 
@@ -63,7 +64,7 @@ Only moto was run here. The others are rated from their own documentation, so tr
 | SNS and CloudWatch permissions of each key (not checked) | Policy simulation |
 | Request signatures (not checked) | Real AWS run |
 | Checksum values: moto stores them without checking | Real AWS run |
-| Thaw status in object listings: moto doesn't return `RestoreStatus` [stand_in] | Real AWS ([#9](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/9)). Thaw status through HeadObject works, but only with the restore key |
+| Thaw status in object listings: added by `s3-test-server.py`, because moto doesn't return `RestoreStatus` | Real AWS ([#9](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/9)) |
 | Thaw timing, expiry and retrieval tiers. A pack being thawed is already readable | Stand-in, partly: tests set how many status reads a thaw takes. Real AWS acceptance for the rest |
 | Lifecycle rules: storage class fallback, expiry of old versions and delete markers | Real AWS run. Every upload names its class, so the fallback is never needed |
 | Storage metrics: AWS publishes them daily, moto never does | Stand-in: tests put the metric, and the backup key reads it [stand_in] |
@@ -74,7 +75,7 @@ Only moto was run here. The others are rated from their own documentation, so tr
 | Alert email: nothing is sent, and email subscriptions count as neither confirmed nor pending | Stand-in: a queue on the same topic receives each alert [stand_in]. Real AWS acceptance for the email and its confirmation |
 | Object Lock governance bypass and the minimum storage duration charges | Real AWS run ([#11](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/11) for the rollback script) |
 
-Checks named "a listing reports thaw status: no" and "email subscriptions the test server counts as confirmed and pending: 0 0" pin these gaps, so a moto upgrade that closes one fails the run until this page is updated.
+The check named "email subscriptions the test server counts as confirmed and pending: 0 0" pins that gap, so a moto upgrade that closes it fails the run until this page is updated.
 
 ## Backup, maintenance and restore [classes]
 
@@ -87,7 +88,7 @@ For each storage class: two backups, `forget --keep-last 1`, two prunes and `che
 - **Observed:** reading a cold pack with the backup key gave `AccessDenied`. With the restore key, Flexible Retrieval and Deep Archive gave `InvalidObjectState` until thawed, and Instant Retrieval was readable. A restore before the thaw failed (exit code 134).
 - **Observed:** with only the selected files' packs thawed, their restore exited with 0, printed `restore done` and matched the source. After thawing the rest, the whole snapshot did too.
 
-This settles "To verify early" item 1 on S3, apart from thaw status in listings.
+This settles "To verify early" item 1 on S3, apart from thaw status in real listings.
 
 ## Checksums and pack sizes [checksums]
 
@@ -127,9 +128,18 @@ This confirms "To verify early" item 7 on S3, including after maintenance, as [r
 
 The same server stands in for the AWS calls Rusticle makes besides rustic's:
 
-- **Thaw requests and status:** the restore key requests a thaw, and HeadObject reports `ongoing-request="true"`, then `"false"`. The state manager in moto's `/moto-api/state-manager/set-transition` sets how many reads a thaw takes. The backup key's HeadObject is refused.
+- **Thaw requests and status:** the restore key requests a thaw, and HeadObject reports `ongoing-request="true"`, then `"false"`. The state manager in moto's `/moto-api/state-manager/set-transition` sets how many reads a thaw takes. The backup key's HeadObject is refused. Listings report the same status.
 - **Storage metrics:** a test puts `BucketSizeBytes` in the `AWS/S3` namespace, and the backup key reads it with GetMetricStatistics.
 - **Alarm state:** a test sets the state of the missed-backup alarm that Terraform created, and the backup key reads it with DescribeAlarms. Its email starts off, as the spec requires.
 - **Bucket events:** a new object under `snapshots/` in a cold bucket is announced on the topic the missed-backup alarm counts.
 - **Alert email:** the backup key publishes to the alert topic, and a queue subscribed to the same topic receives the message.
 - **Refused reads:** as in [classes], `AccessDenied` for the backup key and `InvalidObjectState` before a thaw.
+
+## Restoring without Rusticle [guide]
+
+For each storage class, the check runs the commands in [the restore guide](../restore-without-rusticle.md) as written, with its placeholders filled in and a restore key made by its first command. Thaws take two status reads.
+
+- **Observed:** each restore exited with 0, printed `restore done` and matched the source.
+- **Observed:** the paths that rustic passes through `%paths` are the S3 keys of the packs in the cold bucket.
+- **Observed:** [thaw.sh](../../scripts/thaw.sh) requested one thaw for each listed pack, and none when run again. Instant Retrieval needed none.
+- Throttling, refused choices and AWS errors are tested with a stand-in for the AWS CLI (`scripts/thaw_test.go`), because moto never throttles.

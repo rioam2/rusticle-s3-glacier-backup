@@ -4,11 +4,14 @@ docs/research/s3-test-server.md explains the choice and each change below.
 Usage: s3-test-server.py -p <port>
 """
 
+import datetime
 import sys
+from urllib.parse import unquote
 
 import moto.server as server
 from moto.core.authorization import ActionAuthenticatorMixin
 from moto.iam.access_control import IAMRequestBase
+from moto.s3.responses import S3Response
 
 CHECKSUMS = ("CRC32C", "CRC32", "CRC64NVME", "SHA1", "SHA256")
 
@@ -32,5 +35,23 @@ IAMRequestBase.check_signature = lambda self: None
 # moto can't match SNS topics or CloudWatch action names against a policy, so
 # only S3 requests are checked. Policy simulation covers the rest.
 ActionAuthenticatorMixin._authenticate_and_authorize_normal_action = lambda self, resource="*": None
+
+
+def serialized(self, result, original=S3Response.serialized):
+    # AWS adds thaw status to a listing that asks for it; moto ignores the
+    # request. Like HeadObject, each listing counts as reading the status.
+    if self.headers.get("x-amz-optional-object-attributes") == "RestoreStatus":
+        for item in result.result.get("Contents", []):
+            key = self.backend.get_object(self.bucket_name, unquote(item["Key"]))
+            if key._expiry is None or key._expiry < datetime.datetime.now(key._expiry.tzinfo):
+                continue
+            if key.status == "RESTORED":
+                item["RestoreStatus"] = {"IsRestoreInProgress": False, "RestoreExpiryDate": key._expiry}
+            else:
+                item["RestoreStatus"] = {"IsRestoreInProgress": True}
+    return original(self, result)
+
+
+S3Response.serialized = serialized
 
 server.main(sys.argv[1:])

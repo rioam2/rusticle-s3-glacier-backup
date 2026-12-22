@@ -293,7 +293,7 @@ stand_in() {
 		"$endpoint/moto-api/state-manager/set-transition" >>log
 	check "backup key reading thaw status with HeadObject" refused \
 		"$(s3api backup head-object --bucket "$cold" --key stand-in/pack >>log 2>&1 && echo allowed || echo refused)"
-	check "a listing reports thaw status" no "$(s3api backup list-objects-v2 --bucket "$cold" --prefix stand-in/ \
+	check "a listing reports thaw status" yes "$(s3api backup list-objects-v2 --bucket "$cold" --prefix stand-in/ \
 		--optional-object-attributes RestoreStatus --output json | jq -r 'if any(.Contents[]; .RestoreStatus) then "yes" else "no" end')"
 
 	# Storage metrics: AWS publishes these daily; tests put them.
@@ -340,9 +340,61 @@ stand_in() {
 	check "a deletion announced as a new snapshot" 0 "$(received "$snapshots" | count)"
 }
 
+# Follows docs/restore-without-rusticle.md for each storage class: runs its
+# commands as written, with the <placeholders> filled in.
+guide() {
+	local class
+	transition() { # <progression>: how long the test server's thaws take
+		curl -fsS -H 'Content-Type: application/json' -d "{\"model_name\": \"s3::keyrestore\", \"transition\": $1}" \
+			"$endpoint/moto-api/state-manager/set-transition" >>log
+	}
+	transition '{"progression": "manual", "times": 2}'
+	for class in GLACIER_IR GLACIER DEEP_ARCHIVE; do follow_guide "$class"; done
+	transition '{"progression": "immediate"}'
+}
+commands() { # <kinds>: the guide's commands from the code blocks of these kinds
+	awk -v kinds="$1" '/^```/ { on = !on && $0 ~ "^```(" kinds ")$"; next } on' "$here/../docs/restore-without-rusticle.md" |
+		sed "s|<region>|$AWS_DEFAULT_REGION|; s|<hot bucket>|$hot|; s|<cold bucket>|$cold|; s|<snapshot ID>|${snapshot:-}|; s|<access key ID>|${id:-}|"
+}
+follow_guide() {
+	local class=$1 hot cold snapshot id start kinds='sh|sh archived'
+	hot=$(bucket "$class" hot) cold=$(bucket "$class" cold)
+	profile guide "$class" / 'checksum_algorithm = "crc32c"'
+	mkdir -p "$class/src/a" && cp "$here/thaw.sh" "$class/" && cd "$class"
+	for i in 1 2 3 4 5 6; do random "50$i" 3000000 >src/a/$i; done
+	# The section "classes" may have made the repository already.
+	[ -n "$(objects admin "$hot" config)" ] || rustic admin guide init --set-datapack-size 2MiB >>log 2>&1
+	snapshot=$(rustic backup guide backup --json --as-path /source src 2>>log | jq -r .id)
+
+	commands 'sh admin' | grep create-access-key >create.sh
+	as admin bash -e create.sh >key.json
+	id=$(jq -r .AccessKey.AccessKeyId key.json)
+	printf '%s\n' "$id" "$(jq -r .AccessKey.SecretAccessKey key.json)" test >answers
+	[ "$class" != GLACIER_IR ] || kinds=sh # the guide says to skip the thaw
+	commands "$kinds" >guide.sh
+	start=$(log_lines)
+	check "$class: the guide's commands" 0 "$(exit_code env -i "HOME=$PWD" "PATH=$work:$PATH" "AWS_ENDPOINT_URL=$endpoint" \
+		AWS_CONFIG_FILE=/dev/null THAW_POLL_SECONDS=1 bash -e guide.sh <answers)"
+	check "$class: and the restore printed \"restore done\"" yes "$(says_done output)"
+	check "$class: the restored files match the source" same "$(same_files src restored/source)"
+	requests() { tail -n +$((start + 1)) "$work/server.log" | grep -c 'POST [^ ]*?restore' || true; }
+	if [ "$class" = GLACIER_IR ]; then
+		check "$class: thaws requested" 0 "$(requests)"
+	else
+		check_that "$class: packs listed" "$(count <packs.txt)" -gt 0
+		check "$class: thaws requested, one for each pack" "$(count <packs.txt)" "$(requests)"
+		check "$class: thaw script run again" 0 "$(exit_code as restore sh thaw.sh "$cold" packs.txt)"
+		check "$class: thaws requested in total" "$(count <packs.txt)" "$(requests)"
+	fi
+	commands 'sh admin' | grep delete-access-key >delete.sh
+	as admin bash -e delete.sh >>log
+	check "$class: restore keys left with that ID" 0 "$(as admin aws iam list-access-keys --user-name rusticle-restore --output text | grep -c "$id" || true)"
+	cd ..
+}
+
 ### Start the test server and apply the Terraform configuration to it
 
-all="classes checksums throttle interrupted_upload stand_in"
+all="classes checksums throttle interrupted_upload stand_in guide"
 [ $# -gt 0 ] || eval "set -- $all"
 platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 "$here/fetch-rustic.sh" "$platform" "$work/rustic"

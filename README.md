@@ -142,6 +142,10 @@ The missed-backup alarm is a backstop for a dead NAS. It can't tell when only on
 - If the container itself is compromised, neither the alarm nor the maintenance check can be relied on.
 - Data whose lock has ended is protected only by the recovery window.
 
+## Restore without Rusticle
+
+You are never locked in. [Restore without Rusticle](docs/restore-without-rusticle.md) gives the complete steps for every storage class, using plain rustic and a standalone script, [thaw.sh](scripts/thaw.sh), that thaws archived data.
+
 ## Upgrades
 
 Before changing the database, a new version copies it to `rusticle.db.v<number>.bak` in the config folder. An older version won't start on a database that a newer one has changed. To go back:
@@ -173,7 +177,7 @@ Then, from the top folder:
 go test ./...        # service and script tests
 scripts/test-terraform.sh  # Terraform, planned without an AWS account; needs Terraform
 scripts/scan.sh      # secrets, account IDs, email addresses and personal paths in this branch's commits
-scripts/check-s3.sh  # backup, maintenance and restore over S3, against a local test server; about 3 minutes
+scripts/check-s3.sh  # backup, maintenance and restore over S3, against a local test server; about 5 minutes
 ```
 
 `check-s3.sh` needs Python 3.11 or later, Terraform, the AWS CLI, jq and OpenSSL, but no AWS account. It applies the Terraform configuration to a local [S3 test server](docs/research/s3-test-server.md), which also lists what that server can't prove.
