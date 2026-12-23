@@ -124,6 +124,10 @@ read_refusal() { # <identity> <bucket> <key>: the error a read gets, or "readabl
 	fi
 }
 
+empty() { # <storage class>: hides everything in its buckets, because the backup key can create a repository only at the top of a bucket
+	for kind in hot cold; do as admin aws s3 rm --recursive --quiet "s3://$(bucket "$1" $kind)"; done
+}
+
 ### Sections
 
 # Backup, maintenance and restore in each storage class, each with its own key.
@@ -138,12 +142,8 @@ repository() {
 	for i in 1 2 3 4 5 6; do random "$i" 1500000 >src/a/$i; random "10$i" 700000 >src/b/$i; done
 	random 200 9000000 >src/a/large
 	random 300 1000 >src/b/tiny
-	check "$class: the backup key can run rustic init" no \
-		"$([ "$(exit_code rustic backup "$class" init)" = 0 ] && echo yes || echo no)"
-	grep -q 'HeadObject.*/config' output && note "rustic init reads cold/config with HeadObject, which the backup key may not"
-	check "$class: init with the admin key" 0 "$(exit_code rustic admin "$class" init --set-datapack-size 2MiB)"
-
 	start=$(log_lines)
+	check "$class: init" 0 "$(exit_code rustic backup "$class" init --set-datapack-size 2MiB)"
 	check "$class: first backup" 0 "$(exit_code rustic backup "$class" backup --as-path /source src)"
 	random 400 2000000 >src/b/later
 	check "$class: second backup" 0 "$(exit_code rustic backup "$class" backup --as-path /source src)"
@@ -151,7 +151,7 @@ repository() {
 	check "$class: prune" 0 "$(exit_code rustic backup "$class" prune --max-unused 0B)"
 	check "$class: prune again, deleting what the first marked" 0 "$(exit_code rustic backup "$class" prune --keep-marked 0s --max-unused 0B)"
 	check "$class: check" 0 "$(exit_code rustic backup "$class" check)"
-	check "$class: requests refused during backup and maintenance" 0 "$(refused_since "$start")"
+	check "$class: requests refused during init, backup and maintenance" 0 "$(refused_since "$start")"
 
 	objects admin "$cold" "" >cold-objects
 	objects admin "$hot" "" >hot-objects
@@ -172,6 +172,12 @@ repository() {
 
 	first=$(head -1 selected)
 	check "$class: backup key reading a pack" AccessDenied "$(read_refusal backup "$cold" "data/${first:0:2}/$first")"
+	# One object of each kind, and names close to config that don't exist.
+	for key in $(awk '$2 > 0 && $1 != "config" {split($1, k, "/"); if (!seen[k[1]]++) print $1}' cold-objects) data/config config/x configx; do
+		check "$class: backup key reading cold $key" AccessDenied "$(read_refusal backup "$cold" "$key")"
+	done
+	check "$class: backup key reading cold config" "$([ "$class" = GLACIER_IR ] && echo readable || echo InvalidObjectState)" \
+		"$(read_refusal backup "$cold" config)"
 	if [ "$class" = GLACIER_IR ]; then
 		check "$class: restore key reading a pack" readable "$(read_refusal restore "$cold" "data/${first:0:2}/$first")"
 	else
@@ -204,17 +210,19 @@ checksums() {
 		--key checksums/crc32c --body small --storage-class GLACIER --checksum-algorithm CRC32C)"
 	check "hot upload without a checksum" accepted "$(AWS_REQUEST_CHECKSUM_CALCULATION=when_required \
 		refused s3api admin put-object --bucket "$hot" --key checksums/none --body small)"
-	profile nochecksum GLACIER /nochecksum
+	empty GLACIER
+	profile nochecksum GLACIER /
 	check_that "rustic without checksum_algorithm fails to create a repository" \
-		"$(exit_code rustic admin nochecksum init)" -ne 0
+		"$(exit_code rustic backup nochecksum init)" -ne 0
 
 	# A pack far larger than S3's 5 MB minimum part size.
-	profile large GLACIER /large 'checksum_algorithm = "crc32c"'
+	empty GLACIER
+	profile large GLACIER / 'checksum_algorithm = "crc32c"'
 	mkdir src && random 2 100000000 >src/file
-	rustic admin large init --set-datapack-size 64MiB >>log 2>&1
+	rustic backup large init --set-datapack-size 64MiB >>log 2>&1
 	start=$(log_lines)
 	check "backup with large packs" 0 "$(exit_code rustic backup large backup src)"
-	objects admin "$cold" large/ >large-objects
+	objects admin "$cold" "" >large-objects
 	note "largest pack: $(awk '{print $2}' large-objects | sort -n | tail -1) bytes"
 	check "multipart uploads started by rustic" 0 "$(tail -n +$((start + 1)) "$work/server.log" | grep -c '?uploads' || true)"
 	check "large: cold objects without a checksum or in another class" 0 "$(awk '$4 == "none" || $3 != "GLACIER"' large-objects | count)"
@@ -224,15 +232,16 @@ checksums() {
 throttle() {
 	local rate=$((4 * 1048576)) burst=$((16 * 1048576)) bytes=50331648 cold
 	cold=$(bucket GLACIER cold)
-	profile throttle GLACIER /throttle 'checksum_algorithm = "crc32c"' 'throttle = "4MiB,16MiB"'
-	rustic admin throttle init --set-datapack-size 4MiB >>log 2>&1
+	empty GLACIER
+	profile throttle GLACIER / 'checksum_algorithm = "crc32c"' 'throttle = "4MiB,16MiB"'
+	rustic backup throttle init --set-datapack-size 4MiB >>log 2>&1
 	for run in 1 2 3; do
 		rm -rf src && mkdir src && random "$run" $bytes >src/file
-		before=$(objects admin "$cold" throttle/ | awk '{s += $2} END {print s + 0}')
+		before=$(objects admin "$cold" "" | awk '{s += $2} END {print s + 0}')
 		start=$(seconds)
 		check "run $run: backup at 4 MiB/s" 0 "$(exit_code rustic backup throttle backup src)"
 		took=$(python3 -c "import time; print(time.time() - $start)")
-		sent=$(($(objects admin "$cold" throttle/ | awk '{s += $2} END {print s + 0}') - before))
+		sent=$(($(objects admin "$cold" "" | awk '{s += $2} END {print s + 0}') - before))
 		# The first burst passes at once; the rest at the set rate.
 		expected=$(python3 -c "print(($sent - $burst) / $rate)")
 		ratio=$(python3 -c "print(round($took / $expected, 2))")
@@ -240,8 +249,9 @@ throttle() {
 		check_that "run $run: took 0.95 to 1.25 times as long as the set rate allows" \
 			"$(python3 -c "print(int(0.95 <= $ratio <= 1.25))")" = 1
 	done
-	profile tight GLACIER /tight 'checksum_algorithm = "crc32c"' 'throttle = "4MiB,1MiB"'
-	rustic admin tight init --set-datapack-size 4MiB >>log 2>&1
+	empty GLACIER
+	profile tight GLACIER / 'checksum_algorithm = "crc32c"' 'throttle = "4MiB,1MiB"'
+	rustic backup tight init --set-datapack-size 4MiB >>log 2>&1
 	check_that "a burst smaller than a pack makes the backup fail" "$(exit_code rustic backup tight backup src)" -ne 0
 	check "and the error says why" yes "$(grep -q 'burst size is smaller' output && echo yes || echo no)"
 }
@@ -251,20 +261,21 @@ interrupted_upload() {
 	local total=300000000 hot
 	hot=$(bucket GLACIER hot)
 	# Throttled so that it can be stopped partway; small chunks reach the 50,000 that make rustic save an index.
-	profile interrupted GLACIER /interrupted 'checksum_algorithm = "crc32c"' 'throttle = "20MiB,64MiB"'
-	profile resumed GLACIER /interrupted 'checksum_algorithm = "crc32c"'
-	rustic admin interrupted init --set-datapack-size 4MiB --set-chunk-size 2KiB --set-chunk-min-size 1KiB --set-chunk-max-size 8KiB >>log 2>&1
+	empty GLACIER
+	profile interrupted GLACIER / 'checksum_algorithm = "crc32c"' 'throttle = "20MiB,64MiB"'
+	profile resumed GLACIER / 'checksum_algorithm = "crc32c"'
+	rustic backup interrupted init --set-datapack-size 4MiB --set-chunk-size 2KiB --set-chunk-min-size 1KiB --set-chunk-max-size 8KiB >>log 2>&1
 	mkdir src && random 1 $total >src/file
 	rustic backup interrupted backup --as-path /source src >>log 2>&1 &
 	pid=$! # a subshell, whose child is rustic
 	end=$((SECONDS + 120))
-	until [ "$(objects admin "$hot" interrupted/index/ | awk '$2 > 0' | count)" -gt 0 ]; do
+	until [ "$(objects admin "$hot" index/ | awk '$2 > 0' | count)" -gt 0 ]; do
 		[ $SECONDS -lt $end ] || { echo "FAIL  timed out waiting for an index"; return 1; }
 		kill -0 $pid 2>/dev/null || { echo "FAIL  the backup finished before it could be stopped"; return 1; }
 	done
 	pkill -KILL -P $pid
 	wait $pid 2>/dev/null || true
-	check "snapshots after SIGKILL" 0 "$(objects admin "$hot" interrupted/snapshots/ | awk '$2 > 0' | count)"
+	check "snapshots after SIGKILL" 0 "$(objects admin "$hot" snapshots/ | awk '$2 > 0' | count)"
 	indexed=$(rustic backup resumed repoinfo --json 2>>log | jq '[.index.blobs[] | select(.blob_type == "data") | .data_size] | add')
 	check_that "some data was indexed, but not all" "$indexed" -lt $total
 	note "$indexed of $total bytes are in the saved index"

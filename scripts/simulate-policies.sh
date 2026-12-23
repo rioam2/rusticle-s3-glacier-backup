@@ -58,8 +58,14 @@ echo "$block" | jq -r '.repositories[] | "\(.class) \(.hot) \(.cold)"' | {
 		check "$backup" allowed s3:PutObject "arn:aws:s3:::$cold/data/x" "$class"
 		check "$backup" denied s3:PutObject "arn:aws:s3:::$cold/data/x" STANDARD
 		check "$backup" denied s3:PutObject "arn:aws:s3:::$cold/data/x" "$other"
-		for a in s3:GetObject s3:RestoreObject s3:PutObjectRetention s3:BypassGovernanceRetention; do
+		# config is the one cold object it may read, because rustic init checks for it.
+		check "$backup" allowed s3:GetObject "arn:aws:s3:::$cold/config"
+		for k in data/x index/x keys/x snapshots/x data/config config/x configx; do
+			check "$backup" denied s3:GetObject "arn:aws:s3:::$cold/$k"
+		done
+		for a in s3:RestoreObject s3:PutObjectRetention s3:BypassGovernanceRetention; do
 			check "$backup" denied "$a" "arn:aws:s3:::$cold/data/x"
+			check "$backup" denied "$a" "arn:aws:s3:::$cold/config"
 		done
 
 		# Restore identity: lists, reads and thaws, nothing more.
