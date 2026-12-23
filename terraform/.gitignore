@@ -2,3 +2,5 @@
 *.tfstate
 *.tfstate.*
 *.tfvars
+# A saved plan holds a copy of the state.
+*.tfplan

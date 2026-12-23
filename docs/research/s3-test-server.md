@@ -7,7 +7,7 @@ scripts/check-s3.sh               # everything, about 3 minutes
 scripts/check-s3.sh throttle      # one section
 ```
 
-It starts moto on a local port, applies the real Terraform configuration to it, creates the backup and restore keys the way the Terraform output says, and then runs rustic with those keys. Section names appear in brackets. Each finding says whether it was **observed**, read in the **source**, or **inferred**.
+It starts moto on a local port, applies the real Terraform configuration to it, creates the backup and restore keys the way the Terraform output says, and then runs rustic with those keys. `scripts/check-adoption.sh` uses the same server to follow the [adoption guide](../guides/adopt-existing-setup.md). Section names appear in brackets. Each finding says whether it was **observed**, read in the **source**, or **inferred**.
 
 ## Answers
 
@@ -70,7 +70,8 @@ Only moto was run here. The others are rated from their own documentation, so tr
 | Alarm evaluation: moto never changes an alarm's state by itself, and publishes no SNS metrics for the alarms to count | Stand-in: tests set the state, and the backup key reads it [stand_in]. Real AWS acceptance for the alarms themselves |
 | Delete marker events: moto announces a deletion as `ObjectRemoved:Delete`, which the mass-deletion topic doesn't subscribe to [stand_in] | Real AWS acceptance. New snapshots are announced as on AWS |
 | SNS topic policies that let S3 publish: not evaluated | Real AWS acceptance |
-| The budget: moto can't read a budget's subscribers back, so `check-s3.sh` doesn't create it | Terraform tests (`scripts/test-terraform.sh`) and real AWS |
+| Tags on new buckets: moto ignores tags sent when a bucket is created, so a second Terraform plan adds them | Real AWS run |
+| The budget: moto can't read a budget's subscribers back, so neither check creates it | Terraform tests (`scripts/test-terraform.sh`) and real AWS |
 | Alert email: nothing is sent, and email subscriptions count as neither confirmed nor pending | Stand-in: a queue on the same topic receives each alert [stand_in]. Real AWS acceptance for the email and its confirmation |
 | Object Lock governance bypass and the minimum storage duration charges | Real AWS run ([#11](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/11) for the rollback script) |
 

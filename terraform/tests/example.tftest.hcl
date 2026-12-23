@@ -388,3 +388,23 @@ run "monthly_budget_warns_before_and_at_the_limit" {
     error_message = "The budget must email at 80% of actual spending and when the forecast passes 100%."
   }
 }
+
+run "user_names_can_be_overridden" {
+  command = plan
+  variables {
+    user_names = { backup = "existing-writer" }
+  }
+
+  assert {
+    condition     = output.user_names == { backup = "existing-writer", restore = "rusticle-restore" }
+    error_message = "An existing user's name must be usable, and the other user keeps its default name."
+  }
+  assert {
+    condition     = [aws_iam_user.backup.name, aws_iam_user_policy_attachment.backup.user] == ["existing-writer", "existing-writer"]
+    error_message = "The backup policy must be attached to the existing user."
+  }
+  assert {
+    condition     = strcontains(output.key_commands, "aws iam create-access-key --user-name existing-writer\n")
+    error_message = "The key commands must name the existing user."
+  }
+}
