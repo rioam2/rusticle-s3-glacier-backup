@@ -92,6 +92,9 @@ func TestSimulatePoliciesFailsWhenAKeyCanDoTooMuchOrTooLittle(t *testing.T) {
 	// Stand-ins for Terraform and the AWS CLI. The simulator gives every check the same answer.
 	fakes := map[string]string{
 		"terraform": `#!/bin/sh
+case "$*" in
+*user_names*) echo '{"backup":"example-writer","restore":"example-reader"}'; exit ;;
+esac
 echo '{"version":1,"region":"eu-north-1","repositories":[{"class":"GLACIER","hot":"example-hot","cold":"example-cold"}],"settings_bucket":"example-settings"}'
 `,
 		"aws": `#!/bin/sh
@@ -119,6 +122,11 @@ esac
 			t.Errorf("every check %s: %v; want a failure reporting %q\n%s", decision, err, refused, out)
 		}
 		simulated, _ := os.ReadFile(calls)
+		for _, user := range []string{"example-writer", "example-reader"} {
+			if !strings.Contains(string(simulated), ":user/"+user+" ") {
+				t.Errorf("the policies of %s weren't simulated", user)
+			}
+		}
 		for _, class := range []string{"GLACIER", "STANDARD", "DEEP_ARCHIVE"} {
 			if !strings.Contains(string(simulated), "ContextKeyValues="+class+",") {
 				t.Errorf("no cold upload was simulated with storage class %s", class)

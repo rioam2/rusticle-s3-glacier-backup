@@ -92,9 +92,11 @@ It creates a hot and a cold bucket for each storage class: Instant Retrieval, Fl
 
 - Buckets are versioned, private and HTTPS-only. Cold buckets lock data in governance mode for the class's minimum duration: 90, 90 and 180 days.
 - Deleted and replaced data is kept for the recovery window, 90 days by default. Change it with `recovery_window_days`.
-- Bucket names include your account ID. To use other names, for example for an existing repository, set `bucket_names`.
+- Bucket names include your account ID. To use other names, set `bucket_names`.
 - Terraform refuses to change a repository's storage class or to destroy its buckets.
 - A settings bucket holds Rusticle's encrypted settings copy. It is versioned, private, HTTPS-only and kept for the same recovery window, but has no lock.
+
+If you already back up with rustic to buckets that Terraform created, don't run the commands above. Follow [Adopt an existing setup](docs/guides/adopt-existing-setup.md) instead, which keeps your buckets and users.
 
 ### Keys and the settings block
 
@@ -103,7 +105,7 @@ Terraform creates a backup user and a restore user, but no keys, so no secret en
 - `settings_block`: versioned JSON naming the region, each repository's buckets and the settings bucket. It holds no secrets; paste it into Rusticle. Show it again with `terraform output -raw settings_block`.
 - `key_commands`: the exact AWS CLI commands for creating and deleting both keys. Run them with your admin credentials.
 
-The backup key can add and hide data, read the hot buckets and the settings copy, and read bucket settings, alarms and storage metrics. It can't read or thaw archived data, permanently delete a version, change bucket settings, or publish to any topic but Rusticle's alerts. Create a restore key only for a restore, and delete it afterwards: it can read and thaw everything, but can't write or delete.
+The backup key can add and hide data, read the hot buckets and the settings copy, and read bucket settings, alarms and storage metrics. It can't read or thaw archived data, permanently delete a version, change bucket settings, or publish to any topic but Rusticle's alerts. The one archived object it may read is each repository's encrypted `config`, which rustic checks for when it creates a repository. Create a restore key only for a restore, and delete it afterwards: it can read and thaw everything, but can't write or delete.
 
 To prove these limits in your account, run this with your admin credentials and [jq](https://jqlang.org) after applying:
 
@@ -178,9 +180,10 @@ go test ./...        # service and script tests
 scripts/test-terraform.sh  # Terraform, planned without an AWS account; needs Terraform
 scripts/scan.sh      # secrets, account IDs, email addresses and personal paths in this branch's commits
 scripts/check-s3.sh  # backup, maintenance and restore over S3, against a local test server; about 5 minutes
+scripts/check-adoption.sh  # the guide to adopting an existing setup, followed on a sample one; about 5 minutes
 ```
 
-`check-s3.sh` needs Python 3.11 or later, Terraform, the AWS CLI, jq and OpenSSL, but no AWS account. It applies the Terraform configuration to a local [S3 test server](docs/research/s3-test-server.md), which also lists what that server can't prove.
+`check-s3.sh` needs Python 3.11 or later, Terraform, the AWS CLI, jq and OpenSSL, but no AWS account. It applies the Terraform configuration to a local [S3 test server](docs/research/s3-test-server.md), which also lists what that server can't prove. `check-adoption.sh` needs the same except OpenSSL. It runs the commands and files printed in the [adoption guide](docs/guides/adopt-existing-setup.md), so change the guide and the sample setup in `terraform/tests/existing-setup` together.
 
 The container tests also need Docker, and take about a minute because they watch an idle container:
 

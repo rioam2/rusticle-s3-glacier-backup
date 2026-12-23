@@ -117,10 +117,27 @@ run "backup_key_can_add_and_hide_but_not_read_archives_or_destroy" {
   }
   assert {
     condition = anytrue([for s in jsondecode(aws_iam_policy.backup.policy).Statement : s.Effect == "Deny"
-      && toset(s.Action) == toset(["s3:GetObject", "s3:RestoreObject", "s3:PutObjectRetention", "s3:BypassGovernanceRetention"])
+      && toset(s.Action) == toset(["s3:RestoreObject", "s3:PutObjectRetention", "s3:BypassGovernanceRetention"])
       && toset(s.Resource) == toset([for c in ["glacier-ir", "glacier", "deep-archive"] : "arn:aws:s3:::rusticle-123456789012-${c}-cold/*"])
     ])
-    error_message = "The backup key must be refused reading, thawing or unlocking archived data."
+    error_message = "The backup key must be refused thawing or unlocking archived data."
+  }
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.backup.policy).Statement : toset(s.NotResource) if s.Effect == "Deny" && s.Action == ["s3:GetObject"]] == [
+      toset(concat(
+        [for c in ["glacier-ir", "glacier", "deep-archive"] : "arn:aws:s3:::rusticle-123456789012-${c}-hot/*"],
+        [for c in ["glacier-ir", "glacier", "deep-archive"] : "arn:aws:s3:::rusticle-123456789012-${c}-cold/config"],
+        ["arn:aws:s3:::rusticle-123456789012-settings/*"],
+      ))
+    ]
+    error_message = "The backup key must be refused reading every cold object except config."
+  }
+  assert {
+    condition = toset([
+      for r in flatten([for s in jsondecode(aws_iam_policy.backup.policy).Statement : s.Resource if s.Effect == "Allow" && contains(s.Action, "s3:GetObject")]) : r
+      if strcontains(r, "-cold")
+    ]) == toset([for c in ["glacier-ir", "glacier", "deep-archive"] : "arn:aws:s3:::rusticle-123456789012-${c}-cold/config"])
+    error_message = "The backup key must be able to read config in every cold bucket, which rustic init checks, and nothing else there."
   }
   assert {
     condition = anytrue([for s in jsondecode(aws_iam_policy.backup.policy).Statement : s.Effect == "Deny"
@@ -386,5 +403,25 @@ run "monthly_budget_warns_before_and_at_the_limit" {
       { kind = "FORECASTED", operator = "GREATER_THAN", threshold = 100, unit = "PERCENTAGE", to = toset(["alerts@example.com"]) },
     ])
     error_message = "The budget must email at 80% of actual spending and when the forecast passes 100%."
+  }
+}
+
+run "user_names_can_be_overridden" {
+  command = plan
+  variables {
+    user_names = { backup = "existing-writer" }
+  }
+
+  assert {
+    condition     = output.user_names == { backup = "existing-writer", restore = "rusticle-restore" }
+    error_message = "An existing user's name must be usable, and the other user keeps its default name."
+  }
+  assert {
+    condition     = [aws_iam_user.backup.name, aws_iam_user_policy_attachment.backup.user] == ["existing-writer", "existing-writer"]
+    error_message = "The backup policy must be attached to the existing user."
+  }
+  assert {
+    condition     = strcontains(output.key_commands, "aws iam create-access-key --user-name existing-writer\n")
+    error_message = "The key commands must name the existing user."
   }
 }

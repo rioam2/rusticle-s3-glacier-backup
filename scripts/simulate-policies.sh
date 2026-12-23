@@ -7,11 +7,12 @@
 set -eu
 
 block=$(terraform -chdir="$(dirname "$0")/../terraform" output -raw settings_block)
+users=$(terraform -chdir="$(dirname "$0")/../terraform" output -json user_names)
 account=$(aws sts get-caller-identity --query Account --output text)
 region=$(echo "$block" | jq -r .region)
 settings=$(echo "$block" | jq -r .settings_bucket)
-backup="arn:aws:iam::$account:user/rusticle-backup"
-restore="arn:aws:iam::$account:user/rusticle-restore"
+backup="arn:aws:iam::$account:user/$(echo "$users" | jq -r .backup)"
+restore="arn:aws:iam::$account:user/$(echo "$users" | jq -r .restore)"
 topic="arn:aws:sns:$region:$account:rusticle-alerts"
 failures=0
 
@@ -57,8 +58,14 @@ echo "$block" | jq -r '.repositories[] | "\(.class) \(.hot) \(.cold)"' | {
 		check "$backup" allowed s3:PutObject "arn:aws:s3:::$cold/data/x" "$class"
 		check "$backup" denied s3:PutObject "arn:aws:s3:::$cold/data/x" STANDARD
 		check "$backup" denied s3:PutObject "arn:aws:s3:::$cold/data/x" "$other"
-		for a in s3:GetObject s3:RestoreObject s3:PutObjectRetention s3:BypassGovernanceRetention; do
+		# config is the one cold object it may read, because rustic init checks for it.
+		check "$backup" allowed s3:GetObject "arn:aws:s3:::$cold/config"
+		for k in data/x index/x keys/x snapshots/x data/config config/x configx; do
+			check "$backup" denied s3:GetObject "arn:aws:s3:::$cold/$k"
+		done
+		for a in s3:RestoreObject s3:PutObjectRetention s3:BypassGovernanceRetention; do
 			check "$backup" denied "$a" "arn:aws:s3:::$cold/data/x"
+			check "$backup" denied "$a" "arn:aws:s3:::$cold/config"
 		done
 
 		# Restore identity: lists, reads and thaws, nothing more.

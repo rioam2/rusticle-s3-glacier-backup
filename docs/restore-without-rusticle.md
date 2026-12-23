@@ -30,6 +30,8 @@ Run this with your AWS admin credentials, in a separate terminal or in AWS Cloud
 aws iam create-access-key --user-name rusticle-restore
 ```
 
+If you adopted an existing setup and kept your own user names, use the restore user's name instead, here and in step 8. With the Terraform state, `terraform output user_names` prints it. Otherwise, find it in the AWS console.
+
 If that user is gone too, create one that may list both buckets, read their objects, and thaw (`s3:RestoreObject`) those in the cold bucket.
 
 ## 2. Enter the keys and names
