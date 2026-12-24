@@ -107,6 +107,25 @@ test('settings show the connection, and test it again', async ({ page, service }
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
+test('settings that cannot be read say so, and keep what was read before', async ({ page, service }) => {
+  await service.setUp(page)
+  const unread = page.getByRole('alert').filter({ hasText: 'The settings could not be read' })
+  const section = page.getByRole('region', { name: 'Connection to AWS' })
+  await page.route('**/api/connection', (route) => route.abort())
+  await page.goto(service.url + '/settings')
+  await expect(unread).toBeFocused()
+  await expect(section).toHaveCount(0)
+  await page.unroute('**/api/connection')
+  await button(page, 'Try again').click()
+  await expect(section).toContainText('Connected.')
+  await expect(unread).toHaveCount(0)
+
+  await page.route('**/api/connection', (route) => route.abort())
+  await button(page, 'Test the connection').click()
+  await expect(unread).toBeVisible()
+  await expect(section).toContainText(keyId)
+})
+
 const readAt = '2026-12-17T06:00:00Z'
 const limits = (failed: boolean) => ({
   lockDays: { values: [90, 90, 180], readAt, failed },

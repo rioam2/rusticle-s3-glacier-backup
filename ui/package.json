@@ -13,6 +13,7 @@
     "test": "playwright test"
   },
   "dependencies": {
+    "@tanstack/preact-query": "5.108.7",
     "preact": "11.3.0"
   },
   "devDependencies": {

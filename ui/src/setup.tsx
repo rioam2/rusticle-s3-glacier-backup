@@ -265,7 +265,7 @@ const fieldNames = { settingsBlock: 'settings block', keyId: 'backup key ID', se
 /** There is no way back from here: the admin password is already saved, and can't be changed yet. */
 function ConnectForm({ onDone }: { onDone: () => void }) {
   const [form, setForm] = useState({ settingsBlock: '', keyId: '', secretKey: '' })
-  const { test, run, clear } = useConnectionTest(onDone)
+  const { test, run, clear } = useConnectionTest('/api/connection', onDone)
   const refused = test.refusal?.field
   useEffect(() => {
     if (refused) document.getElementById(refused)?.focus()
@@ -287,7 +287,7 @@ function ConnectForm({ onDone }: { onDone: () => void }) {
       class="flex flex-col gap-4.5"
       onSubmit={(e) => {
         e.preventDefault()
-        run('/api/connection', form)
+        run(form)
       }}
     >
       <fieldset class="flex min-w-0 flex-col gap-4.5" disabled={test.busy}>

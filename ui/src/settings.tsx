@@ -1,6 +1,6 @@
+import { useQuery } from '@tanstack/preact-query'
 import type { ComponentChildren } from 'preact'
-import { useCallback, useEffect, useState } from 'preact/hooks'
-import { ConnectionTest, useConnectionTest } from './connection'
+import { connectionKey, ConnectionTest, useConnectionTest } from './connection'
 import { Button } from './controls'
 import { Details, Panel } from './data'
 import { Banner } from './feedback'
@@ -33,6 +33,12 @@ const limits: [keyof Connection['limits'], string, (values: number[]) => string]
   ['massDeletion', 'Mass-deletion alarm', ([files, n]) => `${files} files in ${hours(n)}`],
 ]
 
+async function getConnection(): Promise<Connection> {
+  const res = await fetch('/api/connection', { signal: AbortSignal.timeout(10_000) })
+  if (!res.ok) throw new Error(`connection: ${res.status}`)
+  return res.json()
+}
+
 /** One part of the connection, ruled off from the one above. */
 const Part = ({ title, children }: { title: string; children: ComponentChildren }) => (
   <div class="mt-5 border-t border-line pt-4">
@@ -42,48 +48,31 @@ const Part = ({ title, children }: { title: string; children: ComponentChildren 
 )
 
 export function Settings({ onSessionEnd }: { onSessionEnd: () => void }) {
-  const [connection, setConnection] = useState<Connection>()
-  const [failed, setFailed] = useState(false)
-  const { test, run } = useConnectionTest(onSessionEnd)
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch('/api/connection', { signal: AbortSignal.timeout(10_000) })
-      if (!res.ok) throw new Error(`connection: ${res.status}`)
-      setConnection(await res.json())
-      setFailed(false)
-    } catch {
-      setFailed(true)
-    }
-  }, [])
-  useEffect(() => {
-    load()
-  }, [load])
+  const { data: connection, isError, refetch } = useQuery({ queryKey: connectionKey, queryFn: getConnection })
+  const { test, run } = useConnectionTest('/api/connection/test', onSessionEnd)
   const lead = <p class="type-lead text-muted">How Rusticle connects to AWS.</p>
-  if (failed)
-    return (
-      <>
-        {lead}
-        <Banner
-          tone="danger"
-          title="The settings could not be read"
-          takeFocus
-          actions={<Button onClick={load}>Try again</Button>}
-        >
-          Your stored backups are not affected. Check that the container is running and read its log.
-        </Banner>
-      </>
-    )
+  const unread = isError && (
+    <Banner
+      tone="danger"
+      title="The settings could not be read"
+      takeFocus
+      actions={<Button onClick={() => refetch()}>Try again</Button>}
+    >
+      Your stored backups are not affected. Check that the container is running and read its log.
+    </Banner>
+  )
   if (!connection)
     return (
       <>
         {lead}
-        <p role="status">Reading the settings…</p>
+        {unread || <p role="status">Reading the settings…</p>}
       </>
     )
   const { problem } = connection
   return (
     <>
       {lead}
+      {unread}
       <section class="max-w-[900px]" aria-labelledby="connection">
         <Panel>
           <h2 id="connection">Connection to AWS</h2>
@@ -119,7 +108,7 @@ export function Settings({ onSessionEnd }: { onSessionEnd: () => void }) {
               ]}
             />
             <div class="mt-3 flex flex-col items-start gap-4">
-              <Button icon="refresh" busy={test.busy} onClick={() => run('/api/connection/test').then(load)}>
+              <Button icon="refresh" busy={test.busy} onClick={() => run({})}>
                 {test.busy ? 'Testing…' : 'Test the connection'}
               </Button>
               <div class="w-full empty:hidden [&>*+*]:mt-4">

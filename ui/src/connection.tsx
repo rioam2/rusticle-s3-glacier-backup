@@ -1,7 +1,11 @@
+import { useMutation, useQueryClient } from '@tanstack/preact-query'
 import { useState } from 'preact/hooks'
 import { Checklist, type CheckItem } from './data'
 import { Banner } from './feedback'
 import { NoAnswer } from './sign-in'
+
+/** The stored connection, as GET /api/connection answers it. */
+export const connectionKey = ['connection']
 
 type Update = { checks: CheckItem[]; problem: { title: string; text: string } | null; passed: boolean }
 type Test = Partial<Update> & {
@@ -12,15 +16,19 @@ type Test = Partial<Update> & {
 }
 
 /** Runs a connection test, which the service reports on check by check. */
-export function useConnectionTest(onSessionEnd: () => void) {
-  const [test, setTest] = useState<Test>({})
-  const run = async (path: string, body?: Record<string, string>) => {
-    let last: Test = {}
-    setTest({ busy: true })
-    try {
-      const res = await fetch(path, { method: 'POST', body: JSON.stringify(body ?? {}) })
-      if (res.status === 401) return onSessionEnd()
-      if (res.status === 400) return setTest({ refusal: await res.json() })
+export function useConnectionTest(path: string, onSessionEnd: () => void) {
+  const queryClient = useQueryClient()
+  const [progress, setProgress] = useState<Test>({})
+  const { data, isPending, isError, mutate, reset } = useMutation({
+    mutationFn: async (body: Record<string, string>): Promise<Test> => {
+      let last: Test = {}
+      setProgress(last)
+      const res = await fetch(path, { method: 'POST', body: JSON.stringify(body) })
+      if (res.status === 401) {
+        onSessionEnd()
+        return {}
+      }
+      if (res.status === 400) return { refusal: await res.json() }
       if (!res.ok || !res.body) throw new Error(`connection test: ${res.status}`)
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
       let text = ''
@@ -32,15 +40,19 @@ export function useConnectionTest(onSessionEnd: () => void) {
         text = messages.pop()!
         for (const message of messages) {
           last = JSON.parse(message.slice('data: '.length))
-          setTest({ ...last, busy: true })
+          setProgress(last)
         }
       }
-    } catch {
-      /* no answer */
-    }
-    setTest(last.passed || last.problem ? last : { failed: true })
-  }
-  return { test, run, clear: () => setTest({}) }
+      if (!last.passed && !last.problem) throw new Error('connection test: stopped halfway')
+      return last
+    },
+    // Not returned, so that the result doesn't wait for it.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: connectionKey })
+    },
+  })
+  const test: Test = isPending ? { ...progress, busy: true } : isError ? { failed: true } : (data ?? {})
+  return { test, run: mutate, clear: reset }
 }
 
 /** The checks so far, and what to do if one failed. */

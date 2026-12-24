@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/preact-query'
 import { render } from 'preact'
 import { useEffect, useState } from 'preact/hooks'
 import './base.css'
@@ -96,4 +97,15 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
   )
 }
 
-render(<App />, document.getElementById('app')!)
+const defaults = {
+  networkMode: 'always', // the service is on the local network, which works without internet
+  gcTime: 0, // otherwise the secret key a test was sent stays in memory after its page is gone
+} as const
+const queryClient = new QueryClient({ defaultOptions: { queries: { ...defaults, retry: false }, mutations: defaults } })
+
+render(
+  <QueryClientProvider client={queryClient}>
+    <App />
+  </QueryClientProvider>,
+  document.getElementById('app')!,
+)
