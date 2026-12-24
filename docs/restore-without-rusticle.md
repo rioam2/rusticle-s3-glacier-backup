@@ -142,7 +142,7 @@ Then close the terminal from step 2, which still holds the key and the password.
 
 The hot bucket holds copies of everything except the files' contents, so that rustic can work without a thaw. The cold bucket holds all of it too, so no data is lost. Bringing the hot bucket back is a manual job for an AWS admin:
 
-- **If its contents were deleted recently,** bring back the older versions. AWS keeps them for the recovery window, 90 days by default.
+- **If its contents were deleted recently,** [roll it back](guides/roll-back-tampered-storage.md). AWS keeps the older versions for the recovery window, 90 days by default.
 - **Otherwise, use the cold bucket.** Thaw every object in it, not only the packs listed in step 5, because you can't tell beforehand which packs hold the folder structure. `thaw.sh` handles only packs, so request `config` and everything under `keys/`, `index/` and `snapshots/` in the AWS console or with `aws s3api restore-object`. Instant Retrieval needs no thaw. When all of it is readable, choose one:
   - **To restore files only,** leave out `repo-hot`, `[repository.options-hot]` and its `bucket` line in step 3, and skip steps 5 and 6.
   - **To rebuild the hot bucket,** copy everything except `config` from the cold bucket to an empty hot bucket in the `STANDARD` storage class. Then run `rustic init --hot-only` with a key that can write to it, which creates the hot bucket's own `config`. `rustic check` names packs that needn't be in the hot bucket. They do no harm to a restore, but cost storage.

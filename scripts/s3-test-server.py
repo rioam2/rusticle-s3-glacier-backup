@@ -5,6 +5,7 @@ Usage: s3-test-server.py -p <port>
 """
 
 import datetime
+import io
 import sys
 from urllib.parse import unquote
 
@@ -13,7 +14,7 @@ from moto.core.authorization import ActionAuthenticatorMixin
 from moto.iam.access_control import IAMPolicyStatement, IAMRequestBase, PermissionResult
 from moto.s3 import responses
 from moto.s3.exceptions import MissingKey
-from moto.s3.models import S3Backend
+from moto.s3.models import FakeDeleteMarker, FakeKey, S3Backend
 
 CHECKSUMS = ("CRC32C", "CRC32", "CRC64NVME", "SHA1", "SHA256")
 
@@ -84,5 +85,24 @@ def serialized(self, result, original=responses.S3Response.serialized):
 
 
 responses.S3Response.serialized = serialized
+
+
+# To list versions, moto copies every version with its contents and never frees
+# the copies, which runs out of memory. A listing doesn't use the contents.
+def listed_marker(self, memo):
+    marker = object.__new__(FakeDeleteMarker)  # moto keeps track of those made the usual way
+    marker.__dict__.update(self.__dict__)
+    return marker
+
+
+def listed_key(self, memo):
+    self.etag  # moto works this out from the contents once, then keeps it
+    key = object.__new__(FakeKey)
+    key.__dict__.update(self.__dict__, _value_buffer=io.BytesIO(), multipart=None, disposed=True)
+    return key
+
+
+FakeDeleteMarker.__deepcopy__ = listed_marker
+FakeKey.__deepcopy__ = listed_key
 
 server.main(sys.argv[1:])

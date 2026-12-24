@@ -3,17 +3,17 @@
 Checked on 2026-12-22 with **rustic 0.12.0** and **moto 5.2.7**, on macOS (arm64). CI runs it on Linux (amd64). Run every check again with:
 
 ```sh
-scripts/check-s3.sh               # everything, about 5 minutes
+scripts/check-s3.sh               # everything, about 15 minutes
 scripts/check-s3.sh throttle      # one section
 ```
 
-It starts moto on a local port, applies the real Terraform configuration to it, creates the backup and restore keys the way the Terraform output says, and then runs rustic with those keys. `scripts/check-adoption.sh` uses the same server to follow the [adoption guide](../guides/adopt-existing-setup.md). Section names appear in brackets. Each finding says whether it was **observed**, read in the **source**, or **inferred**.
+It starts moto on a local port, applies the real Terraform configuration to it, creates the backup and restore keys the way the Terraform output says, and then runs rustic with those keys. `scripts/check-adoption.sh` uses the same server to follow the [adoption guide](../guides/adopt-existing-setup.md). Section names appear in brackets. Each finding says whether it was **observed**, read in the **source**, taken from the **AWS documentation** or the **AWS API reference**, or **inferred**.
 
 ## Answers
 
 | Question | Answer |
 |---|---|
-| Which test server? | moto, through [s3-test-server.py](../../scripts/s3-test-server.py), which changes six things in it |
+| Which test server? | moto, through [s3-test-server.py](../../scripts/s3-test-server.py), which changes seven things in it |
 | Do backup, prune and check work while the backup key can't read cold objects? | Yes, in all three storage classes, with no refused request |
 | Can the backup key create a repository? | Yes, in all three storage classes, at the top of a bucket. `config` is the one cold object the backup key may read, because `rustic init` checks for it with HeadObject |
 | Is the dry run's pack list complete over S3 with only the backup key? | Yes, for a whole snapshot and for selected files |
@@ -46,7 +46,7 @@ Only moto was run here. The others are rated from their own documentation, so tr
 
 ## Changes to moto
 
-[s3-test-server.py](../../scripts/s3-test-server.py) runs moto with six changes. Each makes it closer to AWS or skips a check it gets wrong:
+[s3-test-server.py](../../scripts/s3-test-server.py) runs moto with seven changes. Each makes it closer to AWS, skips a check it gets wrong or, for the last, saves memory:
 
 - **Checksums with Object Lock.** moto requires `Content-MD5` or `x-amz-sdk-checksum-algorithm` on uploads that Object Lock retains. AWS also accepts an `x-amz-checksum-crc32c` header alone, which is all rustic sends. **Observed:** without the change, `rustic init` fails on the first cold upload. Uploads with no checksum at all are still refused.
 - **Signatures aren't checked.** **Observed:** moto rejects rustic's listings with `SignatureDoesNotMatch`, although the AWS CLI's listings with the same key pass. The key still decides whose policies apply.
@@ -54,6 +54,7 @@ Only moto was run here. The others are rated from their own documentation, so tr
 - **Only S3 requests are checked against policies.** **Observed:** the backup key was refused CloudWatch reads and publishing to the alert topic, which its policy allows. **Source:** moto takes the action name from the request's signing scope, so CloudWatch requests become `monitoring:*`, and checks other services' requests against the resource `*` by default, which a policy naming the alert topic doesn't match.
 - **Lock changes have their own permission.** **Observed:** moto answered `PutObjectRetention` for a missing object with status 500, also for the backup key, which its policy denies. **Source:** moto checks the request as `PutObject`, and doesn't look whether the object exists. The key check in setup depends on AWS's answers: 403 if the key may not, 404 if it may.
 - **Thaw status in listings.** moto ignores a listing's request for `RestoreStatus`. The change adds it in the form the AWS API reference describes. It only stands in for AWS: whether real listings behave this way is still to be checked ([#9](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/9)).
+- **Listing versions without copying contents.** **Source:** for each page of a version listing, moto copies every version in the bucket with its contents, and never frees the copies. **Observed:** the attack drill used up 7 GB and the server was killed. The change leaves the contents out of the copies.
 
 `check-s3.sh` also removes, before the run, every policy statement that has a condition, and prints them. **Source:** moto evaluates only `StringEquals`, and treats a statement whose condition it can't evaluate as if it always applied. The three storage class statements would refuse every cold upload, and the HTTPS-only bucket policies would refuse everything.
 
@@ -77,7 +78,10 @@ Only moto was run here. The others are rated from their own documentation, so tr
 | Tags on new buckets: moto ignores tags sent when a bucket is created, so a second Terraform plan adds them | Real AWS run |
 | The budget: moto can't read a budget's subscribers back, so neither check creates it | Terraform tests (`scripts/test-terraform.sh`) and real AWS |
 | Alert email: nothing is sent, and email subscriptions count as neither confirmed nor pending | Stand-in: a queue on the same topic receives each alert [stand_in]. Real AWS acceptance for the email and its confirmation |
-| Object Lock governance bypass and the minimum storage duration charges | Real AWS run ([#11](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/11) for the rollback script) |
+| Permission to bypass Object Lock (`s3:BypassGovernanceRetention`): moto needs the bypass header to delete a locked version, but doesn't check that the key may send it [drill] | Real AWS run of the attack drill before 1.0. That the backup key is refused it: policy simulation |
+| Storage class in a list of versions, which `rollback.sh` uses to notice a hot or settings file that was uploaded again as archived. moto returns the class; the AWS API reference names only `STANDARD` as a value there | Real AWS run of the attack drill. If AWS doesn't return it, `rustic check` at the end of the guide has to find such hot files |
+| Minimum storage duration charges | Real AWS run |
+| Deactivated access keys: moto still accepts them. The drill's refusal comes from the policy that blocks the user | Real AWS run |
 
 The check named "email subscriptions the test server counts as confirmed and pending: 0 0" pins that gap, so a moto upgrade that closes it fails the run until this page is updated.
 
@@ -155,3 +159,18 @@ For each storage class, the check runs the commands in [the restore guide](../re
 - **Observed:** the paths that rustic passes through `%paths` are the S3 keys of the packs in the cold bucket.
 - **Observed:** [thaw.sh](../../scripts/thaw.sh) requested one thaw for each listed pack, and none when run again. Instant Retrieval needed none.
 - Throttling, refused choices and AWS errors are tested with a stand-in for the AWS CLI (`scripts/thaw_test.go`), because moto never throttles.
+
+## Rolling back [drill]
+
+The attack drill deletes everything in Instant Retrieval, overwrites everything in Deep Archive, and does both in Flexible Retrieval, all with the backup key. It also adds false snapshots and overwrites the settings copy 1,100 times. Then it runs the commands in [the rollback guide](../guides/roll-back-tampered-storage.md) as written, with [rollback.sh](../../scripts/rollback.sh).
+
+- **Observed:** the versions that were permanently deleted are exactly those the preview lists as `DELETE FOREVER`, all in cold buckets. The preview itself changed nothing.
+- **Observed:** afterwards every bucket had the same files as before the attack, `rustic check` passed, and each storage class restored to files that match the source.
+- **Observed:** the admin key could delete a locked version with `BypassGovernanceRetention`, and was refused without it. **AWS API reference:** the header needs the `s3:BypassGovernanceRetention` permission.
+- **Observed:** a delete marker in a cold bucket was removed by its version ID without a bypass.
+- **Observed:** `aws s3api list-object-versions` read all 1,100 versions of one file and the file after it. The server returns 1,000 at a time.
+- **Observed:** the AWS CLI lists versions and delete markers apart and to the second, so it doesn't show which came last within one. A listing that starts at the marker does, because it returns only what is older. **AWS documentation:** S3 lists the versions of a file newest first, and starts right after the version named by both markers.
+- **Observed:** a copied-back file has the ETag of its source, which is how a second run knows it is done. **AWS API reference:** with SSE-S3, the ETag of an object stored by PUT or copy is the MD5 of its contents. This doesn't hold for uploads in parts, which rustic never makes.
+- **Observed:** the AWS CLI ends a copy source at the first `?versionId=`, so `rollback.sh` names a file that contains this text in another form.
+- **AWS documentation** (not reproduced here): the date of a file uploaded in parts is when its upload started, so a thief can backdate a version by up to a day, after which the lifecycle rule ends unfinished uploads. The guide says to choose a time before the theft.
+- **Not covered:** names with a line break, which moto can't store. `scripts/rollback_test.go` tests them with a stand-in for the AWS CLI, along with failures partway and storage that changes after the preview.
