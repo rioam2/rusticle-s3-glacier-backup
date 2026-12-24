@@ -7,7 +7,7 @@ scripts/check-s3.sh               # everything, about 5 minutes
 scripts/check-s3.sh throttle      # one section
 ```
 
-It starts moto on a local port, applies the real Terraform configuration to it, creates the backup and restore keys the way the Terraform output says, and then runs rustic with those keys. `scripts/check-adoption.sh` uses the same server to follow the [adoption guide](../guides/adopt-existing-setup.md). Section names appear in brackets. Each finding says whether it was **observed**, read in the **source**, or **inferred**.
+It starts moto on a local port, applies the real Terraform configuration to it, creates the backup and restore keys the way the Terraform output says, and then runs rustic with those keys. `scripts/check-adoption.sh` uses the same server to follow the [adoption guide](../guides/adopt-existing-setup.md). Section names appear in brackets. Each finding says whether it was **observed**, read in the **source**, taken from the **AWS documentation** or the **AWS API reference**, or **inferred**.
 
 ## Answers
 
@@ -79,6 +79,7 @@ Only moto was run here. The others are rated from their own documentation, so tr
 | The budget: moto can't read a budget's subscribers back, so neither check creates it | Terraform tests (`scripts/test-terraform.sh`) and real AWS |
 | Alert email: nothing is sent, and email subscriptions count as neither confirmed nor pending | Stand-in: a queue on the same topic receives each alert [stand_in]. Real AWS acceptance for the email and its confirmation |
 | Permission to bypass Object Lock (`s3:BypassGovernanceRetention`): moto needs the bypass header to delete a locked version, but doesn't check that the key may send it [drill] | Real AWS run of the attack drill before 1.0. That the backup key is refused it: policy simulation |
+| Storage class in a list of versions, which `rollback.sh` uses to notice a hot or settings file that was uploaded again as archived. moto returns the class; the AWS API reference names only `STANDARD` as a value there | Real AWS run of the attack drill. If AWS doesn't return it, `rustic check` at the end of the guide has to find such hot files |
 | Minimum storage duration charges | Real AWS run |
 | Deactivated access keys: moto still accepts them. The drill's refusal comes from the policy that blocks the user | Real AWS run |
 
@@ -169,7 +170,7 @@ The attack drill deletes everything in Instant Retrieval, overwrites everything 
 - **Observed:** a delete marker in a cold bucket was removed by its version ID without a bypass.
 - **Observed:** `aws s3api list-object-versions` read all 1,100 versions of one file and the file after it. The server returns 1,000 at a time.
 - **Observed:** the AWS CLI lists versions and delete markers apart and to the second, so it doesn't show which came last within one. A listing that starts at the marker does, because it returns only what is older. **AWS documentation:** S3 lists the versions of a file newest first, and starts right after the version named by both markers.
-- **Observed:** a copied-back file has the ETag of its source, which is how a second run knows it is done. **AWS API reference:** with SSE-S3, the ETag of an object stored by PUT or copy is the MD5 of its contents. Rustic never uploads in parts, where this doesn't hold.
+- **Observed:** a copied-back file has the ETag of its source, which is how a second run knows it is done. **AWS API reference:** with SSE-S3, the ETag of an object stored by PUT or copy is the MD5 of its contents. This doesn't hold for uploads in parts, which rustic never makes.
 - **Observed:** the AWS CLI ends a copy source at the first `?versionId=`, so `rollback.sh` names a file that contains this text in another form.
-- **AWS documentation, not reproduced:** the date of a file uploaded in parts is when its upload started, so a thief can backdate a version by up to a day, after which the lifecycle rule ends unfinished uploads. The guide says to choose a time before the theft.
+- **AWS documentation** (not reproduced here): the date of a file uploaded in parts is when its upload started, so a thief can backdate a version by up to a day, after which the lifecycle rule ends unfinished uploads. The guide says to choose a time before the theft.
 - **Not covered:** names with a line break, which moto can't store. `scripts/rollback_test.go` tests them with a stand-in for the AWS CLI, along with failures partway and storage that changes after the preview.

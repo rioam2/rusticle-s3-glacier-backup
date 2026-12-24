@@ -42,7 +42,7 @@ Now stop Rusticle with `docker compose stop`, so that it changes nothing during 
 The rollback undoes every change made after the time you choose, in every storage class. Choose a time:
 
 - **Before the key could have been stolen,** not only before the first damage you noticed. Backups made after that time aren't lost, only hidden.
-- **Within the recovery window.** Further back, AWS may already have removed older versions. The rollback then hides such a file, because it looks as if it was created later.
+- **Within the recovery window.** Further back, AWS may already have removed older versions. The rollback then hides such a file, because it looks as if it was created later. If older versions are about to expire, start at once: one that expires while the rollback runs can't be brought back.
 - **When no backup or maintenance was running,** so that you don't return to a half-finished one.
 
 The alert email, the run history in Rusticle and the dates in the S3 console (turn on **Show versions**) help to find it. Write it in UTC, like `2026-12-20T10:00:00Z`. AWS records whole seconds, and changes made in the chosen second itself are kept.
@@ -62,7 +62,7 @@ This changes nothing on AWS. It shows every change needed in the hot, cold and s
 |---|---|
 | `remove delete marker` | The file was deleted later. Removing the marker brings it back. |
 | `hide` | The file was created later. It gets a delete marker, but its data stays for the recovery window. |
-| `copy back` | Hot and settings buckets: the file was overwritten later. Its older version is copied on top, and the newer one stays underneath. |
+| `copy back` | Hot and settings buckets: the file was overwritten later, or uploaded again in an archive storage class. Its older version is copied on top, and the newer one stays underneath. |
 | `DELETE FOREVER` | Cold buckets: this newer version covers an older one. Archived data can't be copied without a thaw, so the newer version is permanently deleted. `uncovers` names the older version. |
 
 **Check each `DELETE FOREVER`.** Only these can't be undone. rustic names every file except `config` after its contents, so it never replaces one with different contents. Each of these versions should therefore date (`made`) from the attack. If one doesn't, choose another time. `config` changes only when someone changes the repository's own settings. An identical file that was uploaded again isn't listed.

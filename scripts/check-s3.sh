@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs rustic backup, maintenance and restore over S3 against a local test
 # server that has the real Terraform configuration and key policies applied,
-# and checks the other AWS behavior Rusticle relies on. No AWS account: the
+# rolls the storage back after an attack with the backup key, and checks the
+# other AWS behavior Rusticle relies on. No AWS account: the
 # test server is moto, run by s3-test-server.py. docs/research/s3-test-server.md
 # explains the results and lists what the test server can't prove.
 # Needs the built UI, go, python3, terraform, the AWS CLI, curl, jq, openssl and network access
@@ -434,7 +435,7 @@ follow_guide() {
 # The attack drill: deletes and overwrites everything with the backup key, then
 # runs the commands in docs/guides/roll-back-tampered-storage.md as written.
 drill() {
-	local class kind b key time id secret settings buckets marker='remove delete marker'
+	local class kind b key locked time id secret settings buckets marker='remove delete marker'
 	settings=$(jq -r .settings_bucket "$work/settings.json")
 	buckets=$(jq -r '(.repositories[] | .hot, .cold), .settings_bucket' "$work/settings.json")
 	steps() { # <kind>: the guide's commands from the code blocks of this kind
@@ -483,7 +484,7 @@ drill() {
 	}
 	put_names backup src/a/1
 	printf 'settings copy' >copy
-	for key in settings zz-after-many-versions; do s3api backup put-object --bucket "$settings" --key "$key" --body copy >>log; done
+	for key in settings archived-again zz-after-many-versions; do s3api backup put-object --bucket "$settings" --key "$key" --body copy >>log; done
 	check "a listing with rustic's cache, before the attack" 0 "$(exit_code cached_rustic backup GLACIER rustic snapshots)"
 	# Files written and deleted within a second, some of them written again.
 	b=$(bucket GLACIER hot)
@@ -516,6 +517,8 @@ drill() {
 	# More versions than one page of a listing holds, in front of another overwritten file.
 	upload "$settings" STANDARD "settings?n=[1-1100]"
 	upload "$settings" STANDARD zz-after-many-versions
+	# The same contents, but unreadable without a thaw.
+	s3api backup put-object --bucket "$settings" --key archived-again --body copy --storage-class DEEP_ARCHIVE >>log
 	# The test server drops the contents of names that end in /, so rustic's empty folder markers stay as they were.
 	check "files with contents that survived the attack" 0 "$(comm -12 files-before <(files) | grep -vc ' 0 "d41d8cd9' || true)"
 	for class in GLACIER_IR GLACIER DEEP_ARCHIVE; do
@@ -542,9 +545,9 @@ drill() {
 	steps apply >apply.sh
 	check_that "applying it with the restore key fails" "$(exit_code as restore bash -e apply.sh)" -ne 0
 	check "versions and markers changed by that" 0 "$(comm -3 versions-before <(versions) | count)"
-	key=$(previewed 'DELETE FOREVER' version | head -1)
-	check "deleting a locked version without bypassing the lock" refused "$(s3api admin delete-object --bucket "$(echo "$key" | cut -d ' ' -f 2)" \
-		--version-id "$(echo "$key" | cut -d ' ' -f 3)" --key "$(echo "$key" | cut -d ' ' -f 4- | jq -r .)" >>log 2>&1 && echo deleted || echo refused)"
+	locked=$(previewed 'DELETE FOREVER' version | head -1) # as versions() prints it
+	check "deleting a locked version without bypassing the lock" refused "$(s3api admin delete-object --bucket "$(echo "$locked" | cut -d ' ' -f 2)" \
+		--version-id "$(echo "$locked" | cut -d ' ' -f 3)" --key "$(echo "$locked" | cut -d ' ' -f 4- | jq -r .)" >>log 2>&1 && echo deleted || echo refused)"
 	check "the guide's rollback" 0 "$(exit_code as admin bash -e apply.sh)"
 	versions >versions-after
 	check "versions permanently deleted but not previewed, or previewed but not deleted" 0 \

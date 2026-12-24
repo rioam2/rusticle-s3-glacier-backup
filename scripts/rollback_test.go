@@ -12,7 +12,8 @@ import (
 
 // fakeS3 stands in for the AWS CLI. $STATE/<bucket> holds the bucket's versions
 // and delete markers, newest first. A request about a key named in $STATE/refuse
-// is refused. Every change is logged in $STATE/requests.
+// is refused. Every change is logged in $STATE/requests. Versions are STANDARD,
+// unless their ID starts with "archived" (DEEP_ARCHIVE) or "ia" (STANDARD_IA).
 const fakeS3 = `#!/bin/sh
 cd "$STATE"
 [ "$AWS_REGION" = eu-north-1 ] || { echo "wrong region" >&2; exit 1; }
@@ -22,7 +23,8 @@ while [ $# -gt 0 ]; do
 	shift
 done
 if [ "$command" = list-object-versions ]; then
-	jq '[foreach .[] as $v ({}; .new = (.seen[$v.Key] | not) | .seen[$v.Key] = true; $v + {IsLatest: .new})]
+	jq '[foreach .[] as $v ({}; .new = (.seen[$v.Key] | not) | .seen[$v.Key] = true;
+			{StorageClass: ({archived: "DEEP_ARCHIVE", ia: "STANDARD_IA"}[$v.VersionId | sub("[0-9]+$"; "")] // "STANDARD")} + $v + {IsLatest: .new})]
 		| if $in.VersionIdMarker then .[(map(.Key == $in.KeyMarker and .VersionId == $in.VersionIdMarker) | index(true)) + 1:] else . end
 		| {Versions: map(select(.ETag)), DeleteMarkers: map(select(.ETag | not))}' --argjson in "$input" "${bucket:-$(printf %s "$input" | jq -r .Bucket)}"
 	exit
@@ -41,7 +43,7 @@ jq --argjson in "$input" --arg command "$command" --arg id "new$(wc -l <requests
 		# Like the AWS CLI, which ends the name at the first ?versionId= in a string.
 		($in.CopySource | if type == "string" then capture("^[^/]+/(?<Key>[^\u0000]*?)[?]versionId=(?<VersionId>.*)$") else . end) as $source
 		| (map(select(.Key == $source.Key and .VersionId == $source.VersionId))[0] // error("no such version")) as $from
-		| [$new + {ETag: $from.ETag, Size: $from.Size}] + .
+		| [$new + {ETag: $from.ETag, Size: $from.Size, StorageClass: ($in.StorageClass // "STANDARD")}] + .
 	elif $in.VersionId then map(select(.Key != $in.Key or .VersionId != $in.VersionId))
 	else [$new] + . end' "$bucket" >changed || exit 254
 mv changed "$bucket"
@@ -178,28 +180,36 @@ func TestRollbackReturnsEachFileToTheChosenTime(t *testing.T) {
 		hotPlan, coldPlan string    // comma-separated "<change> <version>"
 		hot, cold         string    // the versions left, newest first
 	}{
-		"unchanged":                    {[]version{v("v1", before, "a")}, "", "", "v1", "v1"},
-		"deleted":                      {[]version{marker("m1", later), v("v1", before, "a")}, "remove delete marker m1", "remove delete marker m1", "v1", "v1"},
-		"deleted twice":                {[]version{marker("m2", later), marker("m1", after), v("v1", before, "a")}, "remove delete marker m1,remove delete marker m2", "remove delete marker m1,remove delete marker m2", "v1", "v1"},
-		"overwritten":                  {[]version{v("v2", later, "b"), v("v1", before, "a")}, "copy back v1", "DELETE FOREVER v2", "new v2 v1", "v1"},
-		"overwritten twice, deleted":   {[]version{marker("m1", later), v("v3", later, "c"), v("v2", after, "b"), v("v1", before, "a")}, "copy back v1,remove delete marker m1", "DELETE FOREVER v2,DELETE FOREVER v3,remove delete marker m1", "new v3 v2 v1", "v1"},
-		"deleted, then written anew":   {[]version{v("v2", later, "b"), marker("m1", after), v("v1", before, "a")}, "copy back v1,remove delete marker m1", "DELETE FOREVER v2,remove delete marker m1", "new v2 v1", "v1"},
-		"overwritten before and after": {[]version{v("v3", later, "c"), v("v2", before, "b"), v("v1", before, "a")}, "copy back v2", "DELETE FOREVER v3", "new v3 v2 v1", "v2 v1"},
-		"identical upload":             {[]version{v("v2", later, "a"), v("v1", before, "a")}, "", "", "v2 v1", "v2 v1"},
-		"identical upload, deleted":    {[]version{marker("m1", later), v("v2", after, "a"), v("v1", before, "a")}, "remove delete marker m1", "remove delete marker m1", "v2 v1", "v2 v1"},
-		"same content, other size":     {[]version{{"k", "v2", later, "a", 2}, v("v1", before, "a")}, "copy back v1", "DELETE FOREVER v2", "new v2 v1", "v1"},
-		"created later":                {[]version{v("v1", after, "a")}, "hide v1", "hide v1", "new v1", "new v1"},
-		"created later, overwritten":   {[]version{v("v2", later, "b"), v("v1", after, "a")}, "hide v2", "hide v2", "new v2 v1", "new v2 v1"},
-		"created later, deleted":       {[]version{marker("m1", later), v("v1", after, "a")}, "", "", "m1 v1", "m1 v1"},
-		"deleted before":               {[]version{marker("m1", before), v("v1", before[:11]+"08:00:00+00:00", "a")}, "", "", "m1 v1", "m1 v1"},
-		"deleted before, written anew": {[]version{v("v2", later, "b"), marker("m1", before), v("v1", before[:11]+"08:00:00+00:00", "a")}, "hide v2", "hide v2", "new v2 m1 v1", "new v2 m1 v1"},
-		"written at the chosen time":   {[]version{v("v2", equal, "b"), v("v1", before, "a")}, "", "", "v2 v1", "v2 v1"},
-		"overwritten a second later":   {[]version{v("v3", after, "c"), v("v2", equal, "b"), v("v1", before, "a")}, "copy back v2", "DELETE FOREVER v3", "new v3 v2 v1", "v2 v1"},
-		"deleted at the chosen time":   {[]version{v("v2", after, "b"), marker("m1", equal), v("v1", before, "a")}, "hide v2", "hide v2", "new v2 m1 v1", "new v2 m1 v1"},
-		"two versions in one second":   {[]version{v("v3", later, "c"), v("v2", equal, "b"), v("v1", equal, "a")}, "copy back v2", "DELETE FOREVER v3", "new v3 v2 v1", "v2 v1"},
-		"deleted as soon as written":   {[]version{v("v2", later, "b"), marker("m1", before), v("v1", before, "a")}, "hide v2", "hide v2", "new v2 m1 v1", "new v2 m1 v1"},
-		"written as soon as deleted":   {[]version{v("v2", later, "b"), v("v1", before, "a"), marker("m1", before)}, "copy back v1", "DELETE FOREVER v2", "new v2 v1 m1", "v1 m1"},
-		"uploaded without versioning":  {[]version{v("v2", later, "b"), v("null", before, "a")}, "copy back null", "DELETE FOREVER v2", "new v2 null", "null"},
+		"unchanged":                                     {[]version{v("v1", before, "a")}, "", "", "v1", "v1"},
+		"deleted":                                       {[]version{marker("m1", later), v("v1", before, "a")}, "remove delete marker m1", "remove delete marker m1", "v1", "v1"},
+		"deleted twice":                                 {[]version{marker("m2", later), marker("m1", after), v("v1", before, "a")}, "remove delete marker m1,remove delete marker m2", "remove delete marker m1,remove delete marker m2", "v1", "v1"},
+		"overwritten":                                   {[]version{v("v2", later, "b"), v("v1", before, "a")}, "copy back v1", "DELETE FOREVER v2", "new v2 v1", "v1"},
+		"overwritten twice, deleted":                    {[]version{marker("m1", later), v("v3", later, "c"), v("v2", after, "b"), v("v1", before, "a")}, "copy back v1,remove delete marker m1", "DELETE FOREVER v2,DELETE FOREVER v3,remove delete marker m1", "new v3 v2 v1", "v1"},
+		"deleted, then written anew":                    {[]version{v("v2", later, "b"), marker("m1", after), v("v1", before, "a")}, "copy back v1,remove delete marker m1", "DELETE FOREVER v2,remove delete marker m1", "new v2 v1", "v1"},
+		"overwritten before and after":                  {[]version{v("v3", later, "c"), v("v2", before, "b"), v("v1", before, "a")}, "copy back v2", "DELETE FOREVER v3", "new v3 v2 v1", "v2 v1"},
+		"identical upload":                              {[]version{v("v2", later, "a"), v("v1", before, "a")}, "", "", "v2 v1", "v2 v1"},
+		"identical upload, deleted":                     {[]version{marker("m1", later), v("v2", after, "a"), v("v1", before, "a")}, "remove delete marker m1", "remove delete marker m1", "v2 v1", "v2 v1"},
+		"same content, other size":                      {[]version{{"k", "v2", later, "a", 2}, v("v1", before, "a")}, "copy back v1", "DELETE FOREVER v2", "new v2 v1", "v1"},
+		"created later":                                 {[]version{v("v1", after, "a")}, "hide v1", "hide v1", "new v1", "new v1"},
+		"created later, overwritten":                    {[]version{v("v2", later, "b"), v("v1", after, "a")}, "hide v2", "hide v2", "new v2 v1", "new v2 v1"},
+		"created later, deleted":                        {[]version{marker("m1", later), v("v1", after, "a")}, "", "", "m1 v1", "m1 v1"},
+		"deleted before":                                {[]version{marker("m1", before), v("v1", before[:11]+"08:00:00+00:00", "a")}, "", "", "m1 v1", "m1 v1"},
+		"deleted before, written anew":                  {[]version{v("v2", later, "b"), marker("m1", before), v("v1", before[:11]+"08:00:00+00:00", "a")}, "hide v2", "hide v2", "new v2 m1 v1", "new v2 m1 v1"},
+		"written at the chosen time":                    {[]version{v("v2", equal, "b"), v("v1", before, "a")}, "", "", "v2 v1", "v2 v1"},
+		"overwritten a second later":                    {[]version{v("v3", after, "c"), v("v2", equal, "b"), v("v1", before, "a")}, "copy back v2", "DELETE FOREVER v3", "new v3 v2 v1", "v2 v1"},
+		"deleted at the chosen time":                    {[]version{v("v2", after, "b"), marker("m1", equal), v("v1", before, "a")}, "hide v2", "hide v2", "new v2 m1 v1", "new v2 m1 v1"},
+		"two versions in one second":                    {[]version{v("v3", later, "c"), v("v2", equal, "b"), v("v1", equal, "a")}, "copy back v2", "DELETE FOREVER v3", "new v3 v2 v1", "v2 v1"},
+		"deleted as soon as written":                    {[]version{v("v2", later, "b"), marker("m1", before), v("v1", before, "a")}, "hide v2", "hide v2", "new v2 m1 v1", "new v2 m1 v1"},
+		"written as soon as deleted":                    {[]version{v("v2", later, "b"), v("v1", before, "a"), marker("m1", before)}, "copy back v1", "DELETE FOREVER v2", "new v2 v1 m1", "v1 m1"},
+		"identical upload, archived":                    {[]version{v("archived2", later, "a"), v("v1", before, "a")}, "copy back v1", "", "new archived2 v1", "archived2 v1"},
+		"identical upload, archived, deleted":           {[]version{marker("m1", later), v("archived2", after, "a"), v("v1", before, "a")}, "copy back v1,remove delete marker m1", "remove delete marker m1", "new archived2 v1", "archived2 v1"},
+		"identical upload, archived, overwritten":       {[]version{v("v3", later, "b"), v("archived2", after, "a"), v("v1", before, "a")}, "copy back v1", "DELETE FOREVER v3", "new v3 archived2 v1", "archived2 v1"},
+		"overwritten, in another class":                 {[]version{v("v2", later, "b"), v("ia1", before, "a")}, "copy back ia1", "DELETE FOREVER v2", "new v2 ia1", "ia1"},
+		"identical upload deleted at once, overwritten": {[]version{v("v3", later, "b"), marker("m1", after), v("v2", after, "a"), v("v1", before, "a")}, "copy back v2,remove delete marker m1", "DELETE FOREVER v3,remove delete marker m1", "new v3 v2 v1", "v2 v1"},
+		"deleted, uploaded at once, overwritten":        {[]version{v("v3", later, "b"), v("v2", after, "a"), marker("m1", after), v("v1", before, "a")}, "copy back v2,remove delete marker m1", "DELETE FOREVER v3,remove delete marker m1", "new v3 v2 v1", "v2 v1"},
+		"deleted, uploaded at once":                     {[]version{v("v2", after, "a"), marker("m1", after), v("v1", before, "a")}, "", "", "v2 m1 v1", "v2 m1 v1"},
+		"deleted, uploaded later, overwritten":          {[]version{v("v3", later, "b"), v("v2", before[:11]+"10:30:00+00:00", "a"), marker("m1", after), v("v1", before, "a")}, "copy back v2", "DELETE FOREVER v3", "new v3 v2 m1 v1", "v2 m1 v1"},
+		"uploaded without versioning":                   {[]version{v("v2", later, "b"), v("null", before, "a")}, "copy back null", "DELETE FOREVER v2", "new v2 null", "null"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStorage(t, map[string][]version{"hot": c.versions, "cold": c.versions, "settings": c.versions})

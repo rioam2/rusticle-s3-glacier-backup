@@ -53,13 +53,18 @@ selection='
 		$all[0] | select(.marker | not) | entry("hide")
 	else
 		# An identical upload sent again is as good as the old version, so what is
-		# under it stays. shortcut: a copy of a file that was uploaded in parts gets
+		# under it stays. In another storage class it is not, because it may need a
+		# thaw. That does not count in cold buckets, where it would only cause more
+		# permanent deletes, and the backup key can not choose the class. shortcut: a copy of a file that was uploaded in parts gets
 		# another ETag, so it would be copied each time; rustic never does that.
-		first($all | to_entries[] | select(.value | .ETag == $old.ETag and .Size == $old.Size and (.marker | not))) as {key: $n, value: $keep}
-		| $all[:$n] as $over
+		first($all | to_entries[] | select(.value | .ETag == $old.ETag and .Size == $old.Size and (.marker | not)
+			and ($kind == "cold" or .StorageClass == $old.StorageClass))) as {key: $n, value: $keep}
+		# A later marker of the same second as $keep may be above it. Removing it is
+		# harmless if not, because markers hold no data.
+		| ($all[:$n] + [$all[$n:][] | select($n > 0 and .marker and .LastModified == $keep.LastModified and .LastModified[:19] > $time[:19])]) as $over
 		| ($over[] | select(.marker) | entry("remove delete marker")),
 		if $kind == "cold" then $over[] | select(.marker | not) | entry("DELETE FOREVER") + {uncovers: $keep.VersionId}
-		elif any($over[]; .marker | not) then $keep | entry("copy back")
+		elif any($over[]; .marker | not) then $keep | entry("copy back") + {class: .StorageClass}
 		else empty end
 	end'
 
@@ -77,9 +82,9 @@ changes() { # writes every change that is still needed to the file "changes"
 		: >"$work/older"
 		select_from "$bucket" "$kind" true >"$work/ties"
 		while IFS= read -r tie; do
-			aws s3api list-object-versions --cli-input-json "$tie" --no-paginate --output json >"$work/log" </dev/null ||
+			aws s3api list-object-versions --cli-input-json "$tie" --no-paginate --output json >"$work/tied" </dev/null ||
 				fail "can't list the versions in $bucket"
-			jq -nc --argjson tie "$tie" 'input | .Versions[]? | select(.Key == $tie.Prefix) | [.Key, .VersionId]' "$work/log" >>"$work/older" ||
+			jq -nc --argjson tie "$tie" 'input | .Versions[]? | select(.Key == $tie.Prefix) | [.Key, .VersionId]' "$work/tied" >>"$work/older" ||
 				fail "can't tell the order of versions in $bucket"
 		done <"$work/ties"
 		select_from "$bucket" "$kind" false >>"$work/changes"
@@ -147,7 +152,7 @@ apply)
 		+ if .change == "DELETE FOREVER" then {BypassGovernanceRetention: true} else {} end'
 	# The AWS CLI ends the name at the first ?versionId= in a string, so a file with
 	# that in its own name needs the other form.
-	send copy-object 'select(.change == "copy back") | {Bucket: .bucket, Key: .key, CopySource:
+	send copy-object 'select(.change == "copy back") | {Bucket: .bucket, Key: .key, StorageClass: .class, CopySource:
 		(if .key | contains("?versionId=") then {Bucket: .bucket, Key: .key, VersionId: .version}
 		else "\(.bucket)/\(.key)?versionId=\(.version)" end)}'
 	changes
