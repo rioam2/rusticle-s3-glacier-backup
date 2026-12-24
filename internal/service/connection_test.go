@@ -308,6 +308,22 @@ func TestLimitsKeepTheirLastKnownValues(t *testing.T) {
 	}
 }
 
+func TestALimitThatWasNeverReadIsUnknown(t *testing.T) {
+	t.Parallel()
+	aws := startStandIn(t)
+	i := start(t, awsOptions(t.TempDir(), aws)).claim(t)
+	aws.set(func() { aws.refused = []string{"DescribeAlarms"} })
+	i.connect(t, "/api/connection", connection())
+	if l, ok := i.send(t, "GET", "/api/connection", nil).Limits["massDeletion"]; !ok || !l.Failed || l.Values != nil || !l.ReadAt.IsZero() {
+		t.Errorf("never read = %+v, %v", l, ok)
+	}
+	aws.set(func() { aws.refused = nil })
+	i.connect(t, "/api/connection/test", nil)
+	if l := i.send(t, "GET", "/api/connection", nil).Limits["massDeletion"]; l.Failed || !slices.Equal(l.Values, []int{400, 24}) {
+		t.Errorf("read later = %+v", l)
+	}
+}
+
 func TestTheBackupKeyStaysPrivate(t *testing.T) {
 	t.Parallel()
 	aws := startStandIn(t)

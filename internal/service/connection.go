@@ -183,21 +183,58 @@ const backupKeySecret = "backup-key"
 // connection returns nil before setup has connected Rusticle.
 func (s *store) connection(v *vault) (*connection, error) {
 	var c connection
-	var test string
 	var sealed []byte
-	err := s.QueryRow("SELECT settings_block, last_test, value FROM connection JOIN secrets ON name = ?", backupKeySecret).
-		Scan(&c.settingsBlock, &test, &sealed)
+	var testedAt int64
+	var title, text sql.NullString
+	err := s.QueryRow("SELECT settings_block, tested_at, problem_title, problem_text, value FROM connection JOIN secrets ON name = ?", backupKeySecret).
+		Scan(&c.settingsBlock, &testedAt, &title, &text, &sealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	c.lastTest.TestedAt = time.Unix(testedAt, 0).UTC()
+	if title.Valid {
+		c.lastTest.Problem = &attentionItem{title.String, text.String}
+	}
 	key, err := v.open(backupKeySecret, sealed)
 	if err != nil {
 		return nil, fmt.Errorf("the stored backup key: %w", err)
 	}
-	return &c, errors.Join(json.Unmarshal(key, &c.key), json.Unmarshal([]byte(test), &c.lastTest))
+	if err := json.Unmarshal(key, &c.key); err != nil {
+		return nil, err
+	}
+	c.lastTest.Limits, err = s.limits()
+	return &c, err
+}
+
+func (s *store) limits() (map[string]limit, error) {
+	rows, err := s.Query("SELECT name, read_at, failed, value FROM limits LEFT JOIN limit_values USING (name) ORDER BY name, position")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	limits := map[string]limit{}
+	for rows.Next() {
+		var name string
+		var readAt, value sql.NullInt64
+		var failed bool
+		if err := rows.Scan(&name, &readAt, &failed, &value); err != nil {
+			return nil, err
+		}
+		l := limits[name]
+		l.Failed = failed
+		if readAt.Valid {
+			at := time.Unix(readAt.Int64, 0).UTC()
+			l.ReadAt = &at
+		}
+		if value.Valid {
+			l.Values = append(l.Values, int(value.Int64))
+		}
+		limits[name] = l
+	}
+	return limits, rows.Err()
 }
 
 func (s *store) connected() (yes bool, err error) {
@@ -210,10 +247,6 @@ func (s *store) saveConnection(v *vault, c connection) error {
 	if err != nil {
 		return err
 	}
-	test, err := json.Marshal(c.lastTest)
-	if err != nil {
-		return err
-	}
 	tx, err := s.Begin()
 	if err != nil {
 		return err
@@ -223,18 +256,54 @@ func (s *store) saveConnection(v *vault, c connection) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("INSERT OR REPLACE INTO connection (id, settings_block, last_test) VALUES (1, ?, ?)", c.settingsBlock, string(test))
+	_, err = tx.Exec("INSERT OR REPLACE INTO connection (id, settings_block, tested_at) VALUES (1, ?, ?)", c.settingsBlock, c.lastTest.TestedAt.Unix())
 	if err != nil {
+		return err
+	}
+	if err := writeLastTest(tx, c.lastTest); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s *store) saveLastTest(t lastTest) error {
-	test, err := json.Marshal(t)
+	tx, err := s.Begin()
 	if err != nil {
 		return err
 	}
-	_, err = s.Exec("UPDATE connection SET last_test = ?", string(test))
-	return err
+	defer tx.Rollback()
+	if err := writeLastTest(tx, t); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// writeLastTest replaces the last test of the connection, which must exist.
+func writeLastTest(tx *sql.Tx, t lastTest) error {
+	var title, text any
+	if t.Problem != nil {
+		title, text = t.Problem.Title, t.Problem.Text
+	}
+	_, err := tx.Exec("UPDATE connection SET tested_at = ?, problem_title = ?, problem_text = ?", t.TestedAt.Unix(), title, text)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM limit_values; DELETE FROM limits"); err != nil {
+		return err
+	}
+	for name, l := range t.Limits {
+		var readAt any
+		if l.ReadAt != nil {
+			readAt = l.ReadAt.Unix()
+		}
+		if _, err := tx.Exec("INSERT INTO limits (name, read_at, failed) VALUES (?, ?, ?)", name, readAt, l.Failed); err != nil {
+			return err
+		}
+		for n, value := range l.Values {
+			if _, err := tx.Exec("INSERT INTO limit_values (name, position, value) VALUES (?, ?, ?)", name, n, value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
