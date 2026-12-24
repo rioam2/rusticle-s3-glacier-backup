@@ -11,7 +11,9 @@ from urllib.parse import unquote
 import moto.server as server
 from moto.core.authorization import ActionAuthenticatorMixin
 from moto.iam.access_control import IAMPolicyStatement, IAMRequestBase, PermissionResult
-from moto.s3.responses import S3Response
+from moto.s3 import responses
+from moto.s3.exceptions import MissingKey
+from moto.s3.models import S3Backend
 
 CHECKSUMS = ("CRC32C", "CRC32", "CRC64NVME", "SHA1", "SHA256")
 
@@ -51,9 +53,22 @@ IAMPolicyStatement.is_action_permitted = with_not_resource
 # moto can't match SNS topics or CloudWatch action names against a policy, so
 # only S3 requests are checked. Policy simulation covers the rest.
 ActionAuthenticatorMixin._authenticate_and_authorize_normal_action = lambda self, resource="*": None
+# moto checks PutObjectRetention as if it were PutObject, and fails with status
+# 500 when the object doesn't exist. AWS checks its own action, then answers 404.
+responses.ACTION_MAP["KEY"]["PUT"]["retention"] = "PutObjectRetention"
+put_object_retention = S3Backend.put_object_retention
 
 
-def serialized(self, result, original=S3Response.serialized):
+def put_retention(self, bucket_name, key_name, version_id, retention):
+    if self.get_object(bucket_name, key_name, version_id=version_id) is None:
+        raise MissingKey(key=key_name)
+    put_object_retention(self, bucket_name, key_name, version_id, retention)
+
+
+S3Backend.put_object_retention = put_retention
+
+
+def serialized(self, result, original=responses.S3Response.serialized):
     # AWS adds thaw status to a listing that asks for it; moto ignores the
     # request. Like HeadObject, each listing counts as reading the status.
     if self.headers.get("x-amz-optional-object-attributes") == "RestoreStatus":
@@ -68,6 +83,6 @@ def serialized(self, result, original=S3Response.serialized):
     return original(self, result)
 
 
-S3Response.serialized = serialized
+responses.S3Response.serialized = serialized
 
 server.main(sys.argv[1:])

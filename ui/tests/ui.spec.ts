@@ -8,7 +8,7 @@ const phone = { width: 360, height: 740 }
 const focused = (page: Page) => page.locator(':focus')
 
 test('the app shows the service, and fetches nothing from other sites', async ({ page, service }) => {
-  await service.claim(page)
+  await service.setUp(page)
   const requests: string[] = []
   const complaints: string[] = []
   page.on('request', (r) => requests.push(r.url()))
@@ -31,12 +31,12 @@ test('the app shows the service, and fetches nothing from other sites', async ({
   await expect(page.getByText('Using rustic 0.12.0')).toBeVisible()
   await expect(page.getByRole('contentinfo')).toContainText('Plain HTTP')
   // Only sections that exist are offered.
-  await expect(page.getByRole('navigation').getByRole('link')).toHaveText(['Overview'])
+  await expect(page.getByRole('navigation').getByRole('link')).toHaveText(['Overview', 'Settings'])
 })
 
 test('a lost connection is shown, and clears by itself', async ({ page, service }) => {
   test.slow() // the page waits 12 seconds for an update before it calls the connection lost
-  await service.claim(page)
+  await service.setUp(page)
   await page.goto(service.url)
   const bell = page.getByRole('button', { name: 'Nothing needs attention' })
   await expect(page.getByText('The service is running')).toBeVisible()
@@ -51,7 +51,7 @@ test('a lost connection is shown, and clears by itself', async ({ page, service 
 })
 
 test('a hidden page closes its stream, and opens it again when shown', async ({ page, service }) => {
-  await service.claim(page)
+  await service.setUp(page)
   await page.goto(service.url)
   await expect(page.getByText('The service is running')).toBeVisible()
   const show = (visible: boolean) =>
@@ -68,7 +68,7 @@ test('a hidden page closes its stream, and opens it again when shown', async ({ 
 })
 
 test('a damaged service asks for attention and takes focus', async ({ page, service }) => {
-  await service.claim(page)
+  await service.setUp(page)
   await page.goto(service.url)
   await expect(page.getByText('The service is running')).toBeVisible()
   rmSync(join(service.config, 'rusticle.db'))
@@ -200,7 +200,7 @@ for (const colorScheme of ['dark', 'light'] as const) {
     phone,
   })) {
     test(`accessible in ${colorScheme} on ${size}`, async ({ page, service }) => {
-      await service.claim(page)
+      await service.setUp(page)
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
       await page.setViewportSize(viewport)
       for (const path of ['/', '/components.html', '/components.html?frame=lost', '/components.html?frame=setup']) {

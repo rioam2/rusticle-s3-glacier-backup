@@ -1,0 +1,340 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+)
+
+// awsTimeout limits each check, including its retries.
+const awsTimeout = 30 * time.Second
+
+type backupKey struct{ ID, Secret string }
+
+type awsClient struct {
+	s3         *s3.Client
+	cloudwatch *cloudwatch.Client
+}
+
+// newAWS uses endpoint, if there is one, instead of AWS.
+func newAWS(region, endpoint string, key backupKey) awsClient {
+	config := aws.Config{
+		Region:      region,
+		Credentials: credentials.NewStaticCredentialsProvider(key.ID, key.Secret, ""),
+		Retryer: func() aws.Retryer {
+			// A new key takes a few seconds to work everywhere. Until then AWS doesn't know it.
+			r := retry.AddWithErrorCodes(retry.NewStandard(), "InvalidAccessKeyId")
+			return retry.AddWithMaxBackoffDelay(retry.AddWithMaxAttempts(r, 7), 3*time.Second)
+		},
+	}
+	if endpoint != "" {
+		config.BaseEndpoint = &endpoint
+	}
+	return awsClient{
+		s3.NewFromConfig(config, func(o *s3.Options) { o.UsePathStyle = endpoint != "" }),
+		cloudwatch.NewFromConfig(config),
+	}
+}
+
+func errorCode(err error) string {
+	var api smithy.APIError
+	if errors.As(err, &api) {
+		return api.ErrorCode()
+	}
+	return ""
+}
+
+// allowed interprets the answer to a request about an object that doesn't exist. AWS checks
+// the key first, so it says "not found" only to a key that may do this.
+func allowed(err error) (bool, error) {
+	var res *awshttp.ResponseError
+	switch {
+	case err == nil:
+		return true, nil
+	case errorCode(err) == "AccessDenied":
+		return false, nil
+	case errors.As(err, &res) && res.HTTPStatusCode() == 404 && errorCode(err) != "NoSuchBucket":
+		return true, nil
+	}
+	return false, err
+}
+
+// nowhere names an object that doesn't exist. It is never "config", which the backup key may read.
+func nowhere() *string { return aws.String("rusticle-key-check-" + rand.Text()) }
+
+func (c awsClient) mayRead(ctx context.Context, bucket string) (bool, error) {
+	out, err := c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucket, Key: nowhere()})
+	if err == nil {
+		out.Body.Close()
+	}
+	return allowed(err)
+}
+
+// mayDeleteVersions names a version, so even an allowed request adds no delete marker.
+func (c awsClient) mayDeleteVersions(ctx context.Context, bucket string) (bool, error) {
+	_, err := c.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bucket, Key: nowhere(), VersionId: aws.String("null")})
+	return allowed(err)
+}
+
+func (c awsClient) mayThaw(ctx context.Context, bucket string) (bool, error) {
+	_, err := c.s3.RestoreObject(ctx, &s3.RestoreObjectInput{Bucket: &bucket, Key: nowhere(), RestoreRequest: &types.RestoreRequest{
+		Days: aws.Int32(1), GlacierJobParameters: &types.GlacierJobParameters{Tier: types.TierBulk},
+	}})
+	return allowed(err)
+}
+
+func (c awsClient) mayUnlock(ctx context.Context, bucket string) (bool, error) {
+	_, err := c.s3.PutObjectRetention(ctx, &s3.PutObjectRetentionInput{Bucket: &bucket, Key: nowhere(), Retention: &types.ObjectLockRetention{
+		Mode: types.ObjectLockRetentionModeGovernance, RetainUntilDate: aws.Time(time.Now().Add(24 * time.Hour)),
+	}})
+	return allowed(err)
+}
+
+func (c awsClient) mayListBuckets(ctx context.Context) (bool, error) {
+	_, err := c.s3.ListBuckets(ctx, &s3.ListBucketsInput{})
+	return allowed(err)
+}
+
+// fault is why a check failed: detail belongs to the check, the rest to the whole page.
+type fault struct{ detail, title, advice string }
+
+// connectionTest runs checks in order. None of them writes: a test object in a locked bucket
+// couldn't be removed again. So a missing write permission may only show at the first backup.
+type connectionTest struct {
+	aws   awsClient
+	block settingsBlock
+	safe  string   // says what a failed test leaves unchanged
+	found []string // what the buckets already hold
+}
+
+type check struct {
+	name string
+	run  func(*connectionTest, context.Context) *fault
+}
+
+var (
+	storedChecks = []check{
+		{"Read the settings block", func(*connectionTest, context.Context) *fault { return nil }}, // parsed before the test starts
+		{"Reach the repositories on AWS", (*connectionTest).reach},
+		{"Check the backup key is limited", (*connectionTest).limited},
+		{"Confirm it cannot read archived data", (*connectionTest).archived},
+	}
+	// Once Rusticle is in use, its own repositories hold data.
+	setupChecks = append(slices.Clone(storedChecks), check{"Confirm the repositories are new and empty", (*connectionTest).empty})
+)
+
+func (t *connectionTest) reach(ctx context.Context) *fault {
+	list := func(bucket, content string) *fault {
+		page, err := t.aws.s3.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket, MaxKeys: aws.Int32(1)})
+		if err != nil {
+			return t.fault(err, bucket)
+		}
+		if len(page.Contents) > 0 && !slices.Contains(t.found, content) {
+			t.found = append(t.found, content)
+		}
+		return nil
+	}
+	read := func(bucket string) *fault {
+		may, err := t.aws.mayRead(ctx, bucket)
+		if err != nil {
+			return t.fault(err, bucket)
+		}
+		if !may {
+			return t.wrongKey("AWS does not let this key read " + bucket + ".")
+		}
+		return nil
+	}
+	for _, r := range t.block.Repositories {
+		content := "a repository in " + classNames[r.Class]
+		for _, bucket := range []string{r.Hot, r.Cold} {
+			if f := list(bucket, content); f != nil {
+				return f
+			}
+		}
+		if f := read(r.Hot); f != nil {
+			return f
+		}
+	}
+	if f := list(t.block.SettingsBucket, "a settings copy"); f != nil {
+		return f
+	}
+	return read(t.block.SettingsBucket)
+}
+
+// limited tries what the backup key's policy forbids, on objects that don't exist. Changes to
+// a bucket's own settings can't be tried without risk, so they aren't.
+func (t *connectionTest) limited(ctx context.Context) *fault {
+	refuse := func(what, bucket string, may bool, err error) *fault {
+		if err != nil {
+			return t.fault(err, bucket)
+		}
+		if may {
+			return t.tooPowerful(what)
+		}
+		return nil
+	}
+	may, err := t.aws.mayListBuckets(ctx)
+	if f := refuse("see every bucket in the AWS account", "the AWS account", may, err); f != nil {
+		return f
+	}
+	for _, bucket := range t.block.buckets() {
+		may, err := t.aws.mayDeleteVersions(ctx, bucket)
+		if f := refuse("permanently delete stored data", bucket, may, err); f != nil {
+			return f
+		}
+	}
+	for _, r := range t.block.Repositories {
+		may, err := t.aws.mayThaw(ctx, r.Cold)
+		if f := refuse("thaw archived data", r.Cold, may, err); f != nil {
+			return f
+		}
+		may, err = t.aws.mayUnlock(ctx, r.Cold)
+		if f := refuse("change how long data stays locked", r.Cold, may, err); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+func (t *connectionTest) archived(ctx context.Context) *fault {
+	for _, r := range t.block.Repositories {
+		may, err := t.aws.mayRead(ctx, r.Cold)
+		if err != nil {
+			return t.fault(err, r.Cold)
+		}
+		if may {
+			return t.tooPowerful("read archived data")
+		}
+	}
+	return nil
+}
+
+func (t *connectionTest) empty(context.Context) *fault {
+	if len(t.found) == 0 {
+		return nil
+	}
+	return &fault{
+		"AWS already holds " + strings.Join(t.found, ", ") + ".", "This storage is already in use",
+		t.safe + " This version of Rusticle can only start with new, empty repositories. It can’t recover an earlier install or connect a repository you already have yet. Keep using the install that made this data, or paste the settings block of new storage.",
+	}
+}
+
+func (t *connectionTest) tooPowerful(what string) *fault {
+	return &fault{
+		"This key can " + what + ", so it is not the backup key.", "This is not the backup key",
+		t.safe + " A key that can " + what + " is too powerful to store here. Create the backup key with the command that Terraform printed, and never paste an AWS admin key.",
+	}
+}
+
+func (t *connectionTest) wrongKey(detail string) *fault {
+	return &fault{
+		detail, "This key can’t use the repositories",
+		t.safe + " Check that this is the backup key, created with the command that Terraform printed, and that the settings block is from the same AWS account. If both are right, run “terraform apply” again, then test again.",
+	}
+}
+
+// fault explains an answer that no check expects.
+func (t *connectionTest) fault(err error, bucket string) *fault {
+	safe := t.safe + " "
+	region := t.block.Region
+	var res *awshttp.ResponseError
+	switch code := errorCode(err); code {
+	case "InvalidAccessKeyId":
+		return &fault{"AWS does not know this key ID.", "AWS does not know this key",
+			safe + "Check the backup key ID for a typo, and that the key was not deleted. If you created it just now, wait a minute, then test again."}
+	case "SignatureDoesNotMatch":
+		return &fault{"The secret key does not belong to this key ID.", "The secret key is wrong",
+			safe + "Paste the backup secret key again. AWS shows it only once, so if you no longer have it, delete this key and create a new one."}
+	case "RequestTimeTooSkewed":
+		return &fault{"The clock of this NAS is wrong.", "The clock of this NAS is wrong",
+			safe + "AWS refuses requests when the time is more than 15 minutes off. Set the clock of the NAS, or turn on time synchronization, then test again."}
+	case "NoSuchBucket":
+		return &fault{"The bucket " + bucket + " does not exist.", "A bucket is missing",
+			safe + "Check that “terraform apply” finished, print the settings block again and paste it here."}
+	case "PermanentRedirect", "AuthorizationHeaderMalformed", "IllegalLocationConstraintException":
+		return &fault{"The bucket " + bucket + " is not in " + region + ".", "The region is wrong",
+			safe + "Print the settings block again with “terraform output -raw settings_block” and paste it here."}
+	case "AccessDenied", "AllAccessDisabled", "AccountProblem":
+		return t.wrongKey("AWS does not let this key use " + bucket + ".")
+	default:
+		if errors.As(err, &res) && res.HTTPStatusCode() > 0 {
+			if code == "" {
+				code = fmt.Sprintf("HTTP status %d", res.HTTPStatusCode())
+			}
+			return &fault{"AWS answered with an error: " + code + ".", "AWS could not answer",
+				safe + "Wait a few minutes, then test again."}
+		}
+		detail := "This NAS could not connect to AWS in " + region + "."
+		if errors.Is(err, context.DeadlineExceeded) {
+			detail = fmt.Sprintf("No answer from AWS in %s after %.0f seconds.", region, awsTimeout.Seconds())
+		}
+		return &fault{detail, "Could not reach AWS",
+			safe + "Check that this NAS can reach the internet and that the region in the settings block is right, then test again."}
+	}
+}
+
+// limit is a value that AWS enforces. A failed read keeps the last known one.
+type limit struct {
+	Values []int      `json:"values"`
+	ReadAt *time.Time `json:"readAt"`
+	Failed bool       `json:"failed"`
+}
+
+// readLimits returns the values by name. Those that can't be read are left out, with the reason in err.
+func (c awsClient) readLimits(ctx context.Context, block settingsBlock) (values map[string][]int, err error) {
+	values = map[string][]int{}
+	var lock, recovery []int
+	for _, r := range block.Repositories {
+		out, e := c.s3.GetObjectLockConfiguration(ctx, &s3.GetObjectLockConfigurationInput{Bucket: &r.Cold})
+		if e != nil {
+			err = errors.Join(err, e)
+		} else if o := out.ObjectLockConfiguration; o != nil && o.Rule != nil && o.Rule.DefaultRetention != nil && o.Rule.DefaultRetention.Days != nil {
+			lock = append(lock, int(*o.Rule.DefaultRetention.Days))
+		}
+		rules, e := c.s3.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: &r.Cold})
+		if e != nil {
+			err = errors.Join(err, e)
+			continue
+		}
+		for _, rule := range rules.Rules {
+			if n := rule.NoncurrentVersionExpiration; rule.Status == types.ExpirationStatusEnabled && n != nil && n.NoncurrentDays != nil {
+				recovery = append(recovery, int(*n.NoncurrentDays))
+				break
+			}
+		}
+	}
+	// One for each repository, or none.
+	if len(lock) == len(block.Repositories) {
+		values["lockDays"] = lock
+	}
+	if len(recovery) == len(block.Repositories) {
+		values["recoveryDays"] = recovery
+	}
+	// The names are in terraform/alerts.tf.
+	alarms, e := c.cloudwatch.DescribeAlarms(ctx, &cloudwatch.DescribeAlarmsInput{AlarmNames: []string{"rusticle-missed-backup", "rusticle-mass-deletion"}})
+	if e != nil {
+		return values, errors.Join(err, e)
+	}
+	for _, a := range alarms.MetricAlarms {
+		hours := int(aws.ToInt32(a.Period)) * int(aws.ToInt32(a.EvaluationPeriods)) / 3600
+		if aws.ToString(a.AlarmName) == "rusticle-missed-backup" {
+			values["missedBackupHours"] = []int{hours}
+		} else {
+			values["massDeletion"] = []int{int(aws.ToFloat64(a.Threshold)), hours}
+		}
+	}
+	return values, err
+}

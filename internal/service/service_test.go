@@ -54,6 +54,9 @@ func TestPageAndItsAssetsAreServed(t *testing.T) {
 	if c := header.Get("Cache-Control"); c != "" {
 		t.Errorf("the page is cached (%q), so an upgrade would not show", c)
 	}
+	if settings, _ := get("/settings"); settings != page {
+		t.Errorf("GET /settings is not the page:\n%s", settings)
+	}
 	assets := regexp.MustCompile(`"(/assets/[^"]+)"`).FindAllStringSubmatch(page, -1)
 	if len(assets) < 2 {
 		t.Fatalf("the page has no script and style:\n%s", page)

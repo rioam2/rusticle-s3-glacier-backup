@@ -53,7 +53,7 @@ func TestClaimingSignsInAndWorksOnce(t *testing.T) {
 	dir, c := t.TempDir(), newClock()
 	i, s := launch(t, options(dir, c))
 	i.claim(t)
-	if a := i.send(t, "GET", "/api/session", nil); a.State != "signedIn" {
+	if a := i.send(t, "GET", "/api/session", nil); a.State != "connect" {
 		t.Errorf("session = %+v after claiming", a)
 	}
 	code := i.oneTimeCode()
@@ -178,7 +178,7 @@ func TestSessionsEndAfterTwelveHoursWithoutActivity(t *testing.T) {
 	if _, ok := next(); !ok {
 		t.Fatal("signed out 11 hours after opening the page")
 	}
-	if a := i.send(t, "GET", "/api/session?passive", nil); a.State != "signedIn" {
+	if a := i.send(t, "GET", "/api/session?passive", nil); a.State != "connect" {
 		t.Errorf("session = %+v after 11 hours", a)
 	}
 	c.Advance(time.Hour)
@@ -347,7 +347,7 @@ func TestCookieIsSecureBehindATrustedHTTPSProxy(t *testing.T) {
 			}
 			token, _, _ := strings.Cut(cookie, ";")
 			headers := []string{"X-Forwarded-Proto", c.proto, "Cookie", token}
-			if a := i.stranger().send(t, "GET", "/api/session", nil, headers...); a.State != "signedIn" {
+			if a := i.stranger().send(t, "GET", "/api/session", nil, headers...); a.State != "connect" {
 				t.Errorf("session = %+v with cookie %q", a, token)
 			}
 			if a := i.stranger().send(t, "DELETE", "/api/session", nil, headers...); !strings.HasPrefix(a.header.Get("Set-Cookie"), name+";") {
@@ -382,7 +382,7 @@ func TestOtherSitesCannotChangeState(t *testing.T) {
 	if a := i.send(t, "DELETE", "/api/session", nil, "Origin", "http://evil.example"); a.status != 403 {
 		t.Errorf("sign out from another site = %+v, want 403", a)
 	}
-	if a := i.send(t, "GET", "/api/session", nil); a.State != "signedIn" {
+	if a := i.send(t, "GET", "/api/session", nil); a.State != "connect" {
 		t.Errorf("session = %+v", a)
 	}
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { Button, TextField } from './controls'
 import { Banner } from './feedback'
 import { Frame } from './frame'
-import { useAttempts, type Session } from './session'
+import { signOut, useAttempts, type Session } from './session'
 
 const endings = {
   inactivity:
@@ -21,6 +21,22 @@ export const NoAnswer = () => (
     Your stored backups are not affected. Check that the container is running and read its log, then try again.
   </Banner>
 )
+
+/** Returns what to do on "Sign out", and the error to show after a failure. */
+export function useSignOut(onDone: () => void) {
+  const [failed, setFailed] = useState(false)
+  const onSignOut = () => {
+    setFailed(false) // so that a second failure is announced again
+    signOut().then(onDone, () => setFailed(true))
+  }
+  const error = failed && (
+    <Banner tone="danger" title="Rusticle could not sign you out" takeFocus>
+      You are still signed in. Your stored backups are not affected. Check that the container is running and read its
+      log, then try again.
+    </Banner>
+  )
+  return { onSignOut, error }
+}
 
 export function Paused({ what, wrong, minutes, safe }: { what: string; wrong: string; minutes: number; safe: string }) {
   return (

@@ -35,7 +35,7 @@ jobs:
       - name: Lint the UI and check its formatting
         working-directory: ui
         run: pnpm run lint && pnpm run format:check
-      - run: go vet -tags container ./...
+      - run: go vet -tags container,s3 ./...
       - run: go test -race -count=1 ./...
       - name: Browser tests
         working-directory: ui
@@ -68,6 +68,11 @@ jobs:
         with:
           terraform_version: 1.16.6
           terraform_wrapper: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Stand in for the UI, which these checks don't use
+        run: mkdir -p internal/service/web/dist && touch internal/service/web/dist/index.html
       - run: scripts/check-s3.sh
 
   # Follows the guide to adopting an existing setup on a sample one, and checks

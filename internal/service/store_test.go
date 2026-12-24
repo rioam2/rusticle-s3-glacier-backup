@@ -60,8 +60,8 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 
 	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 2 {
-		t.Errorf("database version = %d after start, want 2", v)
+	if v := schemaVersion(t, db); v != 3 {
+		t.Errorf("database version = %d after start, want 3", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)
@@ -80,7 +80,7 @@ func TestFirstReleaseUpgradesIntoSetup(t *testing.T) {
 	db := filepath.Join(configDir, "rusticle.db")
 	edit(t, db, "PRAGMA user_version = 1")
 	i := start(t, options(configDir, newClock())).claim(t)
-	if a := i.send(t, "GET", "/api/session", nil); a.State != "signedIn" {
+	if a := i.send(t, "GET", "/api/session", nil); a.State != "connect" {
 		t.Errorf("session = %+v after claiming", a)
 	}
 	if v := schemaVersion(t, db+".v1.bak"); v != 1 {

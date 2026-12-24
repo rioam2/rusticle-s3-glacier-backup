@@ -1,6 +1,6 @@
 # Rusticle
 
-Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: you can set an admin password and sign in, but it can't back anything up yet. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
+Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: you can set an admin password, connect it to AWS and sign in, but it can't back anything up yet. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
 
 Rusticle is an independent project. It is not affiliated with, or endorsed by, the rustic project.
 
@@ -20,7 +20,9 @@ The first page asks for a one-time code. It proves that you control the containe
 docker compose logs rusticle
 ```
 
-Then choose the admin password. The code changes with each start until setup is finished, and is useless afterwards.
+Then choose the admin password. The code changes with each start until then, and is useless afterwards.
+
+The last step connects Rusticle to AWS, which needs the [storage](#create-the-storage-on-aws) and a [backup key](#keys-and-the-settings-block). You can stop here and sign in again once you have them.
 
 Inside the container the port is always 8080, and the image's health check uses it. Change the published port, not `-listen`.
 
@@ -74,7 +76,7 @@ Some NAS disks, such as Unraid's flash drive, ignore file permissions. If others
 
 ## Create the storage on AWS
 
-Rusticle can't use the storage yet. You need [Terraform](https://developer.hashicorp.com/terraform/install) 1.7 or later and AWS admin credentials on your own computer. Create `terraform/terraform.tfvars` with your choices, which Git ignores and every later `terraform apply` reads:
+You need [Terraform](https://developer.hashicorp.com/terraform/install) 1.7 or later and AWS admin credentials on your own computer. Create `terraform/terraform.tfvars` with your choices, which Git ignores and every later `terraform apply` reads:
 
 ```hcl
 region      = "eu-north-1"         # choose your region; there is no default
@@ -106,6 +108,12 @@ Terraform creates a backup user and a restore user, but no keys, so no secret en
 - `key_commands`: the exact AWS CLI commands for creating and deleting both keys. Run them with your admin credentials.
 
 The backup key can add and hide data, read the hot buckets and the settings copy, and read bucket settings, alarms and storage metrics. It can't read or thaw archived data, permanently delete a version, change bucket settings, or publish to any topic but Rusticle's alerts. The one archived object it may read is each repository's encrypted `config`, which rustic checks for when it creates a repository. Create a restore key only for a restore, and delete it afterwards: it can read and thaw everything, but can't write or delete.
+
+Paste the settings block and the backup key into Rusticle during setup. It tests them and saves them only if every check passes. The key is stored [encrypted](#the-encryption-key).
+
+- **The test never writes to AWS**, because an object in a locked bucket can't be removed for 90 to 180 days. A missing write permission may therefore only show at the first backup.
+- It refuses a key that can list every bucket in the account, permanently delete a version, thaw or read archived data, or change a lock. It finds out by asking for objects that don't exist, so nothing is touched. It can't tell whether a key may change bucket settings, because trying would risk changing them; the script below checks that.
+- It refuses storage that already holds a repository or a settings copy. This version can't recover an earlier install or connect an existing repository.
 
 To prove these limits in your account, run this with your admin credentials and [jq](https://jqlang.org) after applying:
 
@@ -176,14 +184,14 @@ pnpm test            # browser tests, which need Google Chrome and build everyth
 Then, from the top folder:
 
 ```sh
-go test ./...        # service and script tests
+go test ./...        # service and script tests; a stand-in answers instead of AWS
 scripts/test-terraform.sh  # Terraform, planned without an AWS account; needs Terraform
 scripts/scan.sh      # secrets, account IDs, email addresses and personal paths in this branch's commits
-scripts/check-s3.sh  # backup, maintenance and restore over S3, against a local test server; about 5 minutes
+scripts/check-s3.sh  # key checks, backup, maintenance and restore over S3, against a local test server; about 5 minutes
 scripts/check-adoption.sh  # the guide to adopting an existing setup, followed on a sample one; about 5 minutes
 ```
 
-`check-s3.sh` needs Python 3.11 or later, Terraform, the AWS CLI, jq and OpenSSL, but no AWS account. It applies the Terraform configuration to a local [S3 test server](docs/research/s3-test-server.md), which also lists what that server can't prove. `check-adoption.sh` needs the same except OpenSSL. It runs the commands and files printed in the [adoption guide](docs/guides/adopt-existing-setup.md), so change the guide and the sample setup in `terraform/tests/existing-setup` together.
+`check-s3.sh` needs the built UI, Go, Python 3.11 or later, Terraform, the AWS CLI, jq and OpenSSL, but no AWS account. It applies the Terraform configuration to a local [S3 test server](docs/research/s3-test-server.md), which also lists what that server can't prove. `check-adoption.sh` needs the same except the built UI, Go and OpenSSL. It runs the commands and files printed in the [adoption guide](docs/guides/adopt-existing-setup.md), so change the guide and the sample setup in `terraform/tests/existing-setup` together.
 
 The container tests also need Docker, and take about a minute because they watch an idle container:
 
@@ -200,6 +208,8 @@ To run the service without Docker, use the pinned rustic, because Rusticle depen
 scripts/fetch-rustic.sh "$(go env GOOS)-$(go env GOARCH)" bin/rustic
 go run . -listen localhost:8080 -config ./config -rustic bin/rustic
 ```
+
+Add `-aws-endpoint http://localhost:5000` to use a test server such as moto instead of AWS.
 
 To see UI changes as you make them, leave that running and start `pnpm run dev` in `ui/`. Every shared component is shown in its states at `/components.html`.
 
