@@ -3,7 +3,7 @@
 Checked on 2026-12-22 with **rustic 0.12.0** and **moto 5.2.7**, on macOS (arm64). CI runs it on Linux (amd64). Run every check again with:
 
 ```sh
-scripts/check-s3.sh               # everything, about 5 minutes
+scripts/check-s3.sh               # everything, about 15 minutes
 scripts/check-s3.sh throttle      # one section
 ```
 
