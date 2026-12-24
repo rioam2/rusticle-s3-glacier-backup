@@ -65,7 +65,7 @@ This changes nothing on AWS. It shows every change needed in the hot, cold and s
 | `copy back` | Hot and settings buckets: the file was overwritten later. Its older version is copied on top, and the newer one stays underneath. |
 | `DELETE FOREVER` | Cold buckets: this newer version covers an older one. Archived data can't be copied without a thaw, so the newer version is permanently deleted. `uncovers` names the older version. |
 
-**Check each `DELETE FOREVER`.** Only these can't be undone. rustic names files after their contents, so it never replaces a file with a different one. Each of these versions should therefore date (`made`) from the attack. If one doesn't, choose another time. An identical file that was uploaded again isn't listed.
+**Check each `DELETE FOREVER`.** Only these can't be undone. rustic names every file except `config` after its contents, so it never replaces one with different contents. Each of these versions should therefore date (`made`) from the attack. If one doesn't, choose another time. `config` changes only when someone changes the repository's own settings. An identical file that was uploaded again isn't listed.
 
 If the preview is wrong, make another one with a new file name.
 

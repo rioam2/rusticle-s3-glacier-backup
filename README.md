@@ -152,6 +152,8 @@ The missed-backup alarm is a backstop for a dead NAS. It can't tell when only on
 - If the container itself is compromised, neither the alarm nor the maintenance check can be relied on.
 - Data whose lock has ended is protected only by the recovery window.
 
+[What protects your backups, and what doesn't](docs/guides/security.md) explains these limits. If your backups were tampered with, [roll back the storage](docs/guides/roll-back-tampered-storage.md).
+
 ## Restore without Rusticle
 
 You are never locked in. [Restore without Rusticle](docs/restore-without-rusticle.md) gives the complete steps for every storage class, using plain rustic and a standalone script, [thaw.sh](scripts/thaw.sh), that thaws archived data.

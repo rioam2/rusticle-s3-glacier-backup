@@ -35,15 +35,20 @@ selection='
 	def entry($change): {change: $change, bucket: $bucket, key: .Key, version: .VersionId, made: .LastModified};
 	def utc: if test("^[0-9-]{10}T[0-9:]{8}([.][0-9]+)?(Z|[+]00:00)$") then . else error("unexpected time \(.)") end;
 
-	[(.Versions // [])[], ((.DeleteMarkers // [])[] | .marker = true)]
+	input # fails if there is no list
+	| [(.Versions // [])[], ((.DeleteMarkers // [])[] | .marker = true)]
 	| group_by(.Key)[]
 	# Newest first. S3 lists versions of the same second in that order already.
 	| (reverse | sort_by([.IsLatest, (.LastModified | utc)]) | reverse) as $all
 	| [$all[] | select(.LastModified[:19] <= $time[:19])] as $then
-	| $then[0] as $old
-	| if $all[0] == $old then empty # nothing happened since
-	elif $old and any($then[]; .LastModified == $old.LastModified and .marker != $old.marker) then
-		error("\($old.Key | tojson) was written and deleted in the same second, \($old.LastModified), so its state then is unknown. Choose an earlier time.")
+	# The list gives versions and delete markers apart, so it does not tell which
+	# came last if both have the same second. S3 does, when asked for what is older.
+	| first($then[] | select(.marker and .LastModified == $then[0].LastModified)) // null | . as $tied
+	| (if $tied and any($older[]; . == [$then[0].Key, $then[0].VersionId]) then $tied else $then[0] end) as $old
+	| if $all[0] == $then[0] then empty # nothing happened since
+	elif $tied and $tied != $then[0] and $ask then
+		{Bucket: $bucket, Prefix: .Key, KeyMarker: .Key, VersionIdMarker: .VersionId}
+	elif $ask then empty
 	elif $old == null or $old.marker then
 		$all[0] | select(.marker | not) | entry("hide")
 	else
@@ -58,6 +63,10 @@ selection='
 		else empty end
 	end'
 
+select_from() { # <bucket> <hot|cold|settings> <true to ask about ties instead>
+	jq -nac --arg bucket "$1" --arg kind "$2" --argjson ask "$3" --arg time "$time" --slurpfile older "$work/older" \
+		"$selection" "$work/versions" || fail "can't tell how to roll back $1"
+}
 changes() { # writes every change that is still needed to the file "changes"
 	jq -r '(.repositories[] | "hot \(.hot)", "cold \(.cold)"), "settings \(.settings_bucket)"' "$work/settings" >"$work/buckets"
 	: >"$work/changes"
@@ -65,8 +74,15 @@ changes() { # writes every change that is still needed to the file "changes"
 		# The AWS CLI reads every page of the list.
 		aws s3api list-object-versions --bucket "$bucket" --output json >"$work/versions" </dev/null ||
 			fail "can't list the versions in $bucket"
-		jq -ac --arg kind "$kind" --arg bucket "$bucket" --arg time "$time" "$selection" "$work/versions" >>"$work/changes" ||
-			fail "can't tell how to roll back $bucket. Nothing was changed."
+		: >"$work/older"
+		select_from "$bucket" "$kind" true >"$work/ties"
+		while IFS= read -r tie; do
+			aws s3api list-object-versions --cli-input-json "$tie" --no-paginate --output json >"$work/log" </dev/null ||
+				fail "can't list the versions in $bucket"
+			jq -nc --argjson tie "$tie" 'input | .Versions[]? | select(.Key == $tie.Prefix) | [.Key, .VersionId]' "$work/log" >>"$work/older" ||
+				fail "can't tell the order of versions in $bucket"
+		done <"$work/ties"
+		select_from "$bucket" "$kind" false >>"$work/changes"
 	done <"$work/buckets"
 }
 summary() { jq -r .change "$1" | sort | uniq -c; }
@@ -129,7 +145,11 @@ apply)
 	send delete-object 'select(.change != "copy back") | {Bucket: .bucket, Key: .key}
 		+ if .change == "hide" then {} else {VersionId: .version} end
 		+ if .change == "DELETE FOREVER" then {BypassGovernanceRetention: true} else {} end'
-	send copy-object 'select(.change == "copy back") | {Bucket: .bucket, Key: .key, CopySource: "\(.bucket)/\(.key)?versionId=\(.version)"}'
+	# The AWS CLI ends the name at the first ?versionId= in a string, so a file with
+	# that in its own name needs the other form.
+	send copy-object 'select(.change == "copy back") | {Bucket: .bucket, Key: .key, CopySource:
+		(if .key | contains("?versionId=") then {Bucket: .bucket, Key: .key, VersionId: .version}
+		else "\(.bucket)/\(.key)?versionId=\(.version)" end)}'
 	changes
 	if [ -s "$work/changes" ]; then
 		cat "$work/changes" >&2

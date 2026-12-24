@@ -23,7 +23,8 @@ while [ $# -gt 0 ]; do
 done
 if [ "$command" = list-object-versions ]; then
 	jq '[foreach .[] as $v ({}; .new = (.seen[$v.Key] | not) | .seen[$v.Key] = true; $v + {IsLatest: .new})]
-		| {Versions: map(select(.ETag)), DeleteMarkers: map(select(.ETag | not))}' "$bucket"
+		| if $in.VersionIdMarker then .[(map(.Key == $in.KeyMarker and .VersionId == $in.VersionIdMarker) | index(true)) + 1:] else . end
+		| {Versions: map(select(.ETag)), DeleteMarkers: map(select(.ETag | not))}' --argjson in "$input" "${bucket:-$(printf %s "$input" | jq -r .Bucket)}"
 	exit
 fi
 until mkdir lock 2>/dev/null; do sleep 0.01; done
@@ -37,10 +38,13 @@ bucket=$(printf %s "$input" | jq -r .Bucket)
 jq --argjson in "$input" --arg command "$command" --arg id "new$(wc -l <requests | tr -d ' ')" '
 	{Key: $in.Key, VersionId: $id, LastModified: "2030-01-01T00:00:00+00:00"} as $new
 	| if $command == "copy-object" then
-		first(.[] | select("\($in.Bucket)/\(.Key)?versionId=\(.VersionId)" == $in.CopySource)) as $from
+		# Like the AWS CLI, which ends the name at the first ?versionId= in a string.
+		($in.CopySource | if type == "string" then capture("^[^/]+/(?<Key>[^\u0000]*?)[?]versionId=(?<VersionId>.*)$") else . end) as $source
+		| (map(select(.Key == $source.Key and .VersionId == $source.VersionId))[0] // error("no such version")) as $from
 		| [$new + {ETag: $from.ETag, Size: $from.Size}] + .
 	elif $in.VersionId then map(select(.Key != $in.Key or .VersionId != $in.VersionId))
-	else [$new] + . end' "$bucket" >changed && mv changed "$bucket"
+	else [$new] + . end' "$bucket" >changed || exit 254
+mv changed "$bucket"
 `
 
 const rollbackSettings = `{"version":1,"region":"eu-north-1","repositories":[{"class":"GLACIER","hot":"hot","cold":"cold"}],"settings_bucket":"settings"}`
@@ -193,6 +197,8 @@ func TestRollbackReturnsEachFileToTheChosenTime(t *testing.T) {
 		"overwritten a second later":   {[]version{v("v3", after, "c"), v("v2", equal, "b"), v("v1", before, "a")}, "copy back v2", "DELETE FOREVER v3", "new v3 v2 v1", "v2 v1"},
 		"deleted at the chosen time":   {[]version{v("v2", after, "b"), marker("m1", equal), v("v1", before, "a")}, "hide v2", "hide v2", "new v2 m1 v1", "new v2 m1 v1"},
 		"two versions in one second":   {[]version{v("v3", later, "c"), v("v2", equal, "b"), v("v1", equal, "a")}, "copy back v2", "DELETE FOREVER v3", "new v3 v2 v1", "v2 v1"},
+		"deleted as soon as written":   {[]version{v("v2", later, "b"), marker("m1", before), v("v1", before, "a")}, "hide v2", "hide v2", "new v2 m1 v1", "new v2 m1 v1"},
+		"written as soon as deleted":   {[]version{v("v2", later, "b"), v("v1", before, "a"), marker("m1", before)}, "copy back v1", "DELETE FOREVER v2", "new v2 v1 m1", "v1 m1"},
 		"uploaded without versioning":  {[]version{v("v2", later, "b"), v("null", before, "a")}, "copy back null", "DELETE FOREVER v2", "new v2 null", "null"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -316,24 +322,30 @@ func TestRollbackHandlesUnusualNames(t *testing.T) {
 	}
 }
 
+func TestRollbackNeverTakesAMissingListForAnEmptyBucket(t *testing.T) {
+	s := newStorage(t, map[string][]version{"cold": tampered()})
+	s.preview()
+	s.write("cold", "", 0o644) // the AWS CLI succeeds, but prints nothing
+	if out, err := s.run("apply", s.file()); err == nil || len(s.requests()) != 0 {
+		t.Errorf("apply = %v, want a failure\n%s", err, out)
+	}
+}
+
 func TestRollbackStopsBeforeAnyChange(t *testing.T) {
-	marker := version{"k", "m1", before, "", 0}
-	old, bad := version{"k", "v1", before, "good", 1}, version{"k", "v2", later, "bad", 1}
 	for name, c := range map[string]struct {
 		cold     []version
 		settings string
 		time     string
 		want     string
 	}{
-		"written and deleted in one second": {[]version{bad, marker, old}, rollbackSettings, chosen, "same second"},
-		"a time without a zone":             {nil, rollbackSettings, "2026-12-20T10:00:00", "UTC"},
-		"a time in another zone":            {nil, rollbackSettings, "2026-12-20T10:00:00+01:00", "UTC"},
-		"a date that doesn't exist":         {nil, rollbackSettings, "2026-02-30T10:00:00Z", "UTC"},
-		"a time in the future":              {nil, rollbackSettings, "2999-01-01T00:00:00Z", "past"},
-		"no settings block":                 {nil, "", chosen, "settings block"},
-		"a newer settings block":            {nil, strings.Replace(rollbackSettings, ":1", ":2", 1), chosen, "settings block"},
-		"a bucket that can't be listed":     {nil, strings.Replace(rollbackSettings, `"cold":"cold"`, `"cold":"gone"`, 1), chosen, "can't list"},
-		"a time zone it doesn't expect":     {[]version{{"k", "v1", "2026-12-20T18:00:00+09:00", "good", 1}}, rollbackSettings, chosen, "unexpected time"},
+		"a time without a zone":         {nil, rollbackSettings, "2026-12-20T10:00:00", "UTC"},
+		"a time in another zone":        {nil, rollbackSettings, "2026-12-20T10:00:00+01:00", "UTC"},
+		"a date that doesn't exist":     {nil, rollbackSettings, "2026-02-30T10:00:00Z", "UTC"},
+		"a time in the future":          {nil, rollbackSettings, "2999-01-01T00:00:00Z", "past"},
+		"no settings block":             {nil, "", chosen, "settings block"},
+		"a newer settings block":        {nil, strings.Replace(rollbackSettings, ":1", ":2", 1), chosen, "settings block"},
+		"a bucket that can't be listed": {nil, strings.Replace(rollbackSettings, `"cold":"cold"`, `"cold":"gone"`, 1), chosen, "can't list"},
+		"a time zone it doesn't expect": {[]version{{"k", "v1", "2026-12-20T18:00:00+09:00", "good", 1}}, rollbackSettings, chosen, "unexpected time"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStorage(t, map[string][]version{"cold": c.cold})

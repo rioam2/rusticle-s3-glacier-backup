@@ -431,9 +431,154 @@ follow_guide() {
 	cd ..
 }
 
+# The attack drill: deletes and overwrites everything with the backup key, then
+# runs the commands in docs/guides/roll-back-tampered-storage.md as written.
+drill() {
+	local class kind b key time id secret settings buckets marker='remove delete marker'
+	settings=$(jq -r .settings_bucket "$work/settings.json")
+	buckets=$(jq -r '(.repositories[] | .hot, .cold), .settings_bucket' "$work/settings.json")
+	steps() { # <kind>: the guide's commands from the code blocks of this kind
+		awk -v start="\`\`\`sh $1" '/^```/ { on = $0 == start; next } on' "$here/../docs/guides/roll-back-tampered-storage.md" |
+			sed "s|<Rusticle folder>/terraform|$work/terraform|; s|<Rusticle folder>|$here/..|; s|<time>|$time|; s|<access key ID>|$id|"
+	}
+	versions() { # every version and delete marker, as "<kind> <bucket> <ID> <key>"
+		for b in $buckets; do
+			s3api admin list-object-versions --bucket "$b" --output json | jq -r --arg b "$b" '
+				(.Versions[]? | "version \($b) \(.VersionId) \(.Key | @json)"), (.DeleteMarkers[]? | "marker \($b) \(.VersionId) \(.Key | @json)")'
+		done | sort
+	}
+	files() { # every current file with its contents' hash
+		for b in $buckets; do
+			s3api admin list-objects-v2 --bucket "$b" --output json | jq -r --arg b "$b" '.Contents[]? | "\($b) \(.Key | @json) \(.Size) \(.ETag) \(.StorageClass)"'
+		done | sort
+	}
+	cached_rustic() { # <identity> <class> <command ...>: runs it where rustic uses a cache and finds the repository
+		cp "$work/profiles/$2.toml" rustic.toml
+		as "$1" env -u RUSTIC_NO_CACHE "HOME=$work/home" "XDG_CACHE_HOME=$work/cache" "PATH=$work:$PATH" RUSTIC_PASSWORD=test RUSTIC_NO_PROGRESS=true "${@:3}"
+	}
+
+	read -r id secret <"$work/keys/backup"
+	upload() { # <bucket> <class> <path>: much faster than starting the AWS CLI each time
+		curl -fsS --aws-sigv4 aws:amz:eu-north-1:s3 --user "$id:$secret" -X PUT --data-binary @junk -H "x-amz-storage-class: $2" \
+			-H "Content-MD5: $(openssl md5 -binary junk | base64)" "$endpoint/$1/$3" >>log
+	}
+
+	mkdir -p src/a && random 600 1000 >junk
+	for i in 1 2 3; do random "60$i" 3000000 >src/a/$i; done
+	for class in GLACIER_IR GLACIER DEEP_ARCHIVE; do
+		profile "$class" "$class" / 'checksum_algorithm = "crc32c"'
+		empty "$class"
+		sleep 1 # so that few files are deleted and written in the same second, which the preview looks up one by one
+		rustic backup "$class" init --set-datapack-size 2MiB >>log 2>&1
+		rustic backup "$class" backup --as-path /source src >>log 2>&1
+	done
+	# Names that could trip a script, in a bucket whose files are copied back and one
+	# where versions are deleted. The test server can't store a name with a line break.
+	jq -nac '" a", "b\tc", "d\u0027\"$(e)", "f\\n", "file://junk", "-g", "h+%20&?#é日", "i?versionId=j" | "drill/\(.)", .' >names
+	put_names() { # <identity> <file>
+		while read -r key; do
+			s3api "$1" put-object --body "$2" --cli-input-json "{\"Bucket\": \"$settings\", \"Key\": $key}"
+			s3api "$1" put-object --body "$2" --cli-input-json "{\"Bucket\": \"$(bucket GLACIER cold)\", \"Key\": $key, \"StorageClass\": \"GLACIER\"}"
+		done <names >>log
+	}
+	put_names backup src/a/1
+	printf 'settings copy' >copy
+	for key in settings zz-after-many-versions; do s3api backup put-object --bucket "$settings" --key "$key" --body copy >>log; done
+	check "a listing with rustic's cache, before the attack" 0 "$(exit_code cached_rustic backup GLACIER rustic snapshots)"
+	# Files written and deleted within a second, some of them written again.
+	b=$(bucket GLACIER hot)
+	for i in 1 2 3 4 5 6; do
+		upload "$b" STANDARD "drill/tie-$i"
+		curl -fsS --aws-sigv4 aws:amz:eu-north-1:s3 --user "$id:$secret" -X DELETE "$endpoint/$b/drill/tie-$i" >>log
+		[ $((i % 2)) = 0 ] || upload "$b" STANDARD "drill/tie-$i"
+	done
+	files >files-before
+	time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	sleep 1 # so that every later change falls in a later second
+
+	# The attack. In Instant Retrieval everything is deleted, in Deep Archive
+	# everything is overwritten, and in Flexible Retrieval both.
+	for class in GLACIER_IR GLACIER DEEP_ARCHIVE; do
+		for kind in hot cold; do
+			b=$(bucket "$class" $kind)
+			objects backup "$b" "" | awk '$1 ~ /^(config$|(data|index|keys|snapshots)\/)/ {print $1}' >keys
+			check_that "$class: files in the $kind bucket to attack" "$(count <keys)" -gt 5
+			if [ "$class" != GLACIER_IR ]; then
+				while read -r key; do upload "$b" "$([ $kind = hot ] && echo STANDARD || echo "$class")" "$key"; done <keys
+			fi
+			[ "$class" = DEEP_ARCHIVE ] || as backup aws s3 rm --recursive --quiet "s3://$b"
+			upload "$b" "$([ $kind = hot ] && echo STANDARD || echo "$class")" "snapshots/$(printf '%064d' 0)"
+		done
+	done
+	put_names backup junk
+	random 700 1000 >junk
+	for i in 1 2 3 4 5 6; do upload "$(bucket GLACIER hot)" STANDARD "drill/tie-$i"; done
+	# More versions than one page of a listing holds, in front of another overwritten file.
+	upload "$settings" STANDARD "settings?n=[1-1100]"
+	upload "$settings" STANDARD zz-after-many-versions
+	# The test server drops the contents of names that end in /, so rustic's empty folder markers stay as they were.
+	check "files with contents that survived the attack" 0 "$(comm -12 files-before <(files) | grep -vc ' 0 "d41d8cd9' || true)"
+	for class in GLACIER_IR GLACIER DEEP_ARCHIVE; do
+		check_that "$class: check fails after the attack" "$(exit_code cached_rustic backup "$class" rustic check)" -ne 0
+	done
+
+	steps disable >disable.sh
+	as admin bash -e disable.sh
+	check "the stolen key, once disabled" AccessDenied "$(read_refusal backup "$settings" settings)"
+
+	versions >versions-before
+	steps preview >preview.sh
+	check "the guide's preview, in another time zone" 0 "$(exit_code as admin env TZ=Asia/Tokyo LC_ALL=C bash -e preview.sh)"
+	check "changes the preview shows but doesn't save, or saves but doesn't show" 0 "$(comm -3 <(grep '^{' output | sort) <(tail -n +2 preview.txt | sort) | count)"
+	check "versions and markers changed by the preview" 0 "$(comm -3 versions-before <(versions) | count)"
+	previewed() { # <change> <kind>: the versions it covers, as versions() prints them
+		jq -r --arg change "$1" --arg kind "$2" 'select(.change == $change) | "\($kind) \(.bucket) \(.version) \(.key | @json)"' preview.txt | sort
+	}
+	check_that "versions previewed as deleted forever" "$(previewed 'DELETE FOREVER' version | count)" -gt 20
+	check "of those, outside the cold buckets" 0 "$(previewed 'DELETE FOREVER' version | grep -vc '^version [^ ]*-cold ' || true)"
+	check_that "files whose order within a second the preview looked up" "$(grep -c 'versions.*prefix=drill/tie-[^ ]*version-id-marker\|versions.*version-id-marker[^ ]*prefix=drill/tie-' "$work/server.log")" -gt 0
+	check "buckets with changes" 7 "$(jq -r '.bucket // empty' preview.txt | sort -u | count)"
+
+	steps apply >apply.sh
+	check_that "applying it with the restore key fails" "$(exit_code as restore bash -e apply.sh)" -ne 0
+	check "versions and markers changed by that" 0 "$(comm -3 versions-before <(versions) | count)"
+	key=$(previewed 'DELETE FOREVER' version | head -1)
+	check "deleting a locked version without bypassing the lock" refused "$(s3api admin delete-object --bucket "$(echo "$key" | cut -d ' ' -f 2)" \
+		--version-id "$(echo "$key" | cut -d ' ' -f 3)" --key "$(echo "$key" | cut -d ' ' -f 4- | jq -r .)" >>log 2>&1 && echo deleted || echo refused)"
+	check "the guide's rollback" 0 "$(exit_code as admin bash -e apply.sh)"
+	versions >versions-after
+	check "versions permanently deleted but not previewed, or previewed but not deleted" 0 \
+		"$(comm -3 <(comm -23 versions-before versions-after | grep '^version') <(previewed 'DELETE FOREVER' version) | count)"
+	check "delete markers removed but not previewed, or previewed but not removed" 0 \
+		"$(comm -3 <(comm -23 versions-before versions-after | grep '^marker') <(previewed "$marker" marker) | count)"
+	check "files that differ from before the attack" 0 "$(comm -3 files-before <(files) | count)"
+	check "the rollback once more" 0 "$(exit_code as admin bash -e apply.sh)"
+	check "versions and markers changed by that" 0 "$(comm -3 versions-after <(versions) | count)"
+
+	steps replace >replace.sh
+	as admin bash -e replace.sh >key.json
+	jq -r '.AccessKey | "\(.AccessKeyId) \(.SecretAccessKey)"' key.json >"$work/keys/backup"
+	check "backup keys left with the stolen one's ID" 0 "$(as admin aws iam list-access-keys --user-name rusticle-backup --output text | grep -c "$id" || true)"
+	steps cache >cache.sh
+	steps check >check.sh
+	check "rustic's cache before it is cleared" kept "$([ -d "$work/cache/rustic" ] && echo kept || echo gone)"
+	cached_rustic restore GLACIER bash -e cache.sh
+	check "rustic's cache" gone "$([ -d "$work/cache/rustic" ] && echo kept || echo gone)"
+	for class in GLACIER_IR GLACIER DEEP_ARCHIVE; do
+		check "$class: the guide's check" 0 "$(exit_code cached_rustic restore "$class" bash -e check.sh)"
+		if [ "$class" != GLACIER_IR ]; then
+			pack_list restore "$class" whole latest dry
+			thaw "$(bucket "$class" cold)" whole
+		fi
+		check "$class: restore" 0 "$(exit_code rustic restore "$class" restore latest:/source "out-$class")"
+		check "$class: the restored files match the source" same "$(same_files src "out-$class")"
+		check "$class: a new backup with the new key" 0 "$(exit_code rustic backup "$class" backup --as-path /source src)"
+	done
+}
+
 ### Start the test server and apply the Terraform configuration to it
 
-all="connection classes checksums throttle interrupted_upload stand_in guide"
+all="connection classes checksums throttle interrupted_upload stand_in guide drill"
 [ $# -gt 0 ] || eval "set -- $all"
 platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 "$here/fetch-rustic.sh" "$platform" "$work/rustic"
