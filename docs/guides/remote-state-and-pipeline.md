@@ -120,6 +120,7 @@ terraform -chdir=pipeline apply
 
 - If AWS says the identity provider already exists, add `create_github_provider = false` to `pipeline/terraform.tfvars`. An account can have only one for GitHub.
 - If you set `bucket_names` for Rusticle, list those names there too: `extra_bucket_names = ["existing-hot", "existing-cold"]`.
+- The roles only cover users whose names start with `rusticle-`. If you set `user_names` to other names, for example because you adopted an existing setup, first add each one to `users` in `pipeline/main.tf`, in the same form as the entry there. Otherwise AWS refuses the plan.
 
 | Role | Who can use it | What it can do |
 |---|---|---|
