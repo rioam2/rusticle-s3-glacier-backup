@@ -52,8 +52,7 @@ func docker(t *testing.T, args ...string) string {
 // create makes a container with its own config volume. Both are removed after the test.
 func create(t *testing.T, args ...string) string {
 	t.Helper()
-	id := docker(t, append([]string{"create", "-v", "/config"}, args...)...)
-	id = id[strings.LastIndex(id, "\n")+1:] // skip image pull output
+	id := docker(t, append([]string{"create", "--quiet", "-v", "/config"}, args...)...)
 	t.Cleanup(func() { docker(t, "rm", "-f", "-v", id) })
 	return id
 }
@@ -61,7 +60,7 @@ func create(t *testing.T, args ...string) string {
 // inside runs a shell command that sees the container's processes and volumes.
 func inside(t *testing.T, container, command string) string {
 	t.Helper()
-	return docker(t, "run", "--rm", "--pid", "container:"+container, "--cap-add", "SYS_PTRACE",
+	return docker(t, "run", "--quiet", "--rm", "--pid", "container:"+container, "--cap-add", "SYS_PTRACE",
 		"--volumes-from", container, helperImage, "sh", "-c", command)
 }
 
