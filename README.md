@@ -117,7 +117,7 @@ If you already back up with rustic to buckets that Terraform created, don't run 
 
 Terraform creates a backup user and a restore user, but no keys, so no secret enters its state. Afterwards it prints:
 
-- `settings_block`: versioned JSON naming the region, each repository's buckets and the settings bucket. It holds no secrets; paste it into Rusticle. Show it again with `terraform output -raw settings_block`.
+- `settings_block`: versioned JSON naming the region, each repository's buckets, the settings bucket and the two users. It holds no secrets; paste it into Rusticle. Show it again with `terraform output -raw settings_block`.
 - `key_commands`: the exact AWS CLI commands for creating and deleting both keys. Run them with your admin credentials.
 
 The backup key can add and hide data, read the hot buckets and the settings copy, and read bucket settings, alarms and storage metrics. It can't read or thaw archived data, permanently delete a version, change bucket settings, or publish to any topic but Rusticle's alerts. The one archived object it may read is each repository's encrypted `config`, which rustic checks for when it creates a repository. Create a restore key only for a restore, and delete it afterwards: it can read and thaw everything, but can't write or delete.

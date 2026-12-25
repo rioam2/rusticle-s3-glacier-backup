@@ -101,6 +101,7 @@ func TestUnusableSettingsBlocksAreRefused(t *testing.T) {
 		"no cold bucket":     {edit(`,"cold":"example-fr-cold"`, ``), "cold bucket of GLACIER"},
 		"bucket with a path": {edit(`"example-fr-hot"`, `"example/../x"`), "hot bucket of GLACIER"},
 		"bucket twice":       {edit(`"example-da-hot"`, `"example-ir-hot"`), "example-ir-hot"},
+		"unsafe user name":   {edit(`"version":1`, `"version":1,"user_names":{"backup":"x; rm -rf ."}`), "no valid user names"},
 		"no settings bucket": {edit(`,"settings_bucket":"example-settings"`, ``), "settings bucket"},
 	} {
 		a := i.send(t, "POST", "/api/connection", connection("settingsBlock", c.block))

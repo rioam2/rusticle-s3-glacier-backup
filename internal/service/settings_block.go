@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,13 @@ type settingsBlock struct {
 	Region         string       `json:"region"`
 	Repositories   []repository `json:"repositories"`
 	SettingsBucket string       `json:"settings_bucket"`
+	UserNames      userNames    `json:"user_names"`
+}
+
+// userNames are the AWS users that hold the backup and restore keys.
+type userNames struct {
+	Backup  string `json:"backup"`
+	Restore string `json:"restore"`
 }
 
 type repository struct {
@@ -27,6 +35,7 @@ const settingsBlockVersion = 1
 var (
 	regionName = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
 	bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	userName   = regexp.MustCompile(`^[\w+=,.@-]{1,64}$`) // what AWS allows, which is also safe in a command
 	classNames = map[string]string{
 		"GLACIER_IR": "Instant Retrieval", "GLACIER": "Flexible Retrieval", "DEEP_ARCHIVE": "Deep Archive",
 	}
@@ -55,6 +64,9 @@ func parseSettingsBlock(text string) (block settingsBlock, plain string, err err
 	if *block.Version != settingsBlockVersion {
 		return block, "", fmt.Errorf("This settings block is version %d. This Rusticle understands version %d. Update Rusticle, or print a new block with the matching Terraform module.", *block.Version, settingsBlockVersion)
 	}
+	// The names Terraform uses unless others are chosen, for a block without any.
+	block.UserNames.Backup = cmp.Or(block.UserNames.Backup, "rusticle-backup")
+	block.UserNames.Restore = cmp.Or(block.UserNames.Restore, "rusticle-restore")
 	if problem := block.problem(); problem != "" {
 		return block, "", fmt.Errorf("This settings block %s. Print it again with \"terraform output -raw settings_block\" and copy all of it.", problem)
 	}
@@ -72,6 +84,9 @@ func (b settingsBlock) buckets() (names []string) {
 func (b settingsBlock) problem() string {
 	if !regionName.MatchString(b.Region) {
 		return "names no valid region"
+	}
+	if !userName.MatchString(b.UserNames.Backup) || !userName.MatchString(b.UserNames.Restore) {
+		return "has no valid user names"
 	}
 	if len(b.Repositories) == 0 {
 		return "lists no repositories"

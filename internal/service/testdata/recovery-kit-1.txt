@@ -43,7 +43,11 @@ EXAMPLEEXAMPLEEXAMPLE23456
       "cold": "example-da-cold"
     }
   ],
-  "settings_bucket": "example-settings"
+  "settings_bucket": "example-settings",
+  "user_names": {
+    "backup": "rusticle-backup",
+    "restore": "rusticle-restore"
+  }
 }
 ```
 

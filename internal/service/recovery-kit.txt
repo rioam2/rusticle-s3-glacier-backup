@@ -38,14 +38,14 @@ Only recovery needs this key. Restoring without Rusticle needs a restore key ins
 If your NAS was stolen, first delete the old backup key. Run these with your AWS admin credentials. The first command lists the IDs of the keys, and the second deletes one:
 
 ```sh backup key
-aws iam list-access-keys --user-name {{.BackupUser}}
-aws iam delete-access-key --user-name {{.BackupUser}} --access-key-id '<access key ID>'
+aws iam list-access-keys --user-name {{.UserNames.Backup}}
+aws iam delete-access-key --user-name {{.UserNames.Backup}} --access-key-id '<access key ID>'
 ```
 
 Then create the new key. AWS allows two for each user.
 
 ```sh backup key
-aws iam create-access-key --user-name {{.BackupUser}}
+aws iam create-access-key --user-name {{.UserNames.Backup}}
 ```
 
 If your NAS wasn't stolen, delete the old key once recovery is finished.

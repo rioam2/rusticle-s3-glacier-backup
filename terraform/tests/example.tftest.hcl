@@ -52,8 +52,9 @@ run "prints_a_settings_block_without_secrets" {
         { class = "DEEP_ARCHIVE", hot = "rusticle-123456789012-deep-archive-hot", cold = "rusticle-123456789012-deep-archive-cold" },
       ]
       settings_bucket = "rusticle-123456789012-settings"
+      user_names      = { backup = "rusticle-backup", restore = "rusticle-restore" }
     }
-    error_message = "The settings block must be versioned JSON naming the region, every repository and the settings bucket, and nothing else."
+    error_message = "The settings block must be versioned JSON naming the region, every repository, the settings bucket and the users, and nothing else."
   }
 }
 

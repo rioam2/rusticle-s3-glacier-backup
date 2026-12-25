@@ -264,6 +264,22 @@ func TestTheKitHoldsEverythingButAWSKeys(t *testing.T) {
 	}
 }
 
+func TestTheKitUsesTheUserNamesInTheSettingsBlock(t *testing.T) {
+	t.Parallel()
+	i := start(t, awsOptions(t.TempDir(), startStandIn(t))).claim(t)
+	block := strings.TrimSuffix(settingsBlock, "}") + `,"user_names":{"backup":"example-writer","restore":"example-reader"}}`
+	i.connect(t, "/api/connection", connection("settingsBlock", block))
+	kit, _ := i.download(t, "")
+	for _, want := range []string{"create-access-key --user-name example-writer", "delete-access-key --user-name example-reader"} {
+		if !strings.Contains(kit, want) {
+			t.Errorf("the kit doesn't contain %q", want)
+		}
+	}
+	if strings.Contains(kit, "rusticle-backup") || strings.Contains(kit, "rusticle-restore") {
+		t.Error("the kit still has the default user names")
+	}
+}
+
 func TestTheRepositoryPasswordStaysPrivate(t *testing.T) {
 	t.Parallel()
 	w := startWatched(t, "-aws-endpoint", startStandIn(t).URL)

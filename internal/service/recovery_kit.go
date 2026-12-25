@@ -21,9 +21,6 @@ import (
 // settings block. Keep a sample of every format in testdata.
 const kitFormat = 1
 
-// The names Terraform gives the two users.
-const backupUser, restoreUser = "rusticle-backup", "rusticle-restore"
-
 //go:embed recovery-kit.txt
 var kitText string
 
@@ -35,7 +32,7 @@ func kitSteps() string {
 	steps = regexp.MustCompile(`(?s)<!-- guide only -->\n.*?<!-- end -->\n`).ReplaceAllString(steps, "")
 	steps = regexp.MustCompile(`(?s)<!-- kit only\n(.*?)-->\n`).ReplaceAllString(steps, "$1")
 	return strings.NewReplacer(
-		restoreUser, "{{.RestoreUser}}",
+		"rusticle-restore", "{{.UserNames.Restore}}",
 		"](guides/", "](https://github.com/rioam2/rusticle-s3-glacier-backup/blob/main/docs/guides/",
 	).Replace(steps)
 }
@@ -61,7 +58,7 @@ func writeKit(w io.Writer, settingsBlock, password string) error {
 	}
 	return kitTemplate.ExecuteTemplate(w, "kit", map[string]any{
 		"Format": kitFormat, "Password": password, "SettingsBlock": indented.String(), "Region": block.Region, "Repositories": repositories,
-		"BackupUser": backupUser, "RestoreUser": restoreUser, "Thaw": scripts.Thaw,
+		"UserNames": block.UserNames, "Thaw": scripts.Thaw,
 	})
 }
 
