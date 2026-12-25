@@ -403,7 +403,7 @@ Recovery covers a lost NAS, a lost or damaged config folder, and a planned move 
 - Local state is the default. Remote state and the GitHub Actions pipeline move to an optional guide with working examples.
 - Region has no default and must be chosen. **(call)**
 - The missed-backup alarm starts disabled. The setup guide ends by enabling it after the first backup.
-- The settings block is versioned JSON holding a list of repositories and the settings bucket. Rusticle rejects versions it does not understand.
+- The settings block is versioned JSON holding a list of repositories, the settings bucket and, optionally, the names of the two AWS users, which the recovery kit needs for its key commands. A block without them means the default names. Rusticle rejects versions it does not understand.
 - Names can be overridden so an existing deployment can adopt the module. The existing repository takes the place of its storage class, and the other two and the settings bucket are created new. A guide covers moving its Terraform state, and requires a plan showing no bucket replacement before applying.
 
 ### Low memory
