@@ -8,6 +8,8 @@ import { NoAnswer } from './sign-in'
 export const connectionKey = ['connection']
 
 type Update = { checks: CheckItem[]; problem: { title: string; text: string } | null; passed: boolean }
+/** error is set if setup was finished in another tab during the test. */
+type Message = Update | { error: string }
 type Test = Partial<Update> & {
   busy?: boolean
   /** No answer, or one that stopped halfway. */
@@ -24,8 +26,8 @@ export function useConnectionTest(path: string, onSessionEnd: () => void) {
       let last: Test = {}
       setProgress(last)
       const res = await fetch(path, { method: 'POST', body: JSON.stringify(body) })
-      if (res.status === 401) {
-        onSessionEnd()
+      if (res.status === 401 || res.status === 409) {
+        onSessionEnd() // or setup was finished in another tab
         return {}
       }
       if (res.status === 400) return { refusal: await res.json() }
@@ -39,7 +41,12 @@ export function useConnectionTest(path: string, onSessionEnd: () => void) {
         const messages = text.split('\n\n')
         text = messages.pop()!
         for (const message of messages) {
-          last = JSON.parse(message.slice('data: '.length))
+          const update: Message = JSON.parse(message.slice('data: '.length))
+          if ('error' in update) {
+            onSessionEnd()
+            return {}
+          }
+          last = update
           setProgress(last)
         }
       }

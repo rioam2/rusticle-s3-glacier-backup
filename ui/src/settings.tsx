@@ -5,6 +5,7 @@ import { Button } from './controls'
 import { Details, Panel } from './data'
 import { Banner } from './feedback'
 import { Icon } from './icons'
+import { KitDownload } from './recovery-kit'
 
 type Limit = { values: number[] | null; readAt: string | null; failed: boolean }
 type Connection = {
@@ -146,6 +147,17 @@ export function Settings({ onSessionEnd }: { onSessionEnd: () => void }) {
               Read from AWS with each connection test. To change one, change it in Terraform, then test the connection.
             </p>
           </Part>
+        </Panel>
+      </section>
+      <section class="max-w-[900px]" aria-labelledby="recovery-kit">
+        <Panel>
+          <h2 id="recovery-kit">Recovery kit</h2>
+          <p class="mt-1.5 mb-3.5 max-w-[700px] text-muted">
+            The recovery kit holds the repository password, the settings block and restore instructions for every
+            storage class, including unused ones. It holds <b>no AWS keys</b>. Download it again to keep a current copy
+            somewhere other than this NAS.
+          </p>
+          <KitDownload onSessionEnd={onSessionEnd} />
         </Panel>
       </section>
     </>

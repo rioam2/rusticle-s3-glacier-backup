@@ -51,7 +51,7 @@ test('mistakes are named where they are, and nothing is saved until the test pas
   await expect(works).toContainText('missing write permission may only show at the first backup')
   await expect(works).toBeFocused()
   await button(page, 'Continue').click()
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Save the recovery kit' })).toBeFocused()
 })
 
 test('setup that stopped halfway continues after signing in, and can be left', async ({ page, service }) => {

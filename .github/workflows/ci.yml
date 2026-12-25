@@ -75,6 +75,22 @@ jobs:
         run: mkdir -p internal/service/web/dist && touch internal/service/web/dist/index.html
       - run: scripts/check-s3.sh
 
+  # Makes a recovery kit, restores every storage class by following its commands
+  # with plain rustic, and compares the files: no AWS account.
+  recovery-kit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Stand in for the UI, which this check doesn't use
+        run: mkdir -p internal/service/web/dist && touch internal/service/web/dist/index.html
+      - run: scripts/check-kit.sh
+
   # Follows the guide to adopting an existing setup on a sample one, and checks
   # that no bucket is replaced: no AWS account.
   adoption:

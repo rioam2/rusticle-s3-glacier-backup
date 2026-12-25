@@ -79,5 +79,7 @@ output "settings_block" {
       cold  = module.repository[class].buckets.cold
     }]
     settings_bucket = aws_s3_bucket.settings.bucket
+    # For the key commands in the recovery kit.
+    user_names = { backup = aws_iam_user.backup.name, restore = aws_iam_user.restore.name }
   })
 }

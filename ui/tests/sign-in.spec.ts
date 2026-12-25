@@ -25,7 +25,7 @@ async function signIn(page: Page, typed: string) {
 test('claiming a new install, signing out and signing in', async ({ page, service }) => {
   await page.goto(service.url)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Enter the one-time code')
-  await expect(page.getByText('Set up Rusticle · step 1 of 3')).toBeVisible()
+  await expect(page.getByText('Set up Rusticle · step 1 of 5')).toBeVisible()
   await expect(page.getByRole('contentinfo')).toContainText('Plain HTTP')
   await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Overview' })).toBeDisabled()
   await expect(page.getByRole('button', { name: /attention|Account|Menu/ })).toHaveCount(0)
@@ -39,7 +39,7 @@ test('claiming a new install, signing out and signing in', async ({ page, servic
   await page.keyboard.press('Enter')
 
   await expect(page.getByRole('heading', { name: 'Choose the admin password' })).toBeFocused()
-  await expect(page.getByRole('status').filter({ hasText: 'Step 2 of 3, Choose the admin password' })).toBeAttached()
+  await expect(page.getByRole('status').filter({ hasText: 'Step 2 of 5, Choose the admin password' })).toBeAttached()
   await newPassword(page).fill('8 chars.')
   await confirm(page).fill('8 chars')
   await expect(newPassword(page)).toHaveAccessibleDescription(/This password has 8 characters. Use at least 12./)
@@ -57,7 +57,7 @@ test('claiming a new install, signing out and signing in', async ({ page, servic
   await button(page, 'Continue').click()
 
   await expect(page.getByRole('heading', { name: 'Connect to AWS' })).toBeFocused()
-  await expect(page.getByRole('status').filter({ hasText: 'Step 3 of 3, Connect to AWS' })).toBeAttached()
+  await expect(page.getByRole('status').filter({ hasText: 'Step 3 of 5, Connect to AWS' })).toBeAttached()
   await expect(button(page, 'Test connection')).toHaveAccessibleDescription(
     'Paste the settings block and enter the backup key to test.',
   )
@@ -65,6 +65,14 @@ test('claiming a new install, signing out and signing in', async ({ page, servic
   await button(page, 'Test connection').click()
   await expect(page.getByRole('status').filter({ hasText: 'Connection works' })).toBeVisible()
   await button(page, 'Continue').click()
+
+  await expect(page.getByRole('heading', { name: 'Save the recovery kit' })).toBeFocused()
+  await expect(page.getByRole('status').filter({ hasText: 'Step 4 of 5, Save the recovery kit' })).toBeAttached()
+  await button(page, 'Download recovery kit').click()
+  await page.getByLabel('I saved the recovery kit').check()
+  await button(page, 'Finish setup').click()
+  await expect(page.getByRole('heading', { name: 'Rusticle is ready' })).toBeFocused()
+  await button(page, 'Open the overview').click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Overview')
 
   await button(page, 'Account').click()
@@ -294,6 +302,17 @@ for (const colorScheme of ['dark', 'light'] as const) {
       await expect(page.getByText('Connection works')).toBeVisible()
       await check('setup-3-passed')
       await button(page, 'Continue').click()
+      await expect(page.getByLabel('Repository password (generated)', { exact: true })).toBeVisible()
+      await check('setup-4-not-downloaded')
+      await button(page, 'Download recovery kit').click()
+      await expect(page.getByText('Downloaded just now')).toBeVisible()
+      await check('setup-4-not-confirmed')
+      await page.getByLabel('I saved the recovery kit').check()
+      await check('setup-4-confirmed')
+      await button(page, 'Finish setup').click()
+      await expect(page.getByText('Setup is complete')).toBeVisible()
+      await check('setup-5')
+      await button(page, 'Open the overview').click()
       await expect(page.getByText('The service is running')).toBeVisible()
       await button(page, size === 'phone' ? 'Menu' : 'Account').click()
       await check('overview-account')

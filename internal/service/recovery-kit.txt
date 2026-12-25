@@ -1,0 +1,61 @@
+# Rusticle recovery kit, format {{.Format}}
+
+After losing your NAS, you need three things to get your data back:
+
+1. The **repository password**. It is in this kit.
+2. The **settings block**. It is in this kit.
+3. **AWS admin access**: the login to your AWS account. It is not in this kit.
+
+**Don't keep this kit or your AWS login only on the NAS.** That includes a password manager that runs on the NAS, because it is lost together with the NAS. Keep both on another computer, on paper, or in a password manager that runs somewhere else.
+
+**Keep this kit private.** Anyone who has it and an AWS key that can read your data can restore everything. Without the repository password, nobody can: not you, not Rusticle, not AWS.
+
+This kit holds no AWS keys. It has the commands for making new ones.
+
+This is plain text. Commands to run are between lines that start with ```.
+
+## Repository password
+
+```repository-password
+{{.Password}}
+```
+
+## Settings block
+
+```settings-block
+{{.SettingsBlock}}
+```
+
+## Two ways back
+
+- **Set Rusticle up again.** This is called recovery, and brings back your plans. Your files then come back through restores in Rusticle. The version that made this kit can't do this yet, so install a newer one that offers recovery during setup. It asks for the repository password, the settings block and a new backup key.
+- **Restore your files without Rusticle.** This works on any Linux or macOS computer, for every storage class, and needs only this kit and AWS admin access. The steps are [below](#restore-without-rusticle).
+
+### A new backup key
+
+Only recovery needs this key. Restoring without Rusticle needs a restore key instead, which step 1 below creates.
+
+If your backup user has another name, for example because you adopted an existing setup, use that name in the commands below. With the Terraform state, `terraform output user_names` prints it. Otherwise, find it in the AWS console.
+
+If your NAS was stolen, first delete the old backup key. Run these with your AWS admin credentials. The first command lists the IDs of the keys, and the second deletes one:
+
+```sh backup key
+aws iam list-access-keys --user-name {{.UserNames.Backup}}
+aws iam delete-access-key --user-name {{.UserNames.Backup}} --access-key-id '<access key ID>'
+```
+
+Then create the new key. AWS allows two for each user.
+
+```sh backup key
+aws iam create-access-key --user-name {{.UserNames.Backup}}
+```
+
+If your NAS wasn't stolen, delete the old key once recovery is finished.
+
+# Restore without Rusticle
+
+{{template "steps" .}}
+# The thaw script
+
+```thaw.sh
+{{.Thaw}}```

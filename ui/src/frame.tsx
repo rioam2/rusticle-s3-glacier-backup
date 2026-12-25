@@ -6,6 +6,12 @@ import { Icon, Mark, Wordmark, type IconName } from './icons'
 import { StatusChip, type Status } from './status'
 
 export type Section = { name: string; href: string; /** Dimmed and not a link, as during setup. */ blocked?: boolean }
+/** Each section has its own address, which the service answers with this same page. */
+export const sections = [
+  { name: 'Overview', href: '/' },
+  { name: 'Settings', href: '/settings' },
+]
+
 export type AttentionItem = { title: string; text: string; action?: { label: string; href: string } }
 export type RunningItem = {
   title: string

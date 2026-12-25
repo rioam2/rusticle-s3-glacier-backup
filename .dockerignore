@@ -3,6 +3,8 @@
 /.git/
 /.claude/
 /docs/*
+!/docs/docs.go
+!/docs/restore-without-rusticle.md
 !/docs/design/
 /docs/design/*
 !/docs/design/tokens.css
