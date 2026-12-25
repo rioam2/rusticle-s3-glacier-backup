@@ -24,8 +24,8 @@ export function useConnectionTest(path: string, onSessionEnd: () => void) {
       let last: Test = {}
       setProgress(last)
       const res = await fetch(path, { method: 'POST', body: JSON.stringify(body) })
-      if (res.status === 401) {
-        onSessionEnd()
+      if (res.status === 401 || res.status === 409) {
+        onSessionEnd() // or setup was finished in another tab
         return {}
       }
       if (res.status === 400) return { refusal: await res.json() }

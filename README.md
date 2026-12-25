@@ -1,6 +1,6 @@
 # Rusticle
 
-Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: you can set an admin password, connect it to AWS and sign in, but it can't back anything up yet. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
+Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: you can set an admin password, connect it to AWS and save a recovery kit, but it can't back anything up yet. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
 
 Rusticle is an independent project. It is not affiliated with, or endorsed by, the rustic project.
 
@@ -22,7 +22,7 @@ docker compose logs rusticle
 
 Then choose the admin password. The code changes with each start until then, and is useless afterwards.
 
-The last step connects Rusticle to AWS, which needs the [storage](#create-the-storage-on-aws) and a [backup key](#keys-and-the-settings-block). You can stop here and sign in again once you have them.
+The next step connects Rusticle to AWS, which needs the [storage](#create-the-storage-on-aws) and a [backup key](#keys-and-the-settings-block). You can stop here and sign in again once you have them. The last step is to save the [recovery kit](#the-recovery-kit).
 
 Inside the container the port is always 8080, and the image's health check uses it. Change the published port, not `-listen`.
 
@@ -32,7 +32,7 @@ Inside the container the port is always 8080, and the image's health check uses 
 
 **Never expose Rusticle to the internet.** Don't forward its port on your router. To reach it from outside, use a VPN.
 
-**Plain HTTP can be read by others on your network**, including the admin password when you type it. Every page warns that it uses plain HTTP, but not about the password. Use HTTPS if you don't trust everyone on your network: put Rusticle behind a reverse proxy that has a certificate.
+**Plain HTTP can be read by others on your network**, including the admin password when you type it and the recovery kit when you download it. Every page warns that it uses plain HTTP, but not about these. Use HTTPS if you don't trust everyone on your network: put Rusticle behind a reverse proxy that has a certificate.
 
 Sessions end after 12 hours without activity and whenever Rusticle restarts. Five wrong codes or passwords in a row pause further attempts from that address for five minutes. Some Docker setups, such as Docker Desktop, hide the addresses of computers on your network. All of them then share one limit.
 
@@ -47,6 +47,19 @@ services:
 ```
 
 Rusticle then believes its `X-Forwarded-For` and `X-Forwarded-Proto` headers, which the proxy must set. Without this, all users share one limit on wrong passwords, and session cookies aren't limited to HTTPS. List only proxies: anyone else at a listed address could get around the limit.
+
+### The recovery kit
+
+Setup generates the repository password, which encrypts your backups, and ends once you confirm that you saved the recovery kit. The kit is one text file with everything you need to get your data back after losing the NAS, except the login to your AWS account:
+
+- the repository password, without which nobody can recover the data
+- the settings block
+- the commands for making new AWS keys; it holds no keys itself
+- the steps for restoring every storage class with plain rustic, and the thaw script they use
+
+**Don't keep the kit or your AWS login only on the NAS.** That includes a password manager that runs on the NAS. Anyone who has the kit and an AWS key that can read your data can restore everything, so keep it private too.
+
+To download it again, open Settings and enter the admin password.
 
 ### The encryption key
 
@@ -190,10 +203,11 @@ go test ./...        # service and script tests; a stand-in answers instead of A
 scripts/test-terraform.sh  # Terraform, planned without an AWS account; needs Terraform
 scripts/scan.sh      # secrets, account IDs, email addresses and personal paths in this branch's commits
 scripts/check-s3.sh  # key checks, backup, maintenance, restore and the rollback drill over S3, against a local test server; about 15 minutes
+scripts/check-kit.sh  # makes a recovery kit and restores every storage class by following it, against the same server; about a minute
 scripts/check-adoption.sh  # the guide to adopting an existing setup, followed on a sample one; about 5 minutes
 ```
 
-`check-s3.sh` needs the built UI, Go, Python 3.11 or later, Terraform, the AWS CLI, jq and OpenSSL, but no AWS account. It applies the Terraform configuration to a local [S3 test server](docs/research/s3-test-server.md), which also lists what that server can't prove. It runs the commands printed in the [restore](docs/restore-without-rusticle.md) and [rollback](docs/guides/roll-back-tampered-storage.md) guides, so changing a guide changes the check. `check-adoption.sh` needs the same except the built UI, Go and OpenSSL. It runs the commands and files printed in the [adoption guide](docs/guides/adopt-existing-setup.md), so change the guide and the sample setup in `terraform/tests/existing-setup` together.
+`check-s3.sh` needs the built UI, Go, Python 3.11 or later, Terraform, the AWS CLI, jq and OpenSSL, but no AWS account. It applies the Terraform configuration to a local [S3 test server](docs/research/s3-test-server.md), which also lists what that server can't prove. It runs the commands printed in the [restore](docs/restore-without-rusticle.md) and [rollback](docs/guides/roll-back-tampered-storage.md) guides, so changing a guide changes the check. The restore guide is also the source of the recovery kit's steps, which `check-kit.sh` follows. That needs the same except Terraform, jq and OpenSSL. `check-adoption.sh` needs the same except the built UI, Go and OpenSSL. It runs the commands and files printed in the [adoption guide](docs/guides/adopt-existing-setup.md), so change the guide and the sample setup in `terraform/tests/existing-setup` together.
 
 The container tests also need Docker, and take about a minute because they watch an idle container:
 

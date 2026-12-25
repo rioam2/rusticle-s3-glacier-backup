@@ -18,8 +18,8 @@ function App() {
     getSession().then(setSession, () => setFailed(true))
   }
   useEffect(load, [])
-  if (session?.state === 'setup' || session?.state === 'connect')
-    return <Setup connect={session.state === 'connect'} onDone={load} />
+  if (session?.state === 'setup' || session?.state === 'connect' || session?.state === 'kit')
+    return <Setup state={session.state} onDone={load} />
   if (session?.state === 'signedOut') return <SignIn ended={session.ended} onDone={load} />
   if (session) return <SignedIn onSessionEnd={setSession} />
   return (

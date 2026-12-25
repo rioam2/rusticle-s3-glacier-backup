@@ -152,7 +152,7 @@ func TestAWorkingConnectionIsTestedStepByStepAndSaved(t *testing.T) {
 	if last := updates[len(updates)-1]; !last.Passed || last.Problem != nil {
 		t.Errorf("result = %+v, want a pass", last)
 	}
-	if a := i.send(t, "GET", "/api/session", nil); a.State != "signedIn" {
+	if a := i.send(t, "GET", "/api/session", nil); a.State != "kit" {
 		t.Errorf("session = %+v after connecting", a)
 	}
 	if err := s.Close(); err != nil {

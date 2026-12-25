@@ -5,7 +5,8 @@ import { Actions, Button, TextField } from './controls'
 import { Banner } from './feedback'
 import { Frame } from './frame'
 import { Icon } from './icons'
-import { useAttempts } from './session'
+import { KitForm } from './recovery-kit'
+import { useAttempts, type Session } from './session'
 import { AccountName, availableAgain, NoAnswer, Paused, useSignOut } from './sign-in'
 
 const steps = [
@@ -24,13 +25,31 @@ const steps = [
     title: 'Connect to AWS',
     text: 'Paste what Terraform printed and the backup key. Rusticle tests the connection and checks that the key cannot read archived data.',
   },
+  {
+    name: 'Recovery kit',
+    title: 'Save the recovery kit',
+    text: 'If the NAS is lost, the kit and your AWS access are everything you need to get your data back. Save it before the first backup.',
+  },
+  { name: 'Finish', title: 'Rusticle is ready', text: 'You are signed in as admin.' },
 ]
 const minLength = 12 // the service checks this too
 
-/** onDone asks the service again how far setup is. connect is set once someone is signed in. */
-export function Setup({ connect, onDone }: { connect: boolean; onDone: () => void }) {
+const firstSteps = { connect: 2, kit: 3 }
+
+/** onDone asks the service again how far setup is. */
+export function Setup({
+  state,
+  onDone,
+}: {
+  state: Exclude<Session['state'], 'signedIn' | 'signedOut'>
+  onDone: () => void
+}) {
   const [typing, setStep] = useState(0)
-  const step = connect ? 2 : typing
+  const signedIn = state !== 'setup'
+  // Someone who is signed in starts at the step the service names, and can go on or back from there.
+  const [moved, setMoved] = useState<number>()
+  const step = signedIn ? (moved ?? firstSteps[state]) : typing
+  const [typed, setTyped] = useState({ settingsBlock: '', keyId: '' })
   const { onSignOut, error: signOutError } = useSignOut(onDone)
   const [code, setCode] = useState('')
   const [wrong, setWrong] = useState(0)
@@ -40,6 +59,10 @@ export function Setup({ connect, onDone }: { connect: boolean; onDone: () => voi
   const move = (to: number) => {
     movedRef.current = true
     setStep(to)
+  }
+  const moveSignedIn = (to?: number) => {
+    movedRef.current = true
+    setMoved(to)
   }
   useEffect(() => {
     if (movedRef.current) heading.current?.focus()
@@ -69,7 +92,7 @@ export function Setup({ connect, onDone }: { connect: boolean; onDone: () => voi
   return (
     <Frame
       sections={['Overview', 'Settings'].map((name) => ({ name, href: '/', blocked: true }))}
-      onSignOut={connect ? onSignOut : undefined}
+      onSignOut={signedIn ? onSignOut : undefined}
     >
       <div class="grid items-start gap-x-14 desktop:grid-cols-[minmax(0,1fr)_300px]">
         <div class="max-w-[680px]">
@@ -84,8 +107,20 @@ export function Setup({ connect, onDone }: { connect: boolean; onDone: () => voi
             Step {step + 1} of {steps.length}, {steps[step].title}
           </span>
           {(signOutError || problem) && <div class="mb-5">{signOutError || problem}</div>}
-          {connect ? (
-            <ConnectForm onDone={onDone} />
+          {step === 2 ? (
+            <ConnectForm
+              typed={typed}
+              onTyped={setTyped}
+              connected={state === 'kit'}
+              onDone={() => {
+                moveSignedIn()
+                onDone()
+              }}
+            />
+          ) : step === 3 ? (
+            <KitForm onBack={() => moveSignedIn(2)} onConfirmed={() => moveSignedIn(4)} onStale={onDone} />
+          ) : step === 4 ? (
+            <Finished onOpen={onDone} onSignOut={onSignOut} />
           ) : step === 0 ? (
             <form
               onSubmit={(e) => {
@@ -158,7 +193,7 @@ export function Setup({ connect, onDone }: { connect: boolean; onDone: () => voi
             ))}
           </ol>
           <p class="mt-3 text-muted">The other sections open when setup is finished.</p>
-          {!connect && (
+          {!signedIn && (
             <div class="mt-3.5 border-t border-line py-3.5 text-muted">
               <h2 class="type-overline mb-1.5">Why a code</h2>
               <p>
@@ -262,9 +297,23 @@ function PasswordForm({
 
 const fieldNames = { settingsBlock: 'settings block', keyId: 'backup key ID', secretKey: 'backup secret key' }
 
-/** There is no way back from here: the admin password is already saved, and can't be changed yet. */
-function ConnectForm({ onDone }: { onDone: () => void }) {
-  const [form, setForm] = useState({ settingsBlock: '', keyId: '', secretKey: '' })
+/**
+ * There is no way back from here: the admin password is already saved, and can't be changed yet.
+ * typed outlives this step. The secret key doesn't. connected is set for someone who came back.
+ */
+function ConnectForm({
+  typed,
+  onTyped,
+  connected,
+  onDone,
+}: {
+  typed: { settingsBlock: string; keyId: string }
+  onTyped: (typed: { settingsBlock: string; keyId: string }) => void
+  connected: boolean
+  onDone: () => void
+}) {
+  const [secretKey, setSecretKey] = useState('')
+  const form = { ...typed, secretKey }
   const { test, run, clear } = useConnectionTest('/api/connection', onDone)
   const refused = test.refusal?.field
   useEffect(() => {
@@ -275,7 +324,8 @@ function ConnectForm({ onDone }: { onDone: () => void }) {
     name,
     value: form[name],
     onInput: (value: string) => {
-      setForm({ ...form, [name]: value })
+      if (name === 'secretKey') setSecretKey(value)
+      else onTyped({ ...typed, [name]: value })
       clear() // the result was about other values
     },
     error: refused === name ? test.refusal!.error : undefined,
@@ -341,7 +391,27 @@ function ConnectForm({ onDone }: { onDone: () => void }) {
         >
           {test.busy ? 'Testing…' : tested ? 'Test again' : 'Test connection'}
         </Button>
+        {connected && !tested && !test.busy && <Button onClick={onDone}>Keep the saved connection</Button>}
       </Buttons>
     </form>
   )
 }
+
+const Finished = ({ onOpen, onSignOut }: { onOpen: () => void; onSignOut: () => void }) => (
+  <div class="flex flex-col gap-4">
+    <Banner tone="ok" title="Setup is complete">
+      Rusticle is connected to AWS and the recovery kit is saved. Nothing is backed up yet, because this version can’t
+      make backups.
+    </Banner>
+    <Banner tone="info" title="The AWS missed-backup alarm starts off">
+      That way it cannot fire before there is a backup to miss. Enable it with Terraform after the first backup has
+      succeeded.
+    </Banner>
+    <Buttons>
+      <Button kind="primary" onClick={onOpen}>
+        Open the overview
+      </Button>
+      <Button onClick={onSignOut}>Sign out</Button>
+    </Buttons>
+  </div>
+)

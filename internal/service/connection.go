@@ -56,6 +56,15 @@ func (s *Service) connect(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	confirmed, err := s.db.kitConfirmed()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if confirmed {
+		refuse(w, http.StatusConflict, setupFinished)
+		return
+	}
 	refuseField := func(field, reason string) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"field": field, "error": reason + " Nothing was saved."})
 	}
@@ -252,6 +261,17 @@ func (s *store) saveConnection(v *vault, c connection) error {
 		return err
 	}
 	defer tx.Rollback()
+	// The kit names the storage, so it has to be downloaded again, and is final once confirmed.
+	if _, err := tx.Exec("DELETE FROM recovery_kit WHERE confirmed_at IS NULL"); err != nil {
+		return err
+	}
+	var confirmed bool
+	if err := tx.QueryRow("SELECT EXISTS (SELECT * FROM recovery_kit)").Scan(&confirmed); err != nil {
+		return err
+	}
+	if confirmed {
+		return errors.New("the recovery kit was confirmed meanwhile")
+	}
 	_, err = tx.Exec("INSERT OR REPLACE INTO secrets (name, value) VALUES (?, ?)", backupKeySecret, v.seal(backupKeySecret, key))
 	if err != nil {
 		return err

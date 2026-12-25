@@ -148,6 +148,7 @@ type answer struct {
 	Field               string
 	SettingsBlock       string
 	KeyID               string
+	Password            string // of the repositories
 	TestedAt            time.Time
 	Problem             *struct{ Title, Text string }
 	Limits              map[string]limit

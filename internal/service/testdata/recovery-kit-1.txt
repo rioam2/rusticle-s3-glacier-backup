@@ -1,0 +1,397 @@
+# Rusticle recovery kit, format 1
+
+After losing your NAS, you need three things to get your data back:
+
+1. The **repository password**. It is in this kit.
+2. The **settings block**. It is in this kit.
+3. **AWS admin access**: the login to your AWS account. It is not in this kit.
+
+**Don't keep this kit or your AWS login only on the NAS.** That includes a password manager that runs on the NAS, because it is lost together with the NAS. Keep both on another computer, on paper, or in a password manager that runs somewhere else.
+
+**Keep this kit private.** Anyone who has it and an AWS key that can read your data can restore everything. Without the repository password, nobody can: not you, not Rusticle, not AWS.
+
+This kit holds no AWS keys. It has the commands for making new ones.
+
+This is plain text. Commands to run are between lines that start with ```.
+
+## Repository password
+
+```repository-password
+EXAMPLEEXAMPLEEXAMPLE23456
+```
+
+## Settings block
+
+```settings-block
+{
+  "version": 1,
+  "region": "eu-north-1",
+  "repositories": [
+    {
+      "class": "GLACIER_IR",
+      "hot": "example-ir-hot",
+      "cold": "example-ir-cold"
+    },
+    {
+      "class": "GLACIER",
+      "hot": "example-fr-hot",
+      "cold": "example-fr-cold"
+    },
+    {
+      "class": "DEEP_ARCHIVE",
+      "hot": "example-da-hot",
+      "cold": "example-da-cold"
+    }
+  ],
+  "settings_bucket": "example-settings"
+}
+```
+
+## Two ways back
+
+- **Set Rusticle up again.** This is called recovery, and brings back your plans. Your files then come back through restores in Rusticle. The version that made this kit can't do this yet, so install a newer one that offers recovery during setup. It asks for the repository password, the settings block and a new backup key.
+- **Restore your files without Rusticle.** This works on any Linux or macOS computer, for every storage class, and needs only this kit and AWS admin access. The steps are [below](#restore-without-rusticle).
+
+### A new backup key
+
+Only recovery needs this key. Restoring without Rusticle needs a restore key instead, which step 1 below creates.
+
+If your NAS was stolen, first delete the old backup key. Run these with your AWS admin credentials. The first command lists the IDs of the keys, and the second deletes one:
+
+```sh backup key
+aws iam list-access-keys --user-name rusticle-backup
+aws iam delete-access-key --user-name rusticle-backup --access-key-id '<access key ID>'
+```
+
+Then create the new key. AWS allows two for each user.
+
+```sh backup key
+aws iam create-access-key --user-name rusticle-backup
+```
+
+If your NAS wasn't stolen, delete the old key once recovery is finished.
+
+# Restore without Rusticle
+
+## What you need
+
+- **This kit**, saved as `rusticle-recovery-kit.txt` in a new, empty folder that you will work in.
+- **AWS admin access**, to create a restore key.
+- A Linux or macOS computer with enough free disk space for the files, and on it:
+  - [rustic 0.12.0](https://github.com/rustic-rs/rustic/releases/tag/v0.12.0), the version these steps are tested with
+  - a current [AWS CLI 2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
+
+Each storage class is a separate repository. Follow the steps once for each one you restore from.
+
+| Storage class | In the settings block | Steps | Thaw speeds, with AWS's typical times |
+|---|---|---|---|
+| Instant Retrieval | `GLACIER_IR` | Skip steps 5 and 6 | No thaw needed |
+| Flexible Retrieval | `GLACIER` | All | `Bulk` 5 to 12 hours, `Standard` 3 to 5 hours, `Expedited` 1 to 5 minutes for all but the largest packs |
+| Deep Archive | `DEEP_ARCHIVE` | All | `Bulk` up to 48 hours, `Standard` up to 12 hours |
+
+AWS charges for retrieving data, for keeping thawed copies and for downloading. Faster thaws cost more, and downloading is often the largest part. Check [AWS's prices](https://aws.amazon.com/s3/pricing/) before a large restore.
+
+## 1. Create a restore key
+
+Run this with your AWS admin credentials, in a separate terminal or in AWS CloudShell. It prints an access key ID and a secret access key.
+
+```sh admin
+aws iam create-access-key --user-name rusticle-restore
+```
+
+If your restore user has another name, for example because you adopted an existing setup, use that name here and in step 8. With the Terraform state, `terraform output user_names` prints it. Otherwise, find it in the AWS console.
+
+If that user is gone too, create one that may list both buckets, read their objects, and thaw (`s3:RestoreObject`) those in the cold bucket.
+
+## 2. Enter the keys and names
+
+On the computer that will hold the files, open a terminal in the folder you will work in. Start `bash`, and use this same terminal for every remaining step except the last.
+
+Take the thaw script out of this kit. It is printed at the end, so you can also copy it into a file named `thaw.sh` by hand.
+
+```sh kit
+awk '/^```/ { on = 0 } on; /^```thaw.sh/ { on = 1 }' rusticle-recovery-kit.txt >thaw.sh
+```
+
+Paste these lines **one at a time**. They ask for the restore key and the repository password. The secrets aren't shown, saved in the shell's history or put on a command line.
+
+```sh
+printf 'Access key ID: '; read -r AWS_ACCESS_KEY_ID
+printf 'Secret access key: '; read -rs AWS_SECRET_ACCESS_KEY; echo
+printf 'Repository password: '; read -rs RUSTIC_PASSWORD; echo
+```
+
+Then hand them to the programs you will run:
+
+```sh
+export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY RUSTIC_PASSWORD
+unset AWS_SESSION_TOKEN AWS_PROFILE
+```
+
+Run **only the lines for the storage class you are restoring from**.
+
+Instant Retrieval:
+
+```sh GLACIER_IR
+export AWS_REGION='eu-north-1'
+hot='example-ir-hot'
+cold='example-ir-cold'
+```
+
+Flexible Retrieval:
+
+```sh GLACIER
+export AWS_REGION='eu-north-1'
+hot='example-fr-hot'
+cold='example-fr-cold'
+```
+
+Deep Archive:
+
+```sh DEEP_ARCHIVE
+export AWS_REGION='eu-north-1'
+hot='example-da-hot'
+cold='example-da-cold'
+```
+
+## 3. Connect rustic
+
+This writes `rustic.toml`, which rustic reads from the current folder. It holds no secrets.
+
+```sh
+cat >rustic.toml <<END
+[repository]
+repository = "opendal:s3"
+repo-hot = "opendal:s3"
+
+[repository.options]
+region = "$AWS_REGION"
+root = "/"
+
+[repository.options-hot]
+bucket = "$hot"
+
+[repository.options-cold]
+bucket = "$cold"
+END
+rustic snapshots
+```
+
+If the repository was made without Rusticle and is in a subfolder of its buckets, put that folder in `root`.
+
+## 4. Choose what to restore
+
+Copy the ID of a snapshot from the list. To restore only one folder, add a colon and its path, for example `1a2b3c4d:/photos/2024`.
+
+```sh
+snapshot='<snapshot ID>'
+```
+
+`rustic ls "$snapshot"` shows its files.
+
+## 5. List the packs to thaw
+
+Skip this step for Instant Retrieval.
+
+rustic stores files in packs, and AWS thaws whole packs. This dry run downloads no files. It writes the packs that the restore needs to `packs.txt`.
+
+```sh archived
+: >packs.txt
+rustic --dry-run --dry-run-warmup --warm-up-batch 100 \
+  --warm-up-command "sh -c 'for p; do echo \$p; done >>packs.txt' sh %paths" \
+  restore "$snapshot" restored
+```
+
+## 6. Thaw them
+
+Skip this step for Instant Retrieval.
+
+Choose the speed from the table above, and a thaw window long enough for the slowest thaw and then the whole download. The window is the number of days the packs stay readable.
+
+```sh archived
+sh thaw.sh "$cold" packs.txt --speed Bulk --days 7
+```
+
+The script requests every thaw, then checks every 5 minutes and says when everything is readable. You can stop it or lose the connection, because the thaws carry on at AWS. Run it again with the same list to continue. It requests only packs that still need it. In a new terminal, repeat steps 2 and 4 first.
+
+Running it again changes neither the speed nor the window of thaws already requested.
+
+## 7. Restore
+
+```sh
+rustic restore "$snapshot" restored
+```
+
+The restore is complete only if rustic prints `restore done`. The files are in the folder `restored`.
+
+If it was interrupted, run it again. It continues in the same folder. If it fails because the thaw window has closed, which AWS reports as `InvalidObjectState`, repeat steps 5 to 7. The new list has only the packs still needed.
+
+## 8. Delete the restore key
+
+With your AWS admin credentials again, and the access key ID from step 1:
+
+```sh admin
+aws iam delete-access-key --user-name rusticle-restore --access-key-id '<access key ID>'
+```
+
+Then close the terminal from step 2, which still holds the key and the password.
+
+## If the hot bucket is lost
+
+The hot bucket holds copies of everything except the files' contents, so that rustic can work without a thaw. The cold bucket holds all of it too, so no data is lost. Bringing the hot bucket back is a manual job for an AWS admin:
+
+- **If its contents were deleted recently,** [roll it back](https://github.com/rioam2/rusticle-s3-glacier-backup/blob/main/docs/guides/roll-back-tampered-storage.md). AWS keeps the older versions for the recovery window, 90 days by default.
+- **Otherwise, use the cold bucket.** Thaw every object in it, not only the packs listed in step 5, because you can't tell beforehand which packs hold the folder structure. `thaw.sh` handles only packs, so request `config` and everything under `keys/`, `index/` and `snapshots/` in the AWS console or with `aws s3api restore-object`. Instant Retrieval needs no thaw. When all of it is readable, choose one:
+  - **To restore files only,** leave out `repo-hot`, `[repository.options-hot]` and its `bucket` line in step 3, and skip steps 5 and 6.
+  - **To rebuild the hot bucket,** copy everything except `config` from the cold bucket to an empty hot bucket in the `STANDARD` storage class. Then run `rustic init --hot-only` with a key that can write to it, which creates the hot bucket's own `config`. `rustic check` names packs that needn't be in the hot bucket. They do no harm to a restore, but cost storage.
+
+# The thaw script
+
+```thaw.sh
+#!/bin/sh
+# Thaws the archived packs that a rustic restore needs, then waits until all of
+# them are readable. Works without Rusticle: it needs only a POSIX shell, the AWS
+# CLI 2, and a restore key and region in the usual AWS_* variables.
+#
+# Usage: thaw.sh <cold bucket> <pack list> [--speed <speed>] [--days <days>]
+#
+#   <pack list>  a file with one S3 key per line, as rustic's dry run gives them
+#                through --warm-up-command and %paths
+#   --speed      Bulk (the default, cheapest and slowest), Standard, or Expedited,
+#                which Deep Archive doesn't offer
+#   --days       the thaw window: how long the packs stay readable (default 7)
+#
+# It can be stopped at any time, because thaws carry on at AWS. Run it again with
+# the same list to continue: it requests only packs that still need it.
+set -eu
+
+most=8 # requests at once
+poll=${THAW_POLL_SECONDS:-300} # between checks
+
+fail() {
+	echo "thaw: $*" >&2
+	exit 1
+}
+usage() { fail "usage: thaw.sh <cold bucket> <pack list> [--speed Bulk|Standard|Expedited] [--days <days>]"; }
+
+[ $# -ge 2 ] || usage
+bucket=$1 list=$2 speed='' days=''
+shift 2
+while [ $# -gt 0 ]; do
+	[ $# -ge 2 ] || usage
+	case $1 in
+	--speed) speed=$2 ;;
+	--days) days=$2 ;;
+	*) usage ;;
+	esac
+	shift 2
+done
+case $speed in '' | Bulk | Standard | Expedited) ;; *) fail "--speed must be Bulk, Standard or Expedited, not $speed" ;; esac
+case $days in 0* | *[!0-9]*) fail "--days must be a whole number of at least 1, not $days" ;; esac
+
+export AWS_PAGER=
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM
+
+[ -r "$list" ] || fail "can't read the pack list $list"
+grep . "$list" | sort -u >"$work/packs" || true
+[ -s "$work/packs" ] || fail "$list names no packs. Either the restore needs none, or the dry run that writes the list failed."
+if grep -Ev '^(.+/)?data/[0-9a-f]{2}/[0-9a-f]{64}$' "$work/packs" >"$work/invalid"; then
+	fail "$list has a line that isn't a pack: $(head -n 1 "$work/invalid")"
+fi
+prefix=$(head -n 1 "$work/packs" | sed 's|data/../[0-9a-f]*$|data/|')
+
+status() { # writes "<state> <class> <expiry> <size> <key>", separated by tabs, for each pack
+	aws s3api list-objects-v2 --bucket "$bucket" --prefix "$prefix" --optional-object-attributes RestoreStatus --output text \
+		--query 'Contents[].[Key,StorageClass,RestoreStatus.IsRestoreInProgress,RestoreStatus.RestoreExpiryDate,Size]' >"$work/listing" || return 1
+	awk -F '\t' -v OFS='\t' -v now="$(date -u +%Y-%m-%dT%H:%M:%S)" '
+		NR == FNR { wanted[$0]; next }
+		$1 in wanted {
+			if ($2 != "GLACIER" && $2 != "DEEP_ARCHIVE") state = "instant"
+			else if ($3 == "True") state = "thawing"
+			else if ($3 == "False" && substr($4, 1, 19) > now) state = "readable"
+			else state = "archived"
+			print state, $2, $4, $5, $1
+			delete wanted[$1]
+		}
+		END { for (key in wanted) print "missing", "", "", "", key }
+	' "$work/packs" "$work/listing" >"$work/status"
+}
+count() { grep -c "^$1	" "$work/status" || true; }
+
+request() { # <key>
+	if ! error=$(aws s3api restore-object --bucket "$bucket" --key "$1" \
+		--restore-request "Days=$days,GlacierJobParameters={Tier=$speed}" 2>&1); then
+		case $error in
+		*"(RestoreAlreadyInProgress)"*) ;;
+		*"(SlowDown)"* | *"(Throttling"* | *"(RequestLimitExceeded)"* | *"(ServiceUnavailable)"*) echo "$1" >>"$work/throttled" ;;
+		*) echo "$error" >>"$work/errors" ;;
+		esac
+	fi
+}
+request_all() { # requests the packs in the file "queue", fewer at a time while AWS throttles them
+	parallel=$most delay=1
+	while [ -s "$work/queue" ]; do
+		: >"$work/throttled"
+		head -n "$parallel" "$work/queue" >"$work/batch"
+		while IFS= read -r key; do request "$key" & done <"$work/batch"
+		wait
+		if [ -s "$work/errors" ]; then
+			cat "$work/errors" >&2
+			fail "AWS refused a request. Thaws already requested carry on. Fix the cause, then run this again."
+		fi
+		tail -n "+$((parallel + 1))" "$work/queue" | cat "$work/throttled" - >"$work/rest"
+		mv "$work/rest" "$work/queue"
+		if [ -s "$work/throttled" ]; then
+			parallel=$(((parallel + 1) / 2))
+			echo "AWS asked for fewer requests: continuing in $delay s with $parallel at a time"
+			sleep "$delay"
+			delay=$((delay < 32 ? delay * 2 : 60))
+		else
+			parallel=$((parallel < most ? parallel + 1 : most)) delay=1
+		fi
+	done
+}
+
+status || fail "can't list the bucket $bucket"
+total=$(grep -c . "$work/packs")
+missing=$(awk -F '\t' '$1 == "missing" { print $5; exit }' "$work/status")
+[ -z "$missing" ] || fail "$(count missing) of $total packs are not in $bucket, for example $missing. Is it the right cold bucket?"
+if [ "$(count instant)" = "$total" ]; then
+	[ -z "$speed$days" ] || fail "Instant Retrieval needs no thaw, so --speed and --days can't be used"
+	echo "All $total packs are in Instant Retrieval and need no thaw. Start the restore now."
+	exit
+fi
+if [ "$speed" = Expedited ] && cut -f 2 "$work/status" | grep -q DEEP_ARCHIVE; then
+	fail "Deep Archive doesn't offer Expedited. Choose Standard or Bulk."
+fi
+speed=${speed:-Bulk} days=${days:-7}
+
+awk -F '\t' '$1 == "archived" { print $5 }' "$work/status" >"$work/queue"
+if [ -s "$work/queue" ]; then
+	awk -F '\t' -v speed="$speed" -v days="$days" '$1 == "archived" { n++; bytes += $4 }
+		END { printf "Requesting %d packs (%.1f GB): %s, readable for %d days\n", n, bytes / 1e9, speed, days }' "$work/status"
+	request_all
+	echo "Every thaw is requested. You can stop this script and run it again later."
+	requested=yes
+fi
+
+failures=0
+while [ -n "${requested:-}" ] || [ "$(count thawing)" -gt 0 ]; do
+	requested=''
+	sleep "$poll"
+	# A network fault shouldn't end a wait of many hours.
+	until status; do
+		failures=$((failures + 1))
+		[ $failures -lt 12 ] || fail "can't check progress. Thaws carry on; run this again later."
+		sleep "$poll"
+	done
+	failures=0
+	[ "$(count missing)" = 0 ] || fail "$(count missing) packs were deleted from $bucket while thawing"
+	[ "$(count archived)" = 0 ] ||
+		fail "$(count archived) packs are archived again, because their thaw window closed. Run this again with a longer --days."
+	echo "$(date '+%Y-%m-%d %H:%M') $((total - $(count thawing))) of $total packs are readable"
+done
+echo "All $total packs are readable until $(awk -F '\t' '$1 == "readable" { print $3 }' "$work/status" | sort | head -n 1). Start the restore now."
+```

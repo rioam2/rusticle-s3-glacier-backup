@@ -78,6 +78,7 @@ const icons = {
       <path d="M4 4.5V9h4.5" />
     </>
   ),
+  download: <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14" />,
   refresh: (
     <>
       <path d="M20 12a8 8 0 11-2.6-5.9" />

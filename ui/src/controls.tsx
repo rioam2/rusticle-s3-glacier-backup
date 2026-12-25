@@ -64,7 +64,7 @@ export function Button({
     <button
       class={look}
       type={type}
-      // oxlint-disable-next-line jsx-a11y/no-autofocus -- only ConfirmDialog sets it
+      // oxlint-disable-next-line jsx-a11y/no-autofocus -- only dialogs set it
       autoFocus={autoFocus}
       disabled={!!disabledReason}
       aria-describedby={disabledReason && reason}
@@ -158,6 +158,7 @@ type TextFieldProps = FieldProps & {
   secret?: boolean
   /** The number of lines to show. */
   multiline?: number
+  readOnly?: boolean
   name?: string
   autoComplete?: 'username' | 'current-password' | 'new-password' | 'off'
 }
@@ -169,6 +170,7 @@ export function TextField({
   unit,
   secret,
   multiline,
+  readOnly,
   name,
   autoComplete,
   ...field
@@ -197,6 +199,7 @@ export function TextField({
               value={value}
               placeholder={placeholder}
               autoComplete={autoComplete}
+              readOnly={readOnly}
               spellcheck={!secret}
               onInput={(e) => onInput?.(e.currentTarget.value)}
               {...control}

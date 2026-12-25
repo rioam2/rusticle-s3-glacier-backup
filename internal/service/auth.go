@@ -176,12 +176,19 @@ func (s *Service) session(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	confirmed, err := s.db.kitConfirmed()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	body := map[string]string{"state": "signedOut"}
 	switch {
 	case hash == "":
 		body["state"] = "setup"
 	case signedIn && !connected:
-		body["state"] = "connect" // the last step of setup
+		body["state"] = "connect"
+	case signedIn && !confirmed:
+		body["state"] = "kit" // the last step of setup
 	case signedIn:
 		body["state"] = "signedIn"
 	case inactive:
