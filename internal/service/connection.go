@@ -56,13 +56,7 @@ func (s *Service) connect(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	confirmed, err := s.db.kitConfirmed()
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	if confirmed {
-		refuse(w, http.StatusConflict, setupFinished)
+	if !s.kitUnconfirmed(w) {
 		return
 	}
 	refuseField := func(field, reason string) {
@@ -109,7 +103,8 @@ func (s *Service) retest(w http.ResponseWriter, r *http.Request) {
 }
 
 // test answers with a stream that repeats the state of all checks after each change. The last
-// message has either a problem or passed set. If the page goes away, nothing is saved.
+// message has either a problem or passed set, or only an error if the kit was confirmed meanwhile.
+// If the page goes away, nothing is saved.
 func (s *Service) test(w http.ResponseWriter, r *http.Request, c *connection, t *connectionTest, checks []check, save func() error) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
@@ -154,7 +149,13 @@ func (s *Service) test(w http.ResponseWriter, r *http.Request, c *connection, t 
 	if r.Context().Err() != nil {
 		return
 	}
-	if err := save(); err != nil {
+	err := save()
+	if errors.Is(err, errKitConfirmed) { // too late for status 409
+		data, _ := json.Marshal(map[string]string{"error": err.Error()})
+		fmt.Fprintf(w, "data: %s\n\n", data)
+		return
+	}
+	if err != nil {
 		s.log.Printf("connection test: %v", err)
 		send(&attentionItem{"Rusticle could not save the result", "No data on AWS was changed. The container log says why. Check that the config folder is not full, then test again."}, false)
 		return
@@ -270,7 +271,7 @@ func (s *store) saveConnection(v *vault, c connection) error {
 		return err
 	}
 	if confirmed {
-		return errors.New("the recovery kit was confirmed meanwhile")
+		return errKitConfirmed
 	}
 	_, err = tx.Exec("INSERT OR REPLACE INTO secrets (name, value) VALUES (?, ?)", backupKeySecret, v.seal(backupKeySecret, key))
 	if err != nil {

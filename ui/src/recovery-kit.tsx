@@ -68,7 +68,8 @@ export function KitForm({
   const download = useAttempts()
   const confirm = useAttempts()
   const [copied, setCopied] = useState<'yes' | 'failed'>()
-  const [downloaded, setDownloaded] = useState(false)
+  const [kit, setKit] = useState<string>() // the ID of the downloaded one
+  const downloaded = kit !== undefined
   const [saved, setSaved] = useState(false)
   const [outdated, setOutdated] = useState(false)
   if (!password)
@@ -89,12 +90,12 @@ export function KitForm({
       class="flex flex-col gap-4"
       onSubmit={async (e) => {
         e.preventDefault()
-        const result = await confirm.attempt('/api/recovery-kit/confirmation', {})
+        const result = await confirm.attempt('/api/recovery-kit/confirmation', { kit: kit! })
         if (result === 'right') onConfirmed()
         if (result === 'conflict') {
           // Another tab connected again since.
           setOutdated(true)
-          setDownloaded(false)
+          setKit(undefined)
           setSaved(false)
         }
         if (result === 'signedOut') onStale()
@@ -146,11 +147,11 @@ export function KitForm({
             icon="download"
             busy={download.busy}
             onClick={async () => {
-              const result = await download.attempt('/api/recovery-kit', {}, save)
-              if (result === 'right') {
-                setDownloaded(true)
-                setOutdated(false)
-              }
+              const result = await download.attempt('/api/recovery-kit', {}, async (res) => {
+                await save(res)
+                setKit(res.headers.get('Rusticle-Kit') ?? '')
+              })
+              if (result === 'right') setOutdated(false)
               if (result === 'signedOut' || result === 'conflict') onStale()
             }}
           >
@@ -293,9 +294,7 @@ function DownloadForm({
           icon="download"
           type="submit"
           busy={busy}
-          disabledReason={
-            pause ? availableAgain(pause.reopens) : password ? undefined : 'Enter the admin password to download.'
-          }
+          disabledReason={pause ? availableAgain(pause.reopens) : password ? undefined : 'Enter the admin password.'}
         >
           Download the recovery kit
         </Button>

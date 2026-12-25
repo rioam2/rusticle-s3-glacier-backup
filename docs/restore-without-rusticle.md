@@ -19,7 +19,7 @@ out what is marked "guide only" and adds what is in comments marked "kit only". 
 -->
 - **AWS admin access**, to create a restore key.
 - A Linux or macOS computer with enough free disk space for the files, and on it:
-  - [rustic 0.12.0](https://github.com/rustic-rs/rustic/releases/tag/v0.12.0), the version these steps are tested with
+  - [rustic 0.12.0](https://github.com/rustic-rs/rustic/releases/tag/v0.12.0), the version these steps are tested with. Unpack the release for your computer and move the program `rustic` to a folder on your `PATH`, such as `/usr/local/bin`. `rustic --version` then prints `rustic 0.12.0`. If macOS refuses to open it, Apple explains [how to allow it](https://support.apple.com/guide/mac-help/mh40616/mac).
   - a current [AWS CLI 2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
 
 Each storage class is a separate repository. Follow the steps once for each one you restore from.
@@ -47,6 +47,8 @@ If that user is gone too, create one that may list both buckets, read their obje
 ## 2. Enter the keys and names
 
 On the computer that will hold the files, open a terminal in the folder you will work in. Start `bash`, and use this same terminal for every remaining step except the last.
+
+Only root can give files back to other users. To keep their owners, start `sudo bash` instead. Otherwise all restored files belong to you: rustic warns `setting User/Group failed` for the others, but still finishes.
 
 <!-- kit only
 Take the thaw script out of this kit. It is printed at the end, so you can also copy it into a file named `thaw.sh` by hand.

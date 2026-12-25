@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { ConnectionTest, useConnectionTest } from './connection'
 import { Actions, Button, TextField } from './controls'
 import { Banner } from './feedback'
-import { Frame } from './frame'
+import { Frame, sections } from './frame'
 import { Icon } from './icons'
 import { KitForm } from './recovery-kit'
 import { useAttempts, type Session } from './session'
@@ -91,7 +91,7 @@ export function Setup({
   const paused = pause && availableAgain(pause.reopens)
   return (
     <Frame
-      sections={['Overview', 'Settings'].map((name) => ({ name, href: '/', blocked: true }))}
+      sections={sections.map((section) => ({ ...section, blocked: step < 4 }))}
       onSignOut={signedIn ? onSignOut : undefined}
     >
       <div class="grid items-start gap-x-14 desktop:grid-cols-[minmax(0,1fr)_300px]">
@@ -192,7 +192,7 @@ export function Setup({
               </li>
             ))}
           </ol>
-          <p class="mt-3 text-muted">The other sections open when setup is finished.</p>
+          {step < 4 && <p class="mt-3 text-muted">The other sections open when setup is finished.</p>}
           {!signedIn && (
             <div class="mt-3.5 border-t border-line py-3.5 text-muted">
               <h2 class="type-overline mb-1.5">Why a code</h2>

@@ -55,8 +55,14 @@ export class Service {
     await this.claim(page)
     const res = await page.request.post(this.url + '/api/connection', { data: { settingsBlock, keyId, secretKey } })
     expect(await res.text()).toContain('"passed":true')
-    expect((await page.request.post(this.url + '/api/recovery-kit', { data: {} })).status()).toBe(200)
-    expect((await page.request.post(this.url + '/api/recovery-kit/confirmation')).status()).toBe(204)
+    await this.confirmKit(page)
+  }
+
+  /** Finishes setup, as another tab would. */
+  async confirmKit(page: Page) {
+    const kit = (await page.request.post(this.url + '/api/recovery-kit', { data: {} })).headers()['rusticle-kit']
+    const res = await page.request.post(this.url + '/api/recovery-kit/confirmation', { data: { kit } })
+    expect(res.status()).toBe(204)
   }
 
   /** Stops answering without closing connections, like a NAS that hangs. */

@@ -54,8 +54,9 @@ test('setup shows the repository password and ends once the kit is saved', async
   await expect(heading(page)).toHaveText('Rusticle is ready')
   await expect(heading(page)).toBeFocused()
   await expect(page.getByText('Create a plan')).toHaveCount(0)
-  await page.reload()
-  await expect(heading(page)).toHaveText('Overview')
+  await expect(page.getByText('The other sections open when setup is finished.')).toHaveCount(0)
+  await page.getByRole('link', { name: 'Settings' }).click()
+  await expect(heading(page)).toHaveText('Settings')
 })
 
 test('the password can be copied, also over plain HTTP', async ({ page, service, context }) => {
@@ -95,9 +96,10 @@ test('going back can keep the connection or change it, which outdates the kit', 
 
   await download(page, 'Download recovery kit')
   await saved(page).check()
-  // Another tab connects to other storage.
+  // Another tab connects to other storage, and downloads that kit.
   const data = { settingsBlock: settingsBlock.replaceAll('example-', 'another-'), keyId, secretKey }
   await page.request.post(service.url + '/api/connection', { data })
+  await page.request.post(service.url + '/api/recovery-kit', { data: {} })
   await button(page, 'Finish setup').click()
   await expect(page.getByRole('status').filter({ hasText: 'This kit is outdated' })).toBeFocused()
   await expect(saved(page)).toBeDisabled()
@@ -120,9 +122,24 @@ test('going back can keep the connection or change it, which outdates the kit', 
 test('setup finished in another tab leads to the overview', async ({ page, service }) => {
   await service.claim(page)
   await openKit(page, service)
-  await page.request.post(service.url + '/api/recovery-kit', { data: {} })
-  await page.request.post(service.url + '/api/recovery-kit/confirmation')
+  await service.confirmKit(page)
   await button(page, 'Download recovery kit').click()
+  await expect(heading(page)).toHaveText('Overview')
+})
+
+test('setup finished during a connection test leads to the overview', async ({ page, service }) => {
+  await service.claim(page)
+  await openKit(page, service)
+  await button(page, 'Back').click()
+  await page.getByLabel('Settings block').fill(settingsBlock)
+  await page.getByLabel('Backup key ID').fill(keyId)
+  await page.getByLabel('Backup secret key', { exact: true }).fill(secretKey)
+  await page.route('**/api/connection', async (route) => {
+    await service.confirmKit(page)
+    const body = 'data: {"error":"the recovery kit is already confirmed"}\n\n' // as the service's own test expects
+    await route.fulfill({ contentType: 'text/event-stream', body })
+  })
+  await button(page, 'Test connection').click()
   await expect(heading(page)).toHaveText('Overview')
 })
 
@@ -148,7 +165,7 @@ test('settings download the kit again after the admin password', async ({ page, 
   const go = dialog.getByRole('button', { name: 'Download the recovery kit' })
   await button(page, 'Download the recovery kit').click()
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
-  await expect(go).toHaveAccessibleDescription('Enter the admin password to download.')
+  await expect(go).toHaveAccessibleDescription('Enter the admin password.')
   await typed.fill('not the password')
   await go.click()
   await expect(typed).toHaveAccessibleDescription(/That is not the admin password/)

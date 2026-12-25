@@ -62,7 +62,20 @@ func writeKit(w io.Writer, settingsBlock, password string) error {
 	})
 }
 
-const setupFinished = "setup is finished"
+var errKitConfirmed = errors.New("the recovery kit is already confirmed")
+
+func (s *Service) kitUnconfirmed(w http.ResponseWriter) bool {
+	confirmed, err := s.db.kitConfirmed()
+	if err != nil {
+		s.fail(w, err)
+		return false
+	}
+	if confirmed {
+		refuse(w, http.StatusConflict, errKitConfirmed.Error())
+		return false
+	}
+	return true
+}
 
 // repositoryPassword is for the setup page, until the user confirms that the kit is saved.
 func (s *Service) repositoryPassword(w http.ResponseWriter, r *http.Request) {
@@ -75,13 +88,7 @@ func (s *Service) repositoryPassword(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusConflict, notConnected)
 		return
 	}
-	confirmed, err := s.db.kitConfirmed()
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	if confirmed {
-		refuse(w, http.StatusConflict, setupFinished)
+	if !s.kitUnconfirmed(w) {
 		return
 	}
 	password, err := s.db.repositoryPassword(s.vault)
@@ -105,7 +112,7 @@ func (s *Service) recoveryKit(w http.ResponseWriter, r *http.Request) {
 	}
 	if confirmed {
 		if in.Password == "" { // a setup page that is still open, not an attempt
-			refuse(w, http.StatusConflict, setupFinished)
+			refuse(w, http.StatusConflict, errKitConfirmed.Error())
 			return
 		}
 		if !s.attempt(w, r, func() (bool, error) {
@@ -137,25 +144,31 @@ func (s *Service) recoveryKit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	if err := s.db.kitDownloaded(c.settingsBlock, s.now().Unix()); err != nil {
+	id, err := s.db.kitDownloaded(c.settingsBlock)
+	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="rusticle-recovery-kit.txt"`)
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Rusticle-Kit", id) // confirmKit needs it
 	w.Write(kit.Bytes())
 }
 
-// confirmKit records that the user saved the kit, which finishes setup.
+// confirmKit records that the user saved the kit with this ID, which finishes setup.
 func (s *Service) confirmKit(w http.ResponseWriter, r *http.Request) {
-	done, err := s.db.confirmKit(s.now().Unix())
+	var in struct{ Kit string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	done, err := s.db.confirmKit(in.Kit, s.now().Unix())
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	if !done {
-		refuse(w, http.StatusConflict, "download the recovery kit first")
+		refuse(w, http.StatusConflict, "this is not the current recovery kit")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -194,15 +207,20 @@ func (s *store) repositoryPassword(v *vault) (string, error) {
 	return password, tx.Commit()
 }
 
-// kitDownloaded does nothing if the connection changed meanwhile, because the kit is then outdated.
-func (s *store) kitDownloaded(settingsBlock string, at int64) error {
-	_, err := s.Exec("INSERT INTO recovery_kit (id, downloaded_at) SELECT 1, ? FROM connection WHERE settings_block = ? ON CONFLICT DO NOTHING", at, settingsBlock)
-	return err
+// kitDownloaded returns the kit's ID, which stays the same until Rusticle is connected again. It
+// is empty if the connection changed meanwhile, because the kit is then already outdated.
+func (s *store) kitDownloaded(settingsBlock string) (id string, err error) {
+	err = s.QueryRow(`INSERT INTO recovery_kit (id, kit) SELECT 1, ? FROM connection WHERE settings_block = ?
+		ON CONFLICT DO UPDATE SET kit = kit RETURNING kit`, rand.Text(), settingsBlock).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
-// confirmKit returns false if there is no downloaded kit to confirm.
-func (s *store) confirmKit(at int64) (bool, error) {
-	res, err := s.Exec("UPDATE recovery_kit SET confirmed_at = coalesce(confirmed_at, ?)", at)
+// confirmKit returns false if this isn't the kit of the current connection.
+func (s *store) confirmKit(kit string, at int64) (bool, error) {
+	res, err := s.Exec("UPDATE recovery_kit SET confirmed_at = coalesce(confirmed_at, ?) WHERE kit = ?", at, kit)
 	if err != nil {
 		return false, err
 	}

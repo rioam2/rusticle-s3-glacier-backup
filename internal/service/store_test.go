@@ -102,8 +102,8 @@ func TestAConnectedInstallUpgradesIntoSavingTheKit(t *testing.T) {
 	if a := i.send(t, "GET", "/api/session", nil); a.State != "kit" {
 		t.Errorf("session = %+v after upgrading, want kit", a)
 	}
-	i.download(t, "")
-	if got := i.confirmKit(t); got != 204 {
+	_, kit := i.download(t, "")
+	if got := i.confirmKit(t, kit); got != 204 {
 		t.Errorf("confirming = %d, want 204", got)
 	}
 }

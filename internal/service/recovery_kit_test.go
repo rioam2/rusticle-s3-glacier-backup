@@ -1,6 +1,8 @@
 package service_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -49,9 +51,10 @@ func (i *instance) repositoryPassword(t *testing.T) string {
 	return a.Password
 }
 
-func (i *instance) confirmKit(t *testing.T) int {
+// confirmKit says that the kit from this download is saved.
+func (i *instance) confirmKit(t *testing.T, download *http.Response) int {
 	t.Helper()
-	return i.send(t, "POST", "/api/recovery-kit/confirmation", nil).status
+	return i.send(t, "POST", "/api/recovery-kit/confirmation", body{"kit": download.Header.Get("Rusticle-Kit")}).status
 }
 
 // kitBlocks returns the kit's code blocks of these kinds, one after another.
@@ -148,8 +151,8 @@ func TestSetupEndsOnlyOnceTheKitIsConfirmed(t *testing.T) {
 		t.Errorf("session = %q after connecting, want kit", got)
 	}
 	i.repositoryPassword(t)
-	if got := i.confirmKit(t); got != 409 {
-		t.Errorf("confirming a kit nobody downloaded = %d, want 409", got)
+	if a := i.send(t, "POST", "/api/recovery-kit/confirmation", body{}); a.status != 409 {
+		t.Errorf("confirming a kit nobody downloaded = %d, want 409", a.status)
 	}
 	for path, b := range map[string]body{"/api/repository-password": nil, "/api/recovery-kit": {"password": password}, "/api/recovery-kit/confirmation": nil} {
 		if a := i.stranger().send(t, "POST", path, b); a.status != 401 {
@@ -158,18 +161,23 @@ func TestSetupEndsOnlyOnceTheKitIsConfirmed(t *testing.T) {
 	}
 
 	// Connecting to other storage makes a downloaded kit wrong.
-	i.download(t, "")
+	_, outdated := i.download(t, "")
 	i.connect(t, "/api/connection", connection("settingsBlock", strings.ReplaceAll(settingsBlock, "example-", "another-")))
-	if got := i.confirmKit(t); got != 409 {
-		t.Errorf("confirming an outdated kit = %d, want 409", got)
-	}
-	if kit, _ := i.download(t, ""); !strings.Contains(kit, "another-ir-hot") || strings.Contains(kit, "example-ir-hot") {
+	kit, current := i.download(t, "")
+	if !strings.Contains(kit, "another-ir-hot") || strings.Contains(kit, "example-ir-hot") {
 		t.Error("the new kit doesn't name the new storage")
 	}
+	i.download(t, "") // in another tab, which changes nothing
+	if got := i.confirmKit(t, outdated); got != 409 || state() != "kit" {
+		t.Errorf("confirming an outdated kit after downloading the current one = %d, want 409", got)
+	}
 	for range 2 {
-		if got := i.confirmKit(t); got != 204 {
+		if got := i.confirmKit(t, current); got != 204 {
 			t.Errorf("confirming = %d, want 204", got)
 		}
+	}
+	if got := i.confirmKit(t, outdated); got != 409 {
+		t.Errorf("confirming an outdated kit after setup = %d, want 409", got)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -187,11 +195,42 @@ func TestSetupEndsOnlyOnceTheKitIsConfirmed(t *testing.T) {
 	}
 }
 
+func TestAConnectionTestedWhileTheKitIsConfirmedIsNotSaved(t *testing.T) {
+	t.Parallel()
+	aws := startStandIn(t)
+	i := connected(t, awsOptions(t.TempDir(), aws))
+	_, kit := i.download(t, "")
+	aws.mu.Lock() // holds back AWS's answers
+	data, _ := json.Marshal(connection("settingsBlock", strings.ReplaceAll(settingsBlock, "example-", "another-")))
+	res, err := i.Post(i.url+"/api/connection", "application/json", bytes.NewReader(data)) // returns once the test has started
+	if err != nil {
+		aws.mu.Unlock()
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	confirmed := i.confirmKit(t, kit)
+	aws.mu.Unlock()
+	if confirmed != 204 {
+		t.Errorf("confirming = %d, want 204", confirmed)
+	}
+	out, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := string(out)[strings.LastIndex(string(out), "data: "):]
+	if last != `data: {"error":"the recovery kit is already confirmed"}`+"\n\n" {
+		t.Errorf("the test ends with %q, want the same refusal as after setup", last)
+	}
+	if a := i.send(t, "GET", "/api/connection", nil); a.SettingsBlock != settingsBlock {
+		t.Error("the connection changed after the kit was confirmed")
+	}
+}
+
 func TestDownloadingTheKitAgainNeedsTheAdminPassword(t *testing.T) {
 	t.Parallel()
 	i := connected(t, awsOptions(t.TempDir(), startStandIn(t)))
-	first, _ := i.download(t, "")
-	i.confirmKit(t)
+	first, res := i.download(t, "")
+	i.confirmKit(t, res)
 	for range 6 { // a setup page left open in another tab; not an attempt
 		if text, res := i.download(t, ""); res.StatusCode != 409 || strings.Contains(text, "## ") {
 			t.Fatalf("without a password = %d, want 409", res.StatusCode)
@@ -286,8 +325,8 @@ func TestTheRepositoryPasswordStaysPrivate(t *testing.T) {
 	w.claim(t)
 	w.connect(t, "/api/connection", connection())
 	secret := w.repositoryPassword(t)
-	w.download(t, "")
-	w.confirmKit(t)
+	_, kit := w.download(t, "")
+	w.confirmKit(t, kit)
 	w.download(t, "not the password")
 	w.download(t, password)
 	// The setup page and the kit are meant to hold it.

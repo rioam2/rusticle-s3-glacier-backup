@@ -35,6 +35,8 @@ This is plain text. Commands to run are between lines that start with ```.
 
 Only recovery needs this key. Restoring without Rusticle needs a restore key instead, which step 1 below creates.
 
+If your backup user has another name, for example because you adopted an existing setup, use that name in the commands below. With the Terraform state, `terraform output user_names` prints it. Otherwise, find it in the AWS console.
+
 If your NAS was stolen, first delete the old backup key. Run these with your AWS admin credentials. The first command lists the IDs of the keys, and the second deletes one:
 
 ```sh backup key

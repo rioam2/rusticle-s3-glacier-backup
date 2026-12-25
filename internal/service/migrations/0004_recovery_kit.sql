@@ -2,6 +2,6 @@
 -- "repository-password". No backup may run until confirmed_at is set.
 CREATE TABLE recovery_kit (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  downloaded_at INTEGER NOT NULL, -- Unix seconds, like the other
-  confirmed_at INTEGER -- when the user said that it is saved, NULL before that
+  kit TEXT NOT NULL, -- random, names the kit of the current connection once it was downloaded
+  confirmed_at INTEGER -- Unix seconds, when the user said that it is saved, NULL before that
 ) STRICT;

@@ -4,7 +4,7 @@ import { useEffect, useState } from 'preact/hooks'
 import './base.css'
 import { Button } from './controls'
 import { Banner } from './feedback'
-import { Frame } from './frame'
+import { Frame, sections } from './frame'
 import { useLive } from './live'
 import { getSession, type Session } from './session'
 import { Settings } from './settings'
@@ -42,12 +42,6 @@ function App() {
     </Frame>
   )
 }
-
-/** Each section has its own address, which the service answers with this same page. */
-const sections = [
-  { name: 'Overview', href: '/' },
-  { name: 'Settings', href: '/settings' },
-]
 
 function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }) {
   const { onSignOut, error: signOutError } = useSignOut(() => onSessionEnd({ state: 'signedOut' }))
