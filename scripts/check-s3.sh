@@ -159,6 +159,25 @@ connection() {
 	done | count)"
 }
 
+# Rusticle's own backups of a plan, from an empty bucket.
+plan() {
+	local class hot cold
+	for class in GLACIER_IR GLACIER DEEP_ARCHIVE; do empty "$class"; done
+	hot=$(bucket DEEP_ARCHIVE hot) cold=$(bucket DEEP_ARCHIVE cold)
+	check "Rusticle creates the repository and backs up twice with the backup key" 0 \
+		"$(exit_code env "RUSTICLE_S3_TEST=$work" go -C "$here/.." test -tags s3 -count=1 -run TestBackupWithRealPolicies -v ./internal/service)"
+	objects admin "$cold" "" >cold-objects
+	objects admin "$hot" "" >hot-objects
+	check "snapshots in each bucket" "2 2" "$(grep -c '^snapshots/[0-9a-f]\{64\} ' cold-objects) $(grep -c '^snapshots/[0-9a-f]\{64\} ' hot-objects)"
+	check "cold objects in another storage class" 0 "$(awk '$3 != "DEEP_ARCHIVE"' cold-objects | count)"
+	check "cold objects without a checksum" 0 "$(awk '$4 == "none"' cold-objects | count)"
+	check "hot objects in another storage class" 0 "$(awk '$3 != "STANDARD"' hot-objects | count)"
+	check "objects in the classes that no plan uses" 0 "$(for class in GLACIER_IR GLACIER; do for kind in hot cold; do
+		objects admin "$(bucket "$class" $kind)" ""
+	done; done | count)"
+	empty DEEP_ARCHIVE # for the sections that follow
+}
+
 # Backup, maintenance and restore in each storage class, each with its own key.
 classes() {
 	for class in GLACIER_IR GLACIER DEEP_ARCHIVE; do repository "$class"; done
@@ -702,7 +721,7 @@ remote_state() {
 
 ### Start the test server and apply the Terraform configuration to it
 
-all="connection classes checksums throttle interrupted_upload stand_in guide drill remote_state"
+all="connection plan classes checksums throttle interrupted_upload stand_in guide drill remote_state"
 [ $# -gt 0 ] || eval "set -- $all"
 platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 "$here/fetch-rustic.sh" "$platform" "$work/rustic"
@@ -716,9 +735,9 @@ echo test test >"$work/keys/admin" # accepted until the server starts checking k
 [ -n "${TF_PLUGIN_CACHE_DIR:-}" ] || { export TF_PLUGIN_CACHE_DIR=$work/plugins && mkdir "$TF_PLUGIN_CACHE_DIR"; }
 copy_terraform "$work/terraform"
 # The provider waits 55 seconds after it writes lifecycle rules, and moto never
-# acts on them. Only these two sections read them, so the others run without.
+# acts on them. Only these sections read them, so the others run without.
 case " $* " in
-*" connection "* | *" remote_state "*) ;;
+*" connection "* | *" plan "* | *" remote_state "*) ;;
 *)
 	cat >"$work/terraform/no_lifecycle_override.tf" <<-END
 		resource "aws_s3_bucket_lifecycle_configuration" "settings" {
