@@ -392,13 +392,13 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
       </Section>
       {plan.runs.length > 0 && (
         <Section title="Recent runs">
-          <Table label="Recent runs" columns={['Started', 'Took', 'Result', 'Added']}>
+          <Table label="Recent runs" columns={['Started', 'Result', 'Took', 'Added']}>
             {plan.runs.map((r) => (
               <Row key={r.id} href={`/runs/${r.id}`} name={when(r.startedAt * 1000)}>
-                <td class="type-data">{r.endedAt ? duration(r.endedAt - r.startedAt) : '–'}</td>
                 <td>
                   <StatusChip status={r.result} />
                 </td>
+                <td class="type-data">{r.endedAt ? duration(r.endedAt - r.startedAt) : '–'}</td>
                 <td class="type-data">{r.snapshot ? size(r.added) : '–'}</td>
               </Row>
             ))}
