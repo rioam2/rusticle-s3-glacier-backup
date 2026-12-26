@@ -231,9 +231,9 @@ func (s *Service) state() map[string]any {
 	if title, problem := s.vault.exposure(); problem != "" {
 		attention = append(attention, attentionItem{title, problem})
 	}
-	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now().UTC(), "attention": attention, "running": []runningItem{}}
-	if running, err := s.db.running(); err == nil {
-		body["running"] = running
+	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now().UTC(), "attention": attention, "running": []runningItem{}, "lastEnded": 0}
+	if running, lastEnded, err := s.db.runState(); err == nil {
+		body["running"], body["lastEnded"] = running, lastEnded
 	}
 	if problem := s.check(); problem != "" {
 		body["status"], body["error"] = "unhealthy", problem

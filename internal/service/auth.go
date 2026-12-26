@@ -143,11 +143,12 @@ func (s *Service) sessionToken(r *http.Request) string {
 	return c.Value
 }
 
-// signedInOnly guards the API. An open stream of live updates is not activity.
+// signedInOnly guards the API. Only actions are activity here, because pages also read by
+// themselves. They report through session that someone opened them.
 func (s *Service) signedInOnly(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := s.sessionToken(r)
-		if r.URL.Path != "/api/events" {
+		if r.Method != http.MethodGet {
 			s.sessions.keepAlive(token)
 		}
 		if signedIn, _ := s.sessions.check(token); !signedIn {

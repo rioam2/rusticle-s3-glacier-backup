@@ -234,7 +234,14 @@ func (s *store) interruptRuns() error {
 	return err
 }
 
-func (s *store) running() ([]runningItem, error) { return readRunning(s) }
+// runState is for live updates. A page that sees either part change reads its runs again.
+func (s *store) runState() (running []runningItem, lastEnded int64, err error) {
+	if running, err = readRunning(s); err != nil {
+		return nil, 0, err
+	}
+	err = s.QueryRow("SELECT coalesce(max(id), 0) FROM runs WHERE result <> 'running'").Scan(&lastEnded)
+	return running, lastEnded, err
+}
 
 func readRunning(q querier) ([]runningItem, error) {
 	rows, err := q.Query("SELECT id, plan, settings ->> 'name', started_at FROM runs WHERE result = 'running'")

@@ -188,11 +188,11 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 	result.files, result.changed, result.added = made.Summary.Files, made.Summary.New+made.Summary.Changed, made.Summary.Added
 	result.unread = max(result.unread, made.Summary.ErrorCount)
 	if n := result.unread; n > 0 {
-		what, them := fmt.Sprintf("%d files or folders could not be read and are", n), "They are"
+		what := fmt.Sprintf("%d files or folders could not be read and are", n)
 		if n == 1 {
-			what, them = "1 file or folder could not be read and is", "It is"
+			what = "1 file or folder could not be read and is"
 		}
-		result.problem = &attentionItem{what + " not in this snapshot", "Everything else was backed up. " + them + " listed below. Check the permissions, then the next run will pick them up."}
+		result.problem = &attentionItem{what + " not in this snapshot", "Everything else was backed up. The names are in the run's list. Correct the permissions, then run the plan again."}
 	}
 	return result, nil
 }
