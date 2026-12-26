@@ -1,49 +1,41 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/preact-query'
-import type { ComponentChildren } from 'preact'
+import { useMutation, useQueryClient } from '@tanstack/preact-query'
 import { useState } from 'preact/hooks'
 import { Actions, Button, FolderPicker, StorageClassChoice, TextField } from './controls'
 import { Details, Panel } from './data'
 import { Banner, ErrorSummary } from './feedback'
+import { sentence } from './format'
 import {
   classFacts,
   classOf,
-  Columns,
-  Crumbs,
-  NotFound,
-  NotRead,
   plansKey,
-  read,
+  sourcesKey,
+  startRun,
   usePlans,
-  type PageProps,
+  useSources,
+  type ApiClass,
   type Plan,
   type PlanSettings,
-} from './plans'
+  type Sources,
+} from './plan-data'
+import { Columns, Crumbs, HowToMount, NotFound, NotRead, Section, type PageProps } from './plans'
 import { NoAnswer } from './sign-in'
 import { storageClasses, StorageClassName, type StorageClass } from './status'
 
-type Sources = { folders: { path: string; plan: number; reason: string }[]; classes: string[] }
 type Field = 'name' | 'folders' | 'exclusions' | 'storageClass'
-type Answer = { errors?: Partial<Record<Field, string>>; missing?: string; notStarted?: number }
+type Answer = {
+  errors?: Partial<Record<Field, string>>
+  missing?: string
+  error?: string
+  /** reason is empty if the service did not say. */
+  notStarted?: { plan: number; reason: string }
+}
 
-const Part = ({ title, note, children }: { title: string; note?: string; children: ComponentChildren }) => (
-  <section class="flex flex-col gap-3 border-t border-line pt-5 pb-1">
-    <h2>{title}</h2>
-    {note && <p class="text-muted">{note}</p>}
-    {children}
-  </section>
-)
-
-const HowToMount = ({ title }: { title: string }) => (
-  <Banner tone="info" title={title}>
-    Mount it read-only under /source in your Compose file or Unraid template, then restart Rusticle. For example:{' '}
-    <code>/mnt/user/photos:/source/photos:ro</code>
-  </Banner>
-)
+const apiClasses = Object.entries(classOf) as [ApiClass, StorageClass][]
 
 /** Creates a plan, or edits the one with this id. */
 export function PlanForm({ id, onSessionEnd }: PageProps & { id?: number }) {
   const plans = usePlans()
-  const sources = useQuery({ queryKey: ['sources'], queryFn: () => read<Sources>('/api/sources').then((a) => a!) })
+  const sources = useSources()
   const plan = plans.data?.find((p) => p.id === id)
   if (id !== undefined && plans.data && !plan) return <NotFound what="plan" />
   if (plans.data && sources.data)
@@ -75,27 +67,31 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
   const [exclusions, setExclusions] = useState(plan?.exclusions.join('\n') ?? '')
   const [storageClass, setStorageClass] = useState(plan && classOf[plan.storageClass])
   const [helpOpen, setHelpOpen] = useState(false)
-  const apiClass = Object.keys(classOf).find((c) => classOf[c] === storageClass) ?? ''
-  const settings: PlanSettings = { name, folders: chosen, exclusions: exclusions.split('\n'), storageClass: apiClass }
+  const settings: Partial<PlanSettings> = {
+    name,
+    folders: chosen,
+    exclusions: exclusions.split('\n'),
+    storageClass: apiClasses.find(([, c]) => c === storageClass)?.[0],
+  }
 
   const save = useMutation({
     mutationFn: async (run: boolean): Promise<Answer> => {
-      const send = (path: string, method: string, body?: PlanSettings) =>
-        fetch(path, { method, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) })
-      const res = await send(plan ? `/api/plans/${plan.id}` : '/api/plans', plan ? 'PUT' : 'POST', settings)
+      const res = await fetch(plan ? `/api/plans/${plan.id}` : '/api/plans', {
+        method: plan ? 'PUT' : 'POST',
+        body: JSON.stringify(settings),
+        signal: AbortSignal.timeout(15_000),
+      })
       if (res.status === 401) {
         onSessionEnd()
         return {}
       }
-      if (res.status === 400) return res.json()
-      if (!res.ok) throw new Error(`save the plan: ${res.status}`)
+      if (res.status === 500) throw new Error(`save the plan: ${res.status}`)
+      if (!res.ok) return res.json()
       const saved = plan?.id ?? (await res.json()).id
       if (run) {
         // The plan exists from here on, so whatever happens, it must not be created again.
-        const started = await send(`/api/plans/${saved}/runs`, 'POST').catch(() => undefined)
-        if (started?.status !== 201) return { notStarted: saved }
-        location.href = `/runs/${(await started.json()).id}`
-        return {}
+        const reason = await startRun(saved, onSessionEnd).catch(() => '')
+        return reason !== undefined ? { notStarted: { plan: saved, reason } } : {}
       }
       location.href = `/plans/${saved}`
       return {}
@@ -103,10 +99,10 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
     onSettled: () => {
       // Another tab may have used a folder or the name. The form keeps what was typed.
       queryClient.invalidateQueries({ queryKey: plansKey })
-      queryClient.invalidateQueries({ queryKey: ['sources'] })
+      queryClient.invalidateQueries({ queryKey: sourcesKey })
     },
   })
-  const { errors = {}, missing, notStarted } = save.data ?? {}
+  const { errors = {}, missing, error, notStarted } = save.data ?? {}
 
   if (notStarted)
     return (
@@ -114,16 +110,16 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
         <h1 class="wrap-anywhere">{name}</h1>
         <Banner
           tone="warn"
-          title="The plan was created, but its backup did not start"
+          title={`The plan was created, but its backup ${notStarted.reason ? 'did not start' : 'may not have started'}`}
           takeFocus
           actions={
-            <Button kind="primary" href={`/plans/${notStarted}`}>
+            <Button kind="primary" href={`/plans/${notStarted.plan}`}>
               Open plan
             </Button>
           }
         >
-          Another backup may be running, and they run one at a time. Your stored backups are not affected. Open the plan
-          and run it from there.
+          {notStarted.reason ? sentence(notStarted.reason) : 'Rusticle did not confirm it.'} Your stored backups are not
+          affected. Open the plan and run it from there.
         </Banner>
       </>
     )
@@ -154,7 +150,7 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
   ]
   const used = plans[0] && classOf[plans[0].storageClass]
   const classReasons = Object.fromEntries(
-    Object.entries(classOf).flatMap(([api, c]) =>
+    apiClasses.flatMap(([api, c]) =>
       used && c !== used
         ? [[c, 'Not available: all plans use the same class for now.']]
         : sources.classes.includes(api)
@@ -195,22 +191,7 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
         </aside>
       }
     >
-      <Crumbs>
-        {plan && (
-          <>
-            <a
-              class="inline-flex min-h-touch items-center wrap-anywhere text-muted underline underline-offset-3"
-              href={`/plans/${plan.id}`}
-            >
-              {plan.name}
-            </a>
-            <span class="text-muted" aria-hidden="true">
-              /
-            </span>
-          </>
-        )}
-        <span>{plan ? 'Edit' : 'Create a plan'}</span>
-      </Crumbs>
+      <Crumbs plan={plan} here={plan ? 'Edit' : 'Create a plan'} />
       <h1 class="wrap-anywhere">{plan ? `Edit ${plan.name}` : 'Create a plan'}</h1>
       <p class="type-lead text-muted">
         {plan
@@ -225,7 +206,7 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
           if (!reason && !save.isPending) submit(!plan)
         }}
       >
-        <Part title="Name">
+        <Section title="Name">
           <TextField
             label="Plan name"
             id="plan-name"
@@ -236,8 +217,8 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
             hint="Shown in lists."
             error={errors.name}
           />
-        </Part>
-        <Part
+        </Section>
+        <Section
           title="Folders"
           note="Pick from what you mounted under /source. A folder can belong to only one plan, so no file is stored twice."
         >
@@ -261,29 +242,29 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
           ) : (
             <HowToMount title="No folders are mounted" />
           )}
-        </Part>
-        <Part title="Exclusions">
+        </Section>
+        <Section title="Exclusions">
           <TextField
             label="Exclusions"
             id="plan-exclusions"
             multiline={4}
             value={exclusions}
             onInput={setExclusions}
-            hint="One pattern per line, such as *.tmp or **/cache. Rusticle’s own cache is always excluded, you don’t need to add it."
+            hint="One pattern per line, such as *.tmp or **/cache. Rusticle’s own cache is always excluded, and so is any folder that contains the file .rusticle-config-folder, including a copy of the config folder."
             error={errors.exclusions}
           />
-        </Part>
+        </Section>
         {plan ? (
-          <Part title="Storage class">
+          <Section title="Storage class">
             <Panel>
               <StorageClassName of={classOf[plan.storageClass]} />
               <p class="mt-1.5 text-muted">
                 The class can’t be edited here, because changing it uploads everything again.
               </p>
             </Panel>
-          </Part>
+          </Section>
         ) : (
-          <Part
+          <Section
             title="Storage class"
             note="Each class trades cost against restore wait. Nothing is preselected. Prices are estimates for N. Virginia, December 2026."
           >
@@ -300,10 +281,16 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
               onChange={setStorageClass}
               error={errors.storageClass}
             />
-          </Part>
+          </Section>
         )}
         <div class="flex flex-col gap-4 border-t border-line pt-5">
           {save.isError && <NoAnswer />}
+          {error && !save.isPending && (
+            <Banner tone="danger" title={`Could not ${plan ? 'save' : 'create'} the plan`} takeFocus>
+              {sentence(error)} Nothing was changed, and your stored backups are not affected. Correct that, then try
+              again.
+            </Banner>
+          )}
           {missing && !save.isPending && (
             <Banner
               tone="danger"
@@ -315,8 +302,8 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
                 </Button>
               }
             >
-              The folder was there a moment ago but is not mounted now. Nothing was created and nothing was changed.
-              Check the mount in your Compose file or Unraid template, then try again.
+              The folder was there a moment ago but is not mounted now. Nothing was changed, and your stored backups are
+              not affected. Check the mount in your Compose file or Unraid template, then try again.
             </Banner>
           )}
           <Actions>

@@ -206,6 +206,122 @@ test('pages say when something is missing or can not be read', async ({ page, se
   await expect(page.getByRole('heading', { name: 'No plans yet' })).toBeVisible()
 })
 
+test('a refusal without a field shows its reason', async ({ page, service }) => {
+  service.mount('photos', 'documents')
+  await service.setUp(page)
+  await page.goto(service.url + '/plans/new')
+  await expect(page.getByLabel('Exclusions')).toHaveAccessibleDescription(/\.rusticle-config-folder/)
+  await page.getByLabel('Plan name').fill('Photos')
+  await folder(page, 'photos').check()
+  await page.locator('label', { hasText: 'Deep Archive' }).click()
+  await page.getByLabel('Exclusions').fill('x'.repeat(70_000))
+  await button(page, 'Create plan').click()
+  await expect(page.getByRole('alert')).toContainText('at most 64 KB')
+  await expect(page.getByRole('alert')).toContainText('stored backups are not affected')
+  await expect(page.getByLabel('Plan name')).toHaveValue('Photos')
+  await page.getByLabel('Exclusions').fill('')
+  await button(page, 'Create plan').click()
+  await expect(heading(page)).toHaveText('Photos')
+
+  // The same start is refused after creating a plan, and from the list.
+  const release = holdBackups(service)
+  await page.goto(service.url + '/plans/new')
+  await page.getByLabel('Plan name').fill('Documents')
+  await folder(page, 'documents').check()
+  await page.locator('label', { hasText: 'Deep Archive' }).click()
+  await page.request.post(service.url + '/api/plans/1/runs')
+  await button(page, 'Create plan and run it now').click()
+  const notice = main(page).getByRole('status').filter({ hasText: 'did not start' })
+  await expect(notice).toContainText('The Photos backup is running')
+  release()
+  await page.route('**/api/plans/*/runs', (route) =>
+    route.fulfill({ status: 409, json: { error: 'save the recovery kit first' } }),
+  )
+  await page.goto(service.url + '/plans')
+  await button(page, 'Run now').last().click()
+  await expect(notice).toContainText('Save the recovery kit first. Your stored backups are not affected.')
+  await expect(notice).not.toContainText('has ended')
+})
+
+test('a server error claims nothing about what was changed', async ({ page, service }) => {
+  service.mount('photos')
+  await service.setUp(page)
+  await page.goto(service.url + '/plans/new')
+  await page.getByLabel('Plan name').fill('Photos')
+  await folder(page, 'photos').check()
+  await page.locator('label', { hasText: 'Deep Archive' }).click()
+  const broken = { status: 500, json: { error: 'the service could not do this; its log says why' } }
+  await page.route('**/api/plans', (route) =>
+    route.request().method() === 'POST' ? route.fulfill(broken) : route.continue(),
+  )
+  await button(page, 'Create plan').click()
+  await expect(page.getByRole('alert')).toContainText('read its log')
+  await expect(page.getByRole('alert')).not.toContainText('Nothing was changed')
+  await page.unroute('**/api/plans')
+  await page.route('**/api/plans/*/runs', (route) => route.fulfill(broken))
+  await button(page, 'Create plan and run it now').click()
+  await expect(page.getByText('its backup may not have started')).toBeVisible()
+  await expect(link(page, 'Open plan')).toBeVisible()
+})
+
+test('unread files show a reason only if rustic gave one, and fit on a phone', async ({ page, service }) => {
+  service.mount('photos')
+  await service.setUp(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await createPlan(page, service, 'Photos', ['photos'])
+  const long = '/source/photos/' + 'a-long-folder-name/'.repeat(8) + 'file'
+  const warn = (text: string) => service.rustic(`real "$@"; [ -z "$backup" ] || { echo '${text}' >&2; exit 3; }`)
+  warn(`[WARN] error: archival ${long}: Error: Failed`)
+  await page.goto(`${service.url}/runs/${await backUp(page, service, 1)}`)
+  for (const text of [long, 'rustic gave no reason']) {
+    const item = main(page).getByText(text)
+    await item.scrollIntoViewIfNeeded()
+    await expect(item).toBeInViewport({ ratio: 1 })
+  }
+  await expect(page.getByText('container log')).toHaveCount(0)
+
+  warn('[WARN] skipped something')
+  await page.goto(`${service.url}/runs/${await backUp(page, service, 1)}`)
+  await expect(main(page).getByText('[WARN] skipped something')).toBeVisible()
+  await expect(button(page, 'Download the list')).toHaveCount(0)
+})
+
+test('a plan with a missing folder shows how to mount it', async ({ page, service }) => {
+  service.mount('photos')
+  await service.setUp(page)
+  await createPlan(page, service, 'Photos', ['photos'])
+  rmSync(join(service.source, 'photos'), { recursive: true })
+  await backUp(page, service, 1)
+  await page.goto(service.url + '/plans/1')
+  await button(page, 'Show how to mount a folder').click()
+  await expect(page.getByText(':/source/photos:ro')).toBeVisible()
+  await expect(button(page, 'Show how to mount a folder')).toHaveAttribute('aria-expanded', 'true')
+  service.mount('photos')
+  await page.reload()
+  await expect(page.getByRole('alert')).toContainText('a folder is missing')
+  await expect(button(page, 'Show how to mount a folder')).toHaveCount(0)
+})
+
+test('old data shows its date and a refresh button', async ({ page, service }) => {
+  service.mount('photos')
+  await service.setUp(page)
+  await createPlan(page, service, 'Photos', ['photos'])
+  for (const path of ['/plans', '/plans/1', '/runs/1']) {
+    await page.goto(service.url + path)
+    if (path === '/runs/1') await expect(heading(page)).toHaveText('Photos')
+    else await expect(main(page).getByText('Photos').first()).toBeVisible()
+    await page.route(/api\/(plans|runs\/1)$/, (route) => route.abort())
+    await backUp(page, service, 1) // a live update makes the page read again
+    await expect(page.getByRole('alert').filter({ hasText: /Showing what was read \w+/ })).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect(main(page).getByText('Photos').first()).toBeVisible()
+    await page.unroute(/api\/(plans|runs\/1)$/)
+    await button(page, 'Refresh').click()
+    await expect(button(page, 'Refresh')).toHaveCount(0)
+  }
+})
+
 for (const [size, viewport] of Object.entries({
   desktop: { width: 1280, height: 900 },
   phone: { width: 390, height: 844 },

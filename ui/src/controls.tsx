@@ -425,7 +425,11 @@ export function StorageClassChoice({
           </div>
         </div>
       ))}
-      {error && <FieldError id={`${name}-error`}>{error}</FieldError>}
+      {error && (
+        <div class="col-span-full">
+          <FieldError id={`${name}-error`}>{error}</FieldError>
+        </div>
+      )}
     </fieldset>
   )
 }

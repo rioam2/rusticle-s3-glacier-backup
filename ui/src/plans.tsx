@@ -1,67 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/preact-query'
-import type { ComponentChildren } from 'preact'
+import { Fragment, type ComponentChildren } from 'preact'
+import { useState } from 'preact/hooks'
 import { Actions, Button } from './controls'
 import { Details, EmptyState, Panel, Progress, Row, Table } from './data'
 import { Banner } from './feedback'
-import { count, duration, saveFile, size, when } from './format'
+import { count, duration, saveFile, sentence, size, when } from './format'
+import { classFacts, classOf, read, runningRun, startRun, usePlans, useSources, type Plan, type Run } from './plan-data'
 import { NoAnswer } from './sign-in'
-import { MetaChip, StatusChip, storageClasses, StorageClassName, type Status, type StorageClass } from './status'
+import { MetaChip, StatusChip, storageClasses, StorageClassName } from './status'
 
-export type PlanSettings = { name: string; folders: string[]; exclusions: string[]; storageClass: string }
-/** One backup. Times are in Unix seconds. */
-export type Run = {
-  id: number
-  plan: number
-  /** The plan's when the run started. */
-  settings: PlanSettings
-  startedAt: number
-  /** Also null if Rusticle stopped during the run. */
-  endedAt: number | null
-  result: Extract<Status, 'running' | 'succeeded' | 'succeededWithWarnings' | 'failed' | 'interrupted'>
-  problem: { title: string; text: string } | null
-  snapshot: string
-  files: number
-  changed: number
-  added: number
-  unread: number
-  output: string
-  unreadFiles?: { path: string; reason: string }[]
-}
-/** runs holds the latest ones, newest first. */
-export type Plan = PlanSettings & { id: number; lastSnapshotAt: number | null; runs: Run[] }
 export type PageProps = { onSessionEnd: () => void }
-
-export const classOf: Record<string, StorageClass> = {
-  GLACIER_IR: 'instant',
-  GLACIER: 'flexible',
-  DEEP_ARCHIVE: 'deep',
-}
-
-// Prices are from docs/research/rustic-behavior.md, for a GB, rounded to the cent for a TB.
-export const classFacts: Record<StorageClass, [string, string][]> = {
-  instant: [
-    ['Storage', 'About $4.00 per TB per month'],
-    ['Restore wait', 'None. Restores start at once'],
-    ['Minimum charge', '90 days'],
-    ['Suits', 'Appdata you may need today'],
-  ],
-  flexible: [
-    ['Storage', 'About $3.60 per TB per month'],
-    ['Restore wait', 'Hours, typically 3 to 12'],
-    ['Minimum charge', '90 days'],
-    ['Suits', 'Documents, rarely read'],
-  ],
-  deep: [
-    ['Storage', 'About $0.99 per TB per month'],
-    ['Restore wait', 'Up to about 2 days'],
-    ['Minimum charge', '180 days'],
-    ['Suits', 'Photos and old archives'],
-  ],
-}
 
 const tones = { failed: 'danger', interrupted: 'warn', succeededWithWarnings: 'warn' } as const
 /** What went wrong in a run, if anything did. */
-export function RunProblem({ run, actions }: { run: Run; actions?: ComponentChildren }) {
+function RunProblem({ run, actions }: { run: Run; actions?: ComponentChildren }) {
   if (!run.problem) return null
   return (
     <Banner tone={tones[run.result as keyof typeof tones]} title={run.problem.title} actions={actions}>
@@ -70,29 +22,10 @@ export function RunProblem({ run, actions }: { run: Run; actions?: ComponentChil
   )
 }
 
-export async function read<T>(path: string): Promise<T | null> {
-  const res = await fetch(path, { signal: AbortSignal.timeout(10_000) })
-  if (res.status === 404) return null
-  if (!res.ok) throw new Error(`${path}: ${res.status}`)
-  return res.json()
-}
-
-export const plansKey = ['runs', 'plans']
-export const usePlans = () =>
-  useQuery({ queryKey: plansKey, queryFn: () => read<{ plans: Plan[] }>('/api/plans').then((a) => a!.plans) })
-
-/** Starts a run and opens its page. */
-export function useStartRun(onSessionEnd: () => void) {
+function useStartRun(onSessionEnd: () => void) {
   const queryClient = useQueryClient()
   const { mutate, data, isError, isPending, variables } = useMutation({
-    mutationFn: async (plan: number) => {
-      const res = await fetch(`/api/plans/${plan}/runs`, { method: 'POST', signal: AbortSignal.timeout(10_000) })
-      if (res.status === 401) onSessionEnd()
-      else if (res.status === 201) location.href = `/runs/${(await res.json()).id}`
-      else if (res.status === 409) return { refused: (await res.json()).error as string }
-      else throw new Error(`start a run: ${res.status}`)
-      return {}
-    },
+    mutationFn: (plan: number) => startRun(plan, onSessionEnd),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['runs'] })
     },
@@ -103,38 +36,60 @@ export function useStartRun(onSessionEnd: () => void) {
     problem: isError ? (
       <NoAnswer />
     ) : (
-      data?.refused && (
+      data && (
         <Banner tone="info" title="The backup did not start" takeFocus>
-          {data.refused} Run the plan again when it has ended.
+          {sentence(data)} Your stored backups are not affected. Run the plan again once that is settled.
         </Banner>
       )
     ),
   }
 }
 
-/** A run that is still open. The service allows one. */
-export const openRun = (plans: Plan[]) => plans.map((p) => p.runs[0]).find((r) => r?.result === 'running')
-
 /** Why a plan can't be started now. */
-export const busyReason = (plan: number, open?: Run) =>
-  open &&
-  (open.plan === plan ? 'Already running.' : `The ${open.settings.name} backup is running. Backups run one at a time.`)
+const busyReason = (plan: number, running?: Run) =>
+  running &&
+  (running.plan === plan
+    ? 'Already running.'
+    : `The ${running.settings.name} backup is running. Backups run one at a time.`)
 
-export const PlanStatus = ({ plan }: { plan: Plan }) => <StatusChip status={plan.runs[0]?.result ?? 'noBackupYet'} />
+const PlanStatus = ({ plan }: { plan: Plan }) => <StatusChip status={plan.runs[0]?.result ?? 'noBackupYet'} />
 
-export function Crumbs({ children }: { children: ComponentChildren }) {
-  return (
-    <nav aria-label="Breadcrumb" class="-mb-2 flex flex-wrap items-center gap-x-2">
-      <a class="inline-flex min-h-touch items-center text-muted underline underline-offset-3" href="/plans">
-        Plans
-      </a>
-      <span class="text-muted" aria-hidden="true">
-        /
-      </span>
-      {children}
-    </nav>
-  )
-}
+/** The way to this page from the plans. here is the page itself. */
+export const Crumbs = ({ plan, here }: { plan?: { id: number; name: string }; here: string }) => (
+  <nav aria-label="Breadcrumb" class="-mb-2 flex flex-wrap items-center gap-x-2">
+    {[{ name: 'Plans', href: '/plans' }, ...(plan ? [{ name: plan.name, href: `/plans/${plan.id}` }] : [])].map(
+      ({ name, href }) => (
+        <Fragment key={href}>
+          <a
+            class="inline-flex min-h-touch items-center wrap-anywhere text-muted underline underline-offset-3"
+            href={href}
+          >
+            {name}
+          </a>
+          <span class="text-muted" aria-hidden="true">
+            /
+          </span>
+        </Fragment>
+      ),
+    )}
+    <span class="wrap-anywhere">{here}</span>
+  </nav>
+)
+
+export const Section = ({ title, note, children }: { title: string; note?: string; children: ComponentChildren }) => (
+  <section class="flex flex-col gap-3 border-t border-line pt-5 pb-1">
+    <h2>{title}</h2>
+    {note && <p class="text-muted">{note}</p>}
+    {children}
+  </section>
+)
+
+export const HowToMount = ({ title }: { title: string }) => (
+  <Banner tone="info" title={title}>
+    Mount it read-only under /source in your Compose file or Unraid template, then restart Rusticle. For example:{' '}
+    <code>/mnt/user/photos:/source/photos:ro</code>
+  </Banner>
+)
 
 /** The page's content beside notes, or above them where there is little room. */
 export function Columns({ aside, children }: { aside: ComponentChildren; children: ComponentChildren }) {
@@ -156,18 +111,20 @@ export const NotFound = ({ what }: { what: string }) => (
   </>
 )
 
-export const NotRead = ({ title, onRetry }: { title: string; onRetry: () => void }) => (
+/** readAt is when the data that is still on screen was read, or 0 if there is none. */
+export const NotRead = ({ title, readAt = 0, onRetry }: { title: string; readAt?: number; onRetry: () => void }) => (
   <Banner
     tone="danger"
     title={title}
     takeFocus
     actions={
       <Button kind="primary" icon="refresh" onClick={onRetry}>
-        Try again
+        {readAt ? 'Refresh' : 'Try again'}
       </Button>
     }
   >
-    Rusticle did not answer. Your plans and stored backups are not affected. Try again in a moment.
+    Rusticle did not answer. {!!readAt && `Showing what was read ${when(readAt)}. `}Your plans and stored backups are
+    not affected. Try again in a moment.
   </Banner>
 )
 
@@ -183,24 +140,27 @@ function lastResult(plan: Plan) {
         text: `Last backup succeeded ${when(run.startedAt * 1000)}, ${duration(run.endedAt! - run.startedAt)}, ${size(run.added)} added.`,
       }
     case 'succeededWithWarnings':
-      return { text: `${run.problem!.title}. See the run for the names.`, look: 'font-semibold text-warn' }
+      return {
+        text: `${run.problem!.title}. Everything else was backed up. See the run.`,
+        look: 'font-semibold text-warn',
+      }
     default:
       return {
-        text: `${run.problem!.title}. Your stored backups are not affected.${last}`,
+        text: `${run.problem!.title}. Your stored backups are not affected.${last} Open the plan to see what to do.`,
         look: `font-semibold ${run.result === 'failed' ? 'text-danger' : 'text-warn'}`,
       }
   }
 }
 
 export function Plans({ onSessionEnd }: PageProps) {
-  const { data: plans, isError, refetch } = usePlans()
+  const { data: plans, isError, dataUpdatedAt, refetch } = usePlans()
   const { start, starting, problem } = useStartRun(onSessionEnd)
   const create = (
     <Button kind="primary" icon="folder" href="/plans/new">
       Create a plan
     </Button>
   )
-  const open = plans && openRun(plans)
+  const running = plans && runningRun(plans)
   return (
     <>
       <div class="flex flex-wrap items-end justify-between gap-4">
@@ -214,7 +174,7 @@ export function Plans({ onSessionEnd }: PageProps) {
         </div>
         {!!plans?.length && create}
       </div>
-      {isError && <NotRead title="Could not load plans" onRetry={refetch} />}
+      {isError && <NotRead title="Could not load plans" readAt={dataUpdatedAt} onRetry={refetch} />}
       {problem}
       {!plans && !isError && <p role="status">Reading the plans…</p>}
       {plans?.length === 0 && (
@@ -226,7 +186,7 @@ export function Plans({ onSessionEnd }: PageProps) {
         <ul class="border-line desktop:rounded-control desktop:border desktop:bg-surface">
           {plans.map((plan) => {
             const { text, look = 'text-muted' } = lastResult(plan)
-            const reason = busyReason(plan.id, open)
+            const reason = busyReason(plan.id, running)
             return (
               <li
                 key={plan.id}
@@ -264,8 +224,8 @@ export function Plans({ onSessionEnd }: PageProps) {
                   >
                     Run now
                   </Button>
-                  {open?.plan === plan.id && (
-                    <Button kind="link" href={`/runs/${open.id}`}>
+                  {running?.plan === plan.id && (
+                    <Button kind="link" href={`/runs/${running.id}`}>
                       See the run
                     </Button>
                   )}
@@ -288,13 +248,6 @@ const folders = (paths: string[]) => (
     ))}
   </span>
 )
-const Section = ({ title, note, children }: { title: string; note?: string; children: ComponentChildren }) => (
-  <section class="mt-2 flex flex-col gap-3 border-t border-line pt-5">
-    <h2>{title}</h2>
-    {note && <p class="text-muted">{note}</p>}
-    {children}
-  </section>
-)
 const Fact = ({ name, value, note }: { name: string; value: string; note?: string }) => (
   <div class="border-t border-line py-3">
     <h3 class="type-overline text-muted">{name}</h3>
@@ -304,8 +257,10 @@ const Fact = ({ name, value, note }: { name: string; value: string; note?: strin
 )
 
 export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
-  const { data: plans, isError, refetch } = usePlans()
+  const { data: plans, isError, dataUpdatedAt, refetch } = usePlans()
   const { start, starting, problem } = useStartRun(onSessionEnd)
+  const { data: sources } = useSources()
+  const [helpOpen, setHelpOpen] = useState(false)
   const plan = plans?.find((p) => p.id === id)
   if (!plan) {
     if (plans) return <NotFound what="plan" />
@@ -323,7 +278,11 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
   const [latest] = plan.runs
   const storageClass = classOf[plan.storageClass]
   const facts = Object.fromEntries(classFacts[storageClass])
-  const reason = busyReason(id, openRun(plans!))
+  const reason = busyReason(id, runningRun(plans!))
+  const folderMissing =
+    latest?.result === 'failed' &&
+    sources &&
+    plan.folders.some((f) => !sources.folders.some((s) => `${f}/`.startsWith(`${s.path}/`)))
   const run = (
     <Button kind="primary" icon="run" busy={starting === id} disabledReason={reason} onClick={() => start(id)}>
       Run now
@@ -345,9 +304,7 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
         </aside>
       }
     >
-      <Crumbs>
-        <span class="wrap-anywhere">{plan.name}</span>
-      </Crumbs>
+      <Crumbs here={plan.name} />
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{plan.name}</h1>
         <PlanStatus plan={plan} />
@@ -355,7 +312,7 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
       <p class="type-lead wrap-anywhere text-muted">
         Backs up {plan.folders.join(', ')} to {storageClasses[storageClass].name}.
       </p>
-      {isError && <NotRead title="Could not load the plan" onRetry={refetch} />}
+      {isError && <NotRead title="Could not load the plan" readAt={dataUpdatedAt} onRetry={refetch} />}
       {problem}
       <Actions>
         {run}
@@ -363,7 +320,17 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
       </Actions>
       {latest ? (
         <>
-          <RunProblem run={latest} />
+          <RunProblem
+            run={latest}
+            actions={
+              folderMissing && (
+                <Button expanded={helpOpen} onClick={() => setHelpOpen(!helpOpen)}>
+                  Show how to mount a folder
+                </Button>
+              )
+            }
+          />
+          {folderMissing && helpOpen && <HowToMount title="How to mount a folder" />}
           <Section title="Latest backup">
             <Panel>
               <Details
@@ -447,6 +414,7 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number; now
   const {
     data: run,
     isError,
+    dataUpdatedAt,
     refetch,
   } = useQuery({
     queryKey: ['runs', id],
@@ -480,18 +448,10 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number; now
         )
       }
     >
-      <Crumbs>
-        <a
-          class="inline-flex min-h-touch items-center wrap-anywhere text-muted underline underline-offset-3"
-          href={`/plans/${run.plan}`}
-        >
-          {plans?.find((p) => p.id === run.plan)?.name ?? settings.name}
-        </a>
-        <span class="text-muted" aria-hidden="true">
-          /
-        </span>
-        <span>Backup · {started}</span>
-      </Crumbs>
+      <Crumbs
+        plan={{ id: run.plan, name: plans?.find((p) => p.id === run.plan)?.name ?? settings.name }}
+        here={`Backup · ${started}`}
+      />
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{settings.name}</h1>
         <span role="status">
@@ -503,7 +463,7 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number; now
           <StorageClassName of={classOf[settings.storageClass]} />
         </MetaChip>
       </div>
-      {isError && <NotRead title="Could not load the run" onRetry={refetch} />}
+      {isError && <NotRead title="Could not load the run" readAt={dataUpdatedAt} onRetry={refetch} />}
       {problem}
       <RunProblem
         run={run}
@@ -528,7 +488,7 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number; now
                 </Button>
                 <Button
                   busy={starting !== undefined}
-                  disabledReason={plans && busyReason(run.plan, openRun(plans))}
+                  disabledReason={plans && busyReason(run.plan, runningRun(plans))}
                   onClick={() => start(run.plan)}
                 >
                   Run plan now
@@ -540,17 +500,22 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number; now
       />
       {unreadFiles.length > 0 && (
         <>
-          <Table label="Files that could not be read" columns={['File or folder', 'Reason']}>
-            {unreadFiles.map((f, n) => (
-              <tr key={n} class="border-t border-line">
-                <td class="wrap-anywhere">{f.path}</td>
-                <td class="type-data">{f.reason || 'See the container log'}</td>
-              </tr>
-            ))}
-          </Table>
+          <Panel>
+            <ul aria-label="Files that could not be read">
+              {unreadFiles.map((f, n) => (
+                <li
+                  key={n}
+                  class="grid gap-x-5 border-line py-2 not-first:border-t desktop:grid-cols-[minmax(0,1fr)_180px]"
+                >
+                  <span class="wrap-anywhere">{f.path}</span>
+                  <span class="type-data text-muted">{f.reason || 'rustic gave no reason'}</span>
+                </li>
+              ))}
+            </ul>
+          </Panel>
           {run.unread > unreadFiles.length && (
             <p class="text-muted">
-              The first {unreadFiles.length.toLocaleString()} of {run.unread.toLocaleString()} are listed.
+              {unreadFiles.length.toLocaleString()} of {run.unread.toLocaleString()} are listed.
             </p>
           )}
         </>

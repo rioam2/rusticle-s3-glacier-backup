@@ -23,6 +23,9 @@ export function duration(seconds: number) {
 
 export const count = (n: number, one: string) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`
 
+/** The service's reasons are written without a capital and a full stop. */
+export const sentence = (reason: string) => `${reason[0].toUpperCase()}${reason.slice(1)}.`
+
 export function saveFile(content: Blob, name: string) {
   const link = document.createElement('a')
   link.href = URL.createObjectURL(content)

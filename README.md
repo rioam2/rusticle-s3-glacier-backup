@@ -26,6 +26,8 @@ The next step connects Rusticle to AWS, which needs the [storage](#create-the-st
 
 To back something up, mount its folder read-only under `/source`, as the example in [compose.yaml](compose.yaml) shows, and start the container again. Then create a plan under Plans and run it. A folder can be in only one plan, and for now all plans use the same storage class.
 
+Rusticle never backs up its own config folder. It recognizes it by the file `.rusticle-config-folder`, so any folder that contains that file is skipped, including a copy of the config folder.
+
 Inside the container the port is always 8080, and the image's health check uses it. Change the published port, not `-listen`.
 
 `docker compose down` stops it. Add `-v` to also delete its database.

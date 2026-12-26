@@ -212,3 +212,12 @@ for (const colorScheme of ['dark', 'light'] as const) {
     })
   }
 }
+
+test('the storage class error is below the cards', async ({ page, service }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(service.url + '/components.html')
+  const choice = page.getByRole('group', { name: 'Storage class' }).nth(1)
+  const card = (await choice.getByRole('radio').last().boundingBox())!
+  const error = (await choice.getByText('Choose a storage class.').boundingBox())!
+  expect(error.y).toBeGreaterThan(card.y + 100)
+})
