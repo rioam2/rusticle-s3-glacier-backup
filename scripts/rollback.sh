@@ -92,6 +92,25 @@ changes() { # writes every change that is still needed to the file "changes"
 }
 summary() { jq -r .change "$1" | sort | uniq -c; }
 
+stopped() { fail "stopped partway. Fix the cause, then run this again with the same preview to do the rest."; }
+
+# Markers whose names are plain ASCII, which every request format can carry.
+batched='(.change == "remove delete marker" and (.key | test("[^!-~]") | not))'
+send_markers() { # removes those markers, up to 1,000 in one request
+	# shellcheck disable=SC2016 # jq's variables, not the shell's
+	jq -nc "[inputs | select($batched)]"' | group_by(.bucket)[]
+		| .[0].bucket as $bucket | range(0; length; 1000) as $i
+		| {Bucket: $bucket, Delete: {Quiet: true, Objects: [.[$i:$i + 1000][] | {Key: .key, VersionId: .version}]}}' "$work/changes" >"$work/requests"
+	while IFS= read -r request; do
+		printf '%s' "$request" >"$work/request" # too long for an argument
+		# The AWS CLI succeeds even if S3 refused some names, which are then in the answer.
+		if ! aws s3api delete-objects --cli-input-json "file://$work/request" --output json >"$work/answer" </dev/null ||
+			{ [ -s "$work/answer" ] && ! jq -e '.Errors // [] | . == []' "$work/answer" >"$work/log"; }; then
+			cat "$work/answer" >&2
+			stopped
+		fi
+	done <"$work/requests"
+}
 send() { # <AWS command> <jq filter that turns a change into its request>
 	jq -ac "$2" "$work/changes" >"$work/requests"
 	[ -s "$work/requests" ] || return 0
@@ -99,7 +118,7 @@ send() { # <AWS command> <jq filter that turns a change into its request>
 	# shellcheck disable=SC2016 # expanded by the inner shell
 	tr '\n' '\0' <"$work/requests" | xargs -0 -n 1 -P 8 sh -c '
 		aws s3api "$0" --cli-input-json "$1" >/dev/null || { echo "AWS refused $0 $1" >&2; exit 255; }' "$1" ||
-		fail "stopped partway. Fix the cause, then run this again with the same preview to do the rest."
+		stopped
 }
 
 case ${1:-} in
@@ -147,7 +166,8 @@ apply)
 		exit
 	fi
 	summary "$work/changes"
-	send delete-object 'select(.change != "copy back") | {Bucket: .bucket, Key: .key}
+	send_markers
+	send delete-object 'select(.change != "copy back" and ('"$batched"' | not)) | {Bucket: .bucket, Key: .key}
 		+ if .change == "hide" then {} else {VersionId: .version} end
 		+ if .change == "DELETE FOREVER" then {BypassGovernanceRetention: true} else {} end'
 	# The AWS CLI ends the name at the first ?versionId= in a string, so a file with

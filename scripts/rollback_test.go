@@ -2,6 +2,7 @@ package scripts_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,8 +13,9 @@ import (
 
 // fakeS3 stands in for the AWS CLI. $STATE/<bucket> holds the bucket's versions
 // and delete markers, newest first. A request about a key named in $STATE/refuse
-// is refused. Every change is logged in $STATE/requests. Versions are STANDARD,
-// unless their ID starts with "archived" (DEEP_ARCHIVE) or "ia" (STANDARD_IA).
+// is refused. Every change is logged in $STATE/requests, and every batch of
+// deletes in $STATE/batches too. Versions are STANDARD, unless their ID starts
+// with "archived" (DEEP_ARCHIVE) or "ia" (STANDARD_IA).
 const fakeS3 = `#!/bin/sh
 cd "$STATE"
 [ "$AWS_REGION" = eu-north-1 ] || { echo "wrong region" >&2; exit 1; }
@@ -22,6 +24,7 @@ while [ $# -gt 0 ]; do
 	case $1 in --bucket) bucket=$2 ;; --cli-input-json) input=$2 ;; esac
 	shift
 done
+case $input in file://*) input=$(cat "${input#file://}") ;; esac
 if [ "$command" = list-object-versions ]; then
 	jq '[foreach .[] as $v ({}; .new = (.seen[$v.Key] | not) | .seen[$v.Key] = true;
 			{StorageClass: ({archived: "DEEP_ARCHIVE", ia: "STANDARD_IA"}[$v.VersionId | sub("[0-9]+$"; "")] // "STANDARD")} + $v + {IsLatest: .new})]
@@ -31,6 +34,21 @@ if [ "$command" = list-object-versions ]; then
 fi
 until mkdir lock 2>/dev/null; do sleep 0.01; done
 trap 'rmdir lock' EXIT
+if [ "$command" = delete-objects ]; then
+	echo batch >>batches
+	bucket=$(printf %s "$input" | jq -r .Bucket)
+	# XML can't carry every control character.
+	printf %s "$input" | jq -e '.Delete.Objects | length <= 1000 and all(.[]; .Key | explode | all(. >= 32))' >/dev/null ||
+		{ echo "An error occurred (MalformedXML)" >&2; exit 254; }
+	printf %s "$input" | jq -r --rawfile refuse refuse '{Bucket} + (.Delete.Objects[] | select(.Key != $refuse)) | "delete-object \(tojson)"' >>requests
+	jq --argjson in "$input" --rawfile refuse refuse '
+		(reduce ($in.Delete.Objects[] | select(.Key != $refuse)) as $o ({}; .[$o | [.Key, .VersionId] | tojson] = true)) as $gone
+		| map(select($gone[[.Key, .VersionId] | tojson] | not))' "$bucket" >changed || exit 254
+	mv changed "$bucket"
+	# Like the AWS CLI, which succeeds even if S3 refused some of the names.
+	printf %s "$input" | jq --rawfile refuse refuse '[.Delete.Objects[] | select(.Key == $refuse) | {Key, Code: "AccessDenied"}] | select(. != []) | {Errors: .}'
+	exit
+fi
 if printf %s "$input" | jq -e --rawfile refuse refuse '.Key == $refuse' >/dev/null; then
 	echo "An error occurred (AccessDenied)" >&2
 	exit 254
@@ -78,6 +96,7 @@ func newStorage(t *testing.T, buckets map[string][]version) storage {
 	s.write("aws", fakeS3, 0o755)
 	s.write("refuse", "", 0o644)
 	s.write("requests", "", 0o644)
+	s.write("batches", "", 0o644)
 	s.write("settings.json", rollbackSettings, 0o644)
 	for _, b := range []string{"hot", "cold", "settings"} {
 		s.set(b, buckets[b])
@@ -316,19 +335,46 @@ func TestRollbackCarriesOnAfterAFailurePartway(t *testing.T) {
 func TestRollbackHandlesUnusualNames(t *testing.T) {
 	names := []string{
 		" lead and trail ", "new\nline", "tab\t", "quote's \"two\" `three` $(four)", `back\slash\n`, "file://settings.json", "-n", "--key",
-		"é/日本/🗄", "a+b%20c&d=e?f#g", "*", "k?versionId=v1", "\u009b31m", "x\r",
+		"é/日本/🗄", "a+b%20c&d=e?f#g", "*", "k?versionId=v1", "\u009b31m", "x\r", "line\n",
+	}
+	var versions, deleted []version
+	for _, n := range names {
+		versions = append(versions, version{n, "v2", later, "bad", 1}, version{n, "v1", before, "good", 1})
+		deleted = append(deleted, version{n, "m1", later, "", 0}, version{n, "v1", before, "good", 1})
+	}
+	s := newStorage(t, map[string][]version{"hot": versions, "cold": versions, "settings": deleted})
+	if got := s.preview(); len(got) != 3*len(names) {
+		t.Fatalf("%d changes previewed, want %d: %q", len(got), 3*len(names), got)
+	}
+	s.apply()
+	for _, bucket := range []string{"cold", "settings"} {
+		if got := s.ids(bucket); got != strings.TrimSpace(strings.Repeat("v1 ", len(names))) {
+			t.Errorf("%s has %q left, want only the old versions", bucket, got)
+		}
+	}
+}
+
+func TestRollbackRemovesMarkersInBatches(t *testing.T) {
+	names := []string{`a&<b>"c'`, "new\nline"}
+	for i := range 1001 {
+		names = append(names, fmt.Sprintf("data/%d", i))
 	}
 	var versions []version
 	for _, n := range names {
-		versions = append(versions, version{n, "v2", later, "bad", 1}, version{n, "v1", before, "good", 1})
+		versions = append(versions, version{n, "m1", later, "", 0}, version{n, "v1", before, "good", 1})
 	}
-	s := newStorage(t, map[string][]version{"hot": versions, "cold": versions})
-	if got := s.preview(); len(got) != 2*len(names) {
-		t.Fatalf("%d changes previewed, want %d: %q", len(got), 2*len(names), got)
-	}
+	s := newStorage(t, map[string][]version{"cold": versions})
+	s.preview()
 	s.apply()
-	if got := s.ids("cold"); got != strings.TrimSpace(strings.Repeat("v1 ", len(names))) {
-		t.Errorf("cold has %q left, want only the old versions", got)
+	batches, _ := os.ReadFile(filepath.Join(s.dir, "batches"))
+	if got := strings.Count(string(batches), "\n"); got != 2 {
+		t.Errorf("%d batches, want 2", got)
+	}
+	if got := len(s.requests()); got != len(names) {
+		t.Errorf("%d markers removed, want %d", got, len(names))
+	}
+	if strings.Contains(s.ids("cold"), "m1") {
+		t.Error("a delete marker is left")
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -132,5 +134,25 @@ esac
 				t.Errorf("no cold upload was simulated with storage class %s", class)
 			}
 		}
+	}
+}
+
+func TestCIRunsEverySectionOfTheS3Check(t *testing.T) {
+	names := func(file, pattern string) []string {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := regexp.MustCompile(pattern).FindSubmatch(b)
+		if m == nil {
+			t.Fatalf("%s lists no sections", file)
+		}
+		list := strings.Fields(strings.ReplaceAll(string(m[1]), ",", " "))
+		slices.Sort(list)
+		return list
+	}
+	all := names("check-s3.sh", `(?m)^all="(.*)"$`)
+	if ci := names("../.github/workflows/ci.yml", `(?m)^ +sections: \[(.*)\]$`); !slices.Equal(ci, all) {
+		t.Errorf("CI runs %q, want each section once: %q", ci, all)
 	}
 }
