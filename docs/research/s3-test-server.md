@@ -19,16 +19,16 @@ It starts moto on a local port, applies the real Terraform configuration to it, 
 | Is the dry run's pack list complete over S3 with only the backup key? | Yes, for a whole snapshot and for selected files |
 | Do cold uploads carry a checksum and the right storage class? | Yes, every object, including objects under 128 KB. Without `checksum_algorithm`, rustic can't write to a cold bucket |
 | Does rustic use multipart uploads? | No. A 68 MB pack was sent in one request |
-| Does `throttle` limit upload speed? | Yes, to within 10%, but a pack larger than its burst fails the backup |
+| Does `throttle` limit upload speed? | Yes, to within 10%, but an object larger than its burst fails the backup, so packs need a size limit |
 | Does an interrupted S3 upload resume after maintenance? | Yes. After two prunes with `--keep-pack 30d`, the next backup sent exactly what was not indexed |
 | Does rustic read keys from `AWS_*` variables? | Yes. The profiles name no key |
 
 ## Results that contradict the spec
 
-The first is settled. The second needs a decision from the owner.
+Both are settled.
 
 1. **The backup key couldn't create a repository. Settled in [#63](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/63).** The spec says a repository is created when a plan first uses its storage class, and the backup key is the only key Rusticle keeps. **Observed** in every class: `rustic init` sends HeadObject for `config` in the cold bucket and stops when it is refused. AWS counts HeadObject as `s3:GetObject`, which the backup policy denied on every cold object. The policy now allows it on `config` at the top of each cold bucket and still denies it on every other cold object. **Observed [classes]:** with that policy, `init` succeeds in every class with no refused request. **Not covered:** a repository in a folder of the bucket (`root` other than `/`) has its `config` elsewhere, so the backup key can't create one. Real AWS hasn't been tried.
-2. **An upload limit lets one pack through at full speed.** The spec wants one upload speed limit for the install. **Observed [throttle]:** a backup fails at once with "burst size is smaller than the required size" when a pack is larger than the burst. **Source (OpenDAL 0.58.2, `ThrottleLayer`):** the burst is the most that can pass at once, so it must be at least the largest pack. **Source (rustic_core 0.13.0; 0.14.0 in rustic 0.12.0 not checked):** data packs start at 32 MiB and grow by 32 MiB for each square root of the repository's size in GiB, up to 4,076 MiB. **Inferred:** a 1 TiB repository makes packs of about 1 GiB, so the burst lets about 1 GiB through unthrottled after each pause. Setting a pack size limit when the repository is created would keep the burst small. The limit can't be added later without repacking.
+2. **An upload limit lets one burst through at full speed. Settled in [#64](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/64).** The spec wants one upload speed limit for the install. **Observed [throttle]:** a backup fails at once with "burst size is smaller than the request size" when a pack is larger than the burst. **Source (OpenDAL 0.59.5, `ThrottleLayer`):** the burst is the most that can pass at once, so it must be at least the largest object. By default packs grow with the repository, so no fixed burst is safe. Repositories are therefore created with a 32 MiB pack size limit, which lets the burst stay at 64 MiB. See [Pack sizes](#pack-sizes-throttle). An earlier version of this page said that packs reach about 1 GiB in a 1 TiB repository. That was wrong by a factor of 16: it is 64 MiB.
 
 ## Choosing a server
 
@@ -127,9 +127,34 @@ throttle = "4MiB,16MiB"   # rate per second, burst
 
 - **Observed:** each run took 7 to 9% longer than the rate allows after the first burst, which includes rustic starting and reading the source. The check accepts 0.95 to 1.25 times.
 - **Observed:** with a 1 MiB burst and 4 MiB packs, the backup failed within a second with exit code 1, and the error names the burst.
-- **Source (OpenDAL 0.58.2):** the limit wraps every read and write, so restores would be limited too if the option were passed to them. Each bucket gets its own limiter, so metadata sent to the hot bucket isn't counted against the limit.
+- **Source (OpenDAL 0.59.5, which rustic 0.12.0 uses):** the limit applies to writes only, so it doesn't slow restores. Each bucket gets its own limiter, so metadata sent to the hot bucket isn't counted against the limit.
 
-This settles "To verify early" item 6, with the burst caveat above.
+This settles "To verify early" item 6, with the pack size limit below.
+
+### Pack sizes [throttle]
+
+Added on 2026-12-26, on Linux (arm64). **Source** here means rustic_core 0.14.0, which rustic 0.12.0 uses. 0.13.0 sizes packs the same way.
+
+| `init` or `config` option | Data packs | Tree packs | Default |
+|---|---|---|---|
+| Starting size | `--set-datapack-size` | `--set-treepack-size` | 32 MiB, 4 MiB |
+| Growth factor | `--set-datapack-growfactor` | `--set-treepack-growfactor` | 32 |
+| Size limit | `--set-datapack-size-limit` | `--set-treepack-size-limit` | None, so 4,076 MiB |
+
+- **Source:** the target size is the starting size plus the growth factor times the square root of the bytes stored in packs of that kind, up to the size limit. With the default factor that adds 1 MiB for each square root of the size in GiB. So data packs reach 64 MiB at 1 TiB and 133 MiB at 10 TiB. A limit below the starting size also wins.
+- **Observed** on local folders, with a growth factor of 8192: packs of 112.0 and 148.9 MiB where the formula gives targets of 110.1 and 147.1 MiB. With a 32 MiB limit, the same data gave packs of up to 34.5 MiB. The default factor wasn't observed at a large size.
+- **Source:** the limit is a target, not a maximum. rustic closes a pack once it has reached the target, so a pack can pass it by one chunk (8 MiB at most by default) and the pack's header (about 0.4 MiB at most, for 10,000 chunks). **Inferred:** a data pack with a 32 MiB limit is never larger than about 40.5 MiB. A pack is also closed after 10,000 chunks or 5 minutes.
+- **Source:** prune uses the same limit for the packs it writes. **Observed:** `prune --repack-all` rewrote packs of up to 148.9 MiB as packs of up to 34.3 MiB.
+- **Observed** on a local folder: `rustic config --set-datapack-size-limit` sets the limit on an existing repository, and new packs obey it. Existing packs stay as they are. Not tried with the backup key.
+- **Tree packs are not bounded.** rustic stores each folder's listing as one piece, however large. **Observed:** a listing took 35 bytes for each chunk of a large file and 56 bytes for each small file with a short name, and a backup failed when its 3.5 MB tree pack was larger than the burst. **Inferred:** a 64 MiB burst has room for a single file of about 1.6 TiB (at 1 MiB chunks) or about a million files directly in one folder. Beyond that, a backup with an upload limit fails with the burst error. Tree packs need no limit of their own, because their growth is slight: 8 MiB at 16 GiB of listings.
+- **Observed:** with a 32 MiB limit, 256 times the default growth factor and a 64 MiB burst, 201 MB sent to a repository of 100 MB took 16.6 s, against 16.0 s at the set rate of 8 MiB/s. The largest object was 35.4 MB, and 40.1 MB (38.3 MiB) in another run. Without the limit the same backup failed on the burst. This ran the section's own code, but with buckets made by the AWS CLI and no key policies.
+
+**Why 32 MiB and 64 MiB:**
+
+- **Burst:** 64 MiB covers the largest data pack and leaves room for large folder listings. At 20 Mbit/s it is 27 seconds of upload (calculated). A 128 MiB burst would double both that and the largest single file.
+- **Object count and requests (estimates):** 10 TiB makes about 330,000 packs, against 170,000 with a 64 MiB limit and 110,000 with none. At no more than $0.05 per 1,000 uploads, that is about $16, $8 and $6, paid once.
+- **Partial restores and pruning (inferred):** AWS thaws whole packs, and partly used cold packs are never repacked, so smaller packs waste less of both.
+- **Memory (observed, one run each):** a 600 MB backup at a limited speed peaked at 272 MB with 32 MiB packs and 368 MB with 128 MiB packs. A 32 MiB limit also keeps packs at the size used in [the memory measurements](rustic-memory.md).
 
 ## Interrupted upload [interrupted_upload]
 
