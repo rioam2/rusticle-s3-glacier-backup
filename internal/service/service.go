@@ -12,7 +12,9 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +30,8 @@ const updateInterval = 5 * time.Second
 // Options holds everything the service takes from outside, so tests can replace it.
 type Options struct {
 	Listen         string // host:port
-	ConfigDir      string // holds the database and, without KeyFile, the encryption key
+	ConfigDir      string // holds the database, rustic's cache and, without KeyFile, the encryption key
+	SourceDir      string // holds the folders that can be backed up
 	Rustic         string // rustic binary, as a path or a name on PATH
 	KeyFile        string // holds the encryption key; if empty, Rusticle makes one in ConfigDir
 	TrustedProxies Proxies
@@ -45,12 +48,18 @@ type Service struct {
 	oneTimeCode   string // printed only while setup is unfinished, and never stored
 	proxies       Proxies
 	awsEndpoint   string
+	sourceDir     string
+	rustic        rustic
 	attempts      attempts
 	sessions      sessions
 	db            *store
 	vault         *vault
 	ln            net.Listener
 	http          *http.Server
+
+	runs        sync.WaitGroup
+	runsContext context.Context
+	stopRuns    context.CancelFunc
 
 	mu      sync.Mutex
 	problem string // the last one that was logged
@@ -65,19 +74,35 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	if _, err := fs.Stat(web, "index.html"); err != nil {
 		return nil, errors.New("the UI was not built into this program: run \"npm ci && npm run build\" in ui/, then build again")
 	}
-	out, err := exec.CommandContext(ctx, o.Rustic, "--version").Output()
+	// Runs start rustic in another folder.
+	program, err := exec.LookPath(o.Rustic)
+	if err == nil {
+		program, err = filepath.Abs(program)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find rustic: %w", err)
+	}
+	configDir, err := filepath.Abs(o.ConfigDir)
+	if err != nil {
+		return nil, err
+	}
+	out, err := exec.CommandContext(ctx, program, "--version").Output()
 	if err != nil {
 		return nil, fmt.Errorf("run rustic: %w", err)
 	}
 	// Some builds print "rustic 0.12.0" and others "rustic v0.12.0".
 	version := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(out)), "rustic "), "v")
 	s := &Service{
-		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint,
+		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint, sourceDir: o.SourceDir,
+		rustic:   rustic{program, configDir, o.AWSEndpoint},
 		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
 		sessions: sessions{now: o.Now, lastUsed: map[string]time.Time{}},
 	}
 	if s.db, err = openStore(o.ConfigDir); err != nil {
 		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(o.ConfigDir, ownMarker), []byte("Rusticle never backs up a folder with this file.\n"), 0o600); err != nil {
+		return nil, errors.Join(err, s.db.Close())
 	}
 	if s.vault, err = openVault(s.db, o.ConfigDir, o.KeyFile); err != nil {
 		return nil, errors.Join(err, s.db.Close())
@@ -90,6 +115,11 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 		s.db.Close()
 		return nil, err
 	}
+	// After listening, so that starting Rusticle twice by mistake doesn't end the other one's run.
+	if err := s.db.interruptRuns(); err != nil {
+		return nil, errors.Join(err, s.ln.Close(), s.db.Close())
+	}
+	s.runsContext, s.stopRuns = context.WithCancel(context.Background())
 	if _, problem := s.vault.exposure(); problem != "" {
 		s.log.Print(problem)
 	}
@@ -105,6 +135,12 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	signedIn.HandleFunc("POST /api/repository-password", s.repositoryPassword)
 	signedIn.HandleFunc("POST /api/recovery-kit", s.recoveryKit)
 	signedIn.HandleFunc("POST /api/recovery-kit/confirmation", s.confirmKit)
+	signedIn.HandleFunc("GET /api/sources", s.sources)
+	signedIn.HandleFunc("GET /api/plans", s.plans)
+	signedIn.HandleFunc("POST /api/plans", s.createPlan)
+	signedIn.HandleFunc("PUT /api/plans/{id}", s.editPlan)
+	signedIn.HandleFunc("POST /api/plans/{id}/runs", s.startRun)
+	signedIn.HandleFunc("GET /api/runs/{id}", s.run)
 	mux := http.NewServeMux()
 	mux.Handle("/api/", s.signedInOnly(signedIn))
 	mux.HandleFunc("GET /api/health", s.health)
@@ -114,7 +150,9 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	mux.HandleFunc("POST /api/setup/code", s.checkCode)
 	mux.HandleFunc("POST /api/setup", s.setup)
 	mux.Handle("/", http.FileServerFS(web))
-	mux.HandleFunc("GET /settings", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, web, "index.html") })
+	for _, page := range []string{"/settings", "/plans", "/plans/{page...}", "/runs/{id}"} {
+		mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, web, "index.html") })
+	}
 	mux.Handle("GET /assets/", cacheForever(http.FileServerFS(web)))
 	s.http = &http.Server{Handler: ownSiteOnly(http.NewCrossOriginProtection().Handler(mux)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	s.http.RegisterOnShutdown(endStreams) // otherwise an open page holds up shutdown
@@ -129,14 +167,18 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 // Addr is the host:port the service listens on.
 func (s *Service) Addr() string { return s.ln.Addr().String() }
 
-// Close gives open requests five seconds to finish, then stops the service.
+// Close stops a backup, gives open requests five seconds to finish, then stops the service.
 func (s *Service) Close() error {
+	s.mu.Lock()
+	s.stopRuns()
+	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err := s.http.Shutdown(ctx)
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = s.http.Close() // often only a browser's spare connection that never sent a request
 	}
+	s.runs.Wait()
 	return errors.Join(err, s.db.Close())
 }
 
@@ -189,7 +231,10 @@ func (s *Service) state() map[string]any {
 	if title, problem := s.vault.exposure(); problem != "" {
 		attention = append(attention, attentionItem{title, problem})
 	}
-	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now().UTC(), "attention": attention}
+	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now().UTC(), "attention": attention, "running": []runningItem{}}
+	if running, err := s.db.running(); err == nil {
+		body["running"] = running
+	}
 	if problem := s.check(); problem != "" {
 		body["status"], body["error"] = "unhealthy", problem
 	}

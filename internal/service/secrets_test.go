@@ -59,7 +59,8 @@ func startWatched(t *testing.T, args ...string) *watched {
 		instance: &instance{log: &logBuffer{}}, configDir: filepath.Join(dir, "config"),
 		rustic: filepath.Join(dir, "rustic"), arguments: filepath.Join(dir, "arguments"), responses: &logBuffer{},
 	}
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >>'" + w.arguments + "'\nexec '" + rusticPath + "' \"$@\"\n"
+	// Local folders stand in for the buckets.
+	script := "#!/bin/sh\nexport RUSTIC_REPOSITORY='" + dir + "/cold' RUSTIC_REPO_HOT='" + dir + "/hot'\nprintf '%s\\n' \"$@\" >>'" + w.arguments + "'\nexec '" + rusticPath + "' \"$@\"\n"
 	if err := os.WriteFile(w.rustic, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

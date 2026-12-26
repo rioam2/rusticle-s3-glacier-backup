@@ -311,8 +311,12 @@ func (s *Service) attempt(w http.ResponseWriter, r *http.Request, check func() (
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, into any) bool {
+	return readJSONUpTo(w, r, into, 4096)
+}
+
+func readJSONUpTo(w http.ResponseWriter, r *http.Request, into any, size int64) bool {
 	http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(into) != nil {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, size)).Decode(into) != nil {
 		refuse(w, http.StatusBadRequest, "the request could not be read")
 		return false
 	}
