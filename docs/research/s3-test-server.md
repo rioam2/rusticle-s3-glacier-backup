@@ -115,7 +115,7 @@ The real service tests each key against empty buckets.
 ## Upload speed limit [throttle]
 
 ```toml
-[repository.options]
+[repository.options-cold]
 throttle = "4MiB,16MiB"   # rate per second, burst
 ```
 
@@ -127,13 +127,15 @@ throttle = "4MiB,16MiB"   # rate per second, burst
 
 - **Observed:** each run took 7 to 9% longer than the rate allows after the first burst, which includes rustic starting and reading the source. The check accepts 0.95 to 1.25 times.
 - **Observed:** with a 1 MiB burst and 4 MiB packs, the backup failed within a second with exit code 1, and the error names the burst.
-- **Source (OpenDAL 0.59.5, which rustic 0.12.0 uses):** the limit applies to writes only, so it doesn't slow restores. Each bucket gets its own limiter, so metadata sent to the hot bucket isn't counted against the limit.
+- **Source (OpenDAL 0.59.5, which rustic 0.12.0 uses):** the limit applies to writes only, so it doesn't slow restores. **Source (rustic_backend 0.8.0):** `options-cold` applies to the cold bucket only, so uploads to the hot bucket, which are metadata, aren't limited.
 
 This settles "To verify early" item 6, with the pack size limit below.
 
 ### Pack sizes [throttle]
 
 Added on 2026-12-26, on Linux (arm64). **Source** here means rustic_core 0.14.0, which rustic 0.12.0 uses. 0.13.0 sizes packs the same way.
+
+Of the results below, `check-s3.sh throttle` repeats only the timed backup of a grown repository and its failure without the limit. The pack sizes on local folders, `prune`, `rustic config`, the listing sizes, the failure on a large tree pack and the memory figures were measured once by hand.
 
 | `init` or `config` option | Data packs | Tree packs | Default |
 |---|---|---|---|
@@ -146,13 +148,13 @@ Added on 2026-12-26, on Linux (arm64). **Source** here means rustic_core 0.14.0,
 - **Source:** the limit is a target, not a maximum. rustic closes a pack once it has reached the target, so a pack can pass it by one chunk (8 MiB at most by default) and the pack's header (about 0.4 MiB at most, for 10,000 chunks). **Inferred:** a data pack with a 32 MiB limit is never larger than about 40.5 MiB. A pack is also closed after 10,000 chunks or 5 minutes.
 - **Source:** prune uses the same limit for the packs it writes. **Observed:** `prune --repack-all` rewrote packs of up to 148.9 MiB as packs of up to 34.3 MiB.
 - **Observed** on a local folder: `rustic config --set-datapack-size-limit` sets the limit on an existing repository, and new packs obey it. Existing packs stay as they are. Not tried with the backup key.
-- **Tree packs are not bounded.** rustic stores each folder's listing as one piece, however large. **Observed:** a listing took 35 bytes for each chunk of a large file and 56 bytes for each small file with a short name, and a backup failed when its 3.5 MB tree pack was larger than the burst. **Inferred:** a 64 MiB burst has room for a single file of about 1.6 TiB (at 1 MiB chunks) or about a million files directly in one folder. Beyond that, a backup with an upload limit fails with the burst error. Tree packs need no limit of their own, because their growth is slight: 8 MiB at 16 GiB of listings.
+- **Tree packs are not bounded.** **Source:** rustic stores each folder's listing as one piece, however large. **Observed:** a listing took 35 bytes for each chunk of a large file and 56 bytes for each small file with a short name, and a backup failed when its 3.5 MB tree pack was larger than the burst. **Inferred:** a 64 MiB burst has room for a single file of about 1.6 TiB (at 1 MiB chunks) or about a million files directly in one folder. Beyond that, a backup with an upload limit fails with the burst error. **Inferred** from the formula: tree packs need no limit of their own, because their target grows slowly, to 8 MiB at 16 GiB of listings.
 - **Observed:** with a 32 MiB limit, 256 times the default growth factor and a 64 MiB burst, 201 MB sent to a repository of 100 MB took 16.6 s, against 16.0 s at the set rate of 8 MiB/s. The largest object was 35.4 MB, and 40.1 MB (38.3 MiB) in another run. Without the limit the same backup failed on the burst. This ran the section's own code, but with buckets made by the AWS CLI and no key policies.
 
 **Why 32 MiB and 64 MiB:**
 
 - **Burst:** 64 MiB covers the largest data pack and leaves room for large folder listings. At 20 Mbit/s it is 27 seconds of upload (calculated). A 128 MiB burst would double both that and the largest single file.
-- **Object count and requests (estimates):** 10 TiB makes about 330,000 packs, against 170,000 with a 64 MiB limit and 110,000 with none. At no more than $0.05 per 1,000 uploads, that is about $16, $8 and $6, paid once.
+- **Object count and requests (estimates):** 10 TiB makes about 330,000 packs, against 170,000 with a 64 MiB limit and 110,000 with none. At no more than $0.05 per 1,000 uploads (N. Virginia, from the AWS price lists for [S3](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/us-east-1/index.json) and [Deep Archive](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3GlacierDeepArchive/current/us-east-1/index.json)), that is about $16, $8 and $6, paid once.
 - **Partial restores and pruning (inferred):** AWS thaws whole packs, and partly used cold packs are never repacked, so smaller packs waste less of both.
 - **Memory (observed, one run each):** a 600 MB backup at a limited speed peaked at 272 MB with 32 MiB packs and 368 MB with 128 MiB packs. A 32 MiB limit also keeps packs at the size used in [the memory measurements](rustic-memory.md).
 
