@@ -45,9 +45,7 @@ func withRepository(t *testing.T, o service.Options, before string) (service.Opt
 	o.Rustic = filepath.Join(l.dir, "rustic")
 	script := fmt.Sprintf("#!/bin/sh\nexport RUSTIC_REPOSITORY='%[1]s/cold' RUSTIC_REPO_HOT='%[1]s/hot'\nreal() { '%[2]s' \"$@\"; }\n"+
 		"printf '%%s\\n' \"$*\" >>'%[1]s/arguments'\ncase \"$*\" in *\" backup \"*) backup=1;; *) backup=;; esac\n%[3]s\nexec '%[2]s' \"$@\"\n", l.dir, rusticPath, before)
-	if err := os.WriteFile(o.Rustic, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeProgram(t, o.Rustic, script)
 	return o, l
 }
 
@@ -546,9 +544,7 @@ func TestSecretsStayPrivateDuringABackup(t *testing.T) {
 		t.Fatalf("run = %+v", r)
 	}
 	// Then one that fails while rustic prints everything it was given.
-	if err := os.WriteFile(w.rustic, []byte("#!/bin/sh\nenv >&2\nexit 1\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeProgram(t, w.rustic, "#!/bin/sh\nenv >&2\nexit 1\n")
 	if r := w.backUp(t, 1); r.Result != "failed" || !strings.Contains(r.Output, "RUSTIC_NO_PROGRESS") {
 		t.Fatalf("failing run = %+v", r)
 	}

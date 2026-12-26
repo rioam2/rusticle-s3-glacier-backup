@@ -61,9 +61,7 @@ func startWatched(t *testing.T, args ...string) *watched {
 	}
 	// Local folders stand in for the buckets.
 	script := "#!/bin/sh\nexport RUSTIC_REPOSITORY='" + dir + "/cold' RUSTIC_REPO_HOT='" + dir + "/hot'\nprintf '%s\\n' \"$@\" >>'" + w.arguments + "'\nexec '" + rusticPath + "' \"$@\"\n"
-	if err := os.WriteFile(w.rustic, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeProgram(t, w.rustic, script)
 	w.Jar, _ = cookiejar.New(nil)
 	w.Transport = recorder{w.responses}
 
