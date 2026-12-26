@@ -18,7 +18,7 @@ CREATE TABLE runs (
   changed INTEGER NOT NULL DEFAULT 0, -- new files and changed ones
   added INTEGER NOT NULL DEFAULT 0, -- bytes added to the repository
   unread INTEGER NOT NULL DEFAULT 0, -- files and folders that could not be read, also those not listed
-  output TEXT NOT NULL DEFAULT '', -- the end of what rustic said, if the run failed
+  output TEXT NOT NULL DEFAULT '', -- the end of what rustic said, if the run failed or left out files that it did not name
   CHECK ((problem_title IS NULL) = (problem_text IS NULL)),
   -- A run without a snapshot in the repository can't count as a success.
   CHECK ((snapshot IS NOT NULL) = (result IN ('succeeded', 'succeededWithWarnings')))

@@ -62,7 +62,7 @@ type backupResult struct {
 	files, changed, added int64
 	unread                int // also counts files that are not listed
 	unreadFiles           []unreadFile
-	output                string // the end of it, if there is no snapshot
+	output                string // the end of it, unless a snapshot and the list say everything
 	problem               *attentionItem
 }
 
@@ -184,15 +184,21 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 			"rustic, which makes the backups, ended without an error, but Rusticle could not find its new snapshot in the repository, so this doesn't count as a backup. " + storedSafe + " Run the plan again."}
 		return result, nil
 	}
-	result.snapshot, result.output = made.ID, ""
+	result.snapshot = made.ID
 	result.files, result.changed, result.added = made.Summary.Files, made.Summary.New+made.Summary.Changed, made.Summary.Added
 	result.unread = max(result.unread, made.Summary.ErrorCount)
-	if n := result.unread; n > 0 {
+	if n := result.unread; n == 0 {
+		result.output = ""
+	} else {
+		where := "rustic's last messages are with the run, because Rusticle found no names in them."
+		if len(result.unreadFiles) > 0 {
+			where, result.output = "The names are in the run's list.", ""
+		}
 		what := fmt.Sprintf("%d files or folders could not be read and are", n)
 		if n == 1 {
 			what = "1 file or folder could not be read and is"
 		}
-		result.problem = &attentionItem{what + " not in this snapshot", "Everything else was backed up. The names are in the run's list. Correct the permissions, then run the plan again."}
+		result.problem = &attentionItem{what + " not in this snapshot", "Everything else was backed up. " + where + " Correct the permissions, then run the plan again."}
 	}
 	return result, nil
 }
@@ -276,6 +282,17 @@ func (o *output) read(from io.Reader) {
 func (o *output) tail() string {
 	text := strings.Join(o.last, "\n")
 	return strings.ToValidUTF8(text[max(0, len(text)-maxOutput):], "")
+}
+
+// patternProblem also refuses patterns that rustic accepts but that don't do what they seem to.
+func patternProblem(pattern, sourceDir string) string {
+	if strings.HasPrefix(pattern, "!") {
+		return "Leave out the !. Every pattern here excludes files."
+	}
+	if strings.Contains(strings.TrimSuffix(pattern, "/"), "/") && !strings.HasPrefix(pattern, "**/") && !strings.HasPrefix(pattern, sourceDir+"/") {
+		return fmt.Sprintf("It would match nothing. Write **/%s to match it in every folder, or a full path that starts with %s/.", strings.TrimPrefix(pattern, "/"), sourceDir)
+	}
+	return globProblem(pattern)
 }
 
 // globProblem finds the mistakes that make rustic refuse a pattern, and says how to correct them.

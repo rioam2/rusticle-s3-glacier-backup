@@ -332,8 +332,24 @@ func TestWarningsWithASnapshot(t *testing.T) {
 	if r.Result != "succeededWithWarnings" || r.Unread < 1200 || len(r.UnreadFiles) != 1000 {
 		t.Errorf("run = %s with %d of %d files", r.Result, len(r.UnreadFiles), r.Unread)
 	}
+	if !strings.Contains(r.Problem.Text, "in the run's list") || r.Output != "" {
+		t.Errorf("text = %q with output %q, want it to point to the list", r.Problem.Text, r.Output)
+	}
 	if last := r.UnreadFiles[len(r.UnreadFiles)-1]; !strings.HasPrefix(last.Path, "/source/a/") || last.Reason != "" {
 		t.Errorf("last file = %+v", last)
+	}
+}
+
+// A later rustic may word its warnings differently.
+func TestWarningsThatNameNoFileKeepWhatRusticSaid(t *testing.T) {
+	t.Parallel()
+	i, _, _, _ := planned(t, `if [ $backup ]; then real "$@"; echo '[WARN] skipped something' >&2; exit 3; fi`)
+	r := i.backUp(t, 1)
+	if r.Result != "succeededWithWarnings" || r.Unread != 1 || len(r.UnreadFiles) != 0 {
+		t.Fatalf("run = %+v", r)
+	}
+	if strings.Contains(r.Problem.Text, "in the run's list") || !strings.Contains(r.Problem.Text, "last messages") || !strings.Contains(r.Output, "skipped something") {
+		t.Errorf("text = %q with output %q, want it to point to what rustic said", r.Problem.Text, r.Output)
 	}
 }
 

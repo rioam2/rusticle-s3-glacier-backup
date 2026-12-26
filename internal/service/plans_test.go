@@ -301,3 +301,14 @@ func TestPatternsAreCheckedLikeRusticDoes(t *testing.T) {
 		}
 	}
 }
+
+func TestAPlanThatIsTooLargeSaysSo(t *testing.T) {
+	t.Parallel()
+	o := withSources(t, awsOptions(t.TempDir(), startStandIn(t)), "a/file")
+	i := ready(t, o)
+	var a planAnswer
+	large := plan{Name: "A", Folders: []string{filepath.Join(o.SourceDir, "a")}, Exclusions: []string{strings.Repeat("x", 70<<10)}, StorageClass: "GLACIER_IR"}
+	if status := i.api(t, "POST", "/api/plans", large, &a); status != 400 || !strings.Contains(a.Error, "at most 64 KB") {
+		t.Errorf("answer = %d %+v, want the limit", status, a)
+	}
+}

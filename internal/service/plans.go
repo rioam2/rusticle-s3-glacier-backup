@@ -197,7 +197,7 @@ func (s *Service) checkPlan(p *planSettings, old *plan, classes []string) refusa
 		if line == "" {
 			continue
 		}
-		if problem := s.patternProblem(line); problem != "" && refused.Errors["exclusions"] == "" {
+		if problem := patternProblem(line, s.sourceDir); problem != "" && refused.Errors["exclusions"] == "" {
 			refused.Errors["exclusions"] = fmt.Sprintf("Line %d is not a valid pattern: %s. %s", n+1, line, problem)
 		}
 		patterns = append(patterns, line)
@@ -207,17 +207,6 @@ func (s *Service) checkPlan(p *planSettings, old *plan, classes []string) refusa
 		refused.Errors["storageClass"] = "Choose a storage class."
 	}
 	return refused
-}
-
-// patternProblem also refuses patterns that rustic accepts but that don't do what they seem to.
-func (s *Service) patternProblem(pattern string) string {
-	if strings.HasPrefix(pattern, "!") {
-		return "Leave out the !. Every pattern here excludes files."
-	}
-	if strings.Contains(strings.TrimSuffix(pattern, "/"), "/") && !strings.HasPrefix(pattern, "**/") && !strings.HasPrefix(pattern, s.sourceDir+"/") {
-		return fmt.Sprintf("It would match nothing. Write **/%s to match it in every folder, or a full path that starts with %s/.", strings.TrimPrefix(pattern, "/"), s.sourceDir)
-	}
-	return globProblem(pattern)
 }
 
 func (s *Service) createPlan(w http.ResponseWriter, r *http.Request) { s.savePlan(w, r, 0) }

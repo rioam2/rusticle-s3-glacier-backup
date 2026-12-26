@@ -317,8 +317,12 @@ func readJSON(w http.ResponseWriter, r *http.Request, into any) bool {
 
 func readJSONUpTo(w http.ResponseWriter, r *http.Request, into any, size int64) bool {
 	http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, size)).Decode(into) != nil {
-		refuse(w, http.StatusBadRequest, "the request could not be read")
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, size)).Decode(into); err != nil {
+		reason := "the request could not be read"
+		if tooLarge := new(http.MaxBytesError); errors.As(err, &tooLarge) {
+			reason = fmt.Sprintf("what you entered is too long, and can be at most %d KB", size>>10)
+		}
+		refuse(w, http.StatusBadRequest, reason)
 		return false
 	}
 	http.NewResponseController(w).SetReadDeadline(time.Time{}) // it would cancel requests that take longer

@@ -80,7 +80,7 @@ func (s *Service) startRun(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.fail(w, err)
 	case blocking != "":
-		refuse(w, http.StatusConflict, fmt.Sprintf("The %s backup is running. Backups run one at a time.", blocking))
+		refuse(w, http.StatusConflict, fmt.Sprintf("the %s backup is running, and backups run one at a time", blocking))
 	case started == nil:
 		refuse(w, http.StatusNotFound, noPlan)
 	default:
