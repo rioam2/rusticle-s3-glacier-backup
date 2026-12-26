@@ -2,7 +2,6 @@
 # folder) and $work (a temporary folder), and stop the process in $server.
 # shellcheck shell=bash
 
-# Never export AWS_ENDPOINT_URL to Terraform: its S3 Control requests then fail.
 start_test_server() { # sets $server and $endpoint
 	local port end
 	python3 -m venv "$work/venv"
@@ -32,6 +31,7 @@ use_test_server() { # <Terraform folder>: points its AWS provider at the test se
 		    cloudwatch = "$endpoint"
 		    iam        = "$endpoint"
 		    s3         = "$endpoint"
+		    s3control  = "${endpoint/127.0.0.1/localhost}" # gets the account ID as a subdomain, which an IP address can't have
 		    sns        = "$endpoint"
 		    sqs        = "$endpoint"
 		    sts        = "$endpoint"

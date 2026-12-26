@@ -54,10 +54,11 @@ seconds() { python3 -c 'import time; print(time.time())'; }
 
 # The S3 test server is the only AWS these commands can reach.
 export AWS_DEFAULT_REGION=eu-north-1 AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER=
-as() { # <admin|backup|restore> <command ...>: runs the command with that identity's key
-	local id secret
-	read -r id secret <"$work/keys/$1"
+as() { # <admin|backup|restore|plan|apply> <command ...>: runs the command with that identity's key
+	local id secret token # only a role's key has a token
+	read -r id secret token <"$work/keys/$1"
 	shift
+	[ -z "$token" ] || local -x AWS_SESSION_TOKEN=$token # rustic would send an empty one, which is refused
 	AWS_ACCESS_KEY_ID=$id AWS_SECRET_ACCESS_KEY=$secret "$@"
 }
 s3api() { as "$1" aws s3api "${@:2}"; }
@@ -579,9 +580,109 @@ drill() {
 	done
 }
 
+# Moving the state to S3 and planning and applying with the pipeline's roles, as
+# docs/guides/remote-state-and-pipeline.md describes.
+remote_state() {
+	local tf=$PWD/terraform account=123456789012 hot settings
+	hot=$(bucket GLACIER hot) settings=$(jq -r .settings_bucket "$work/settings.json")
+	cp -R "$work/terraform" "$tf"
+	# These runs use a named identity's key instead of the provider's fixed one.
+	sed -e /access_key/d -e /secret_key/d "$work/terraform/test_server_override.tf" >"$tf/test_server_override.tf"
+	cp "$tf/test_server_override.tf" "$tf/pipeline/"
+	# Keeps the statements removed above from showing up as changes.
+	cat >>"$tf/test_server_override.tf" <<-END
+		resource "aws_s3_bucket_policy" "settings" {
+		  count = 0
+		}
+		resource "aws_iam_policy" "backup" {
+		  lifecycle {
+		    ignore_changes = [policy]
+		  }
+		}
+	END
+	cat >"$tf/modules/repository/test_server_override.tf" <<-END
+		resource "aws_s3_bucket_policy" "this" {
+		  for_each = {}
+		}
+	END
+	export TF_VAR_region=eu-north-1 TF_IN_AUTOMATION=1
+
+	as admin terraform -chdir="$tf/pipeline" init -input=false >>log
+	as admin terraform -chdir="$tf/pipeline" apply -auto-approve -input=false -var 'github_subject_prefix=repo:example@1/rusticle@2' >>log
+	state=$(as admin terraform -chdir="$tf/pipeline" output -raw state_bucket)
+	# As above, statements the test server can't evaluate are removed.
+	s3api admin delete-bucket-policy --bucket "$state"
+	for who in plan apply; do
+		as admin aws iam get-role-policy --role-name "pipeline-rusticle-$who" --policy-name pipeline --query PolicyDocument --output json >policy.json
+		note "$who role: removed $(jq -r '[.Statement[] | select(.Condition) | .Sid] | join(", ")' policy.json)"
+		# moto calls what s3:ListBucket allows on HEAD requests s3:HeadBucket, which isn't an AWS permission.
+		jq -c '.Statement |= map(select(.Condition | not) | if .Action | index("s3:ListBucket") then .Action += ["s3:HeadBucket"] else . end)' \
+			policy.json >stripped.json
+		as admin aws iam put-role-policy --role-name "pipeline-rusticle-$who" --policy-name pipeline --policy-document file://stripped.json
+	done
+	export TF_VAR_alert_email=alerts@example.com
+
+	init() { # <identity> <arguments>: path-style addresses are only for the test server
+		as "$1" terraform -chdir="$tf" init -input=false -backend-config="bucket=$state" -backend-config=region=eu-north-1 \
+			-backend-config=use_path_style=true "${@:2}"
+	}
+	plan() { exit_code as "$1" terraform -chdir="$tf" plan -input=false -detailed-exitcode "${@:2}"; }
+	# moto drops the tags a bucket is created with, so they are applied again.
+	as admin terraform -chdir="$tf" apply -auto-approve -input=false >>log
+	check "before the move: nothing to change" 0 "$(plan admin)"
+	before=$(as admin terraform -chdir="$tf" state list)
+	cp "$tf/pipeline/examples/backend.tf" "$tf/"
+	check "moving the state to S3" 0 "$(exit_code init admin -migrate-state -force-copy)"
+	check "after the move: nothing to change" 0 "$(plan admin)"
+	check "after the move: all resources still in the state" yes "$([ "$(as admin terraform -chdir="$tf" state list)" = "$before" ] && echo yes || echo no)"
+	check "after the move: resources left in the local state file" 0 "$(jq -s '[.[].resources[]?] | length' "$tf/terraform.tfstate")"
+
+	# GitHub's token stands in: the test server doesn't check it, or the role's trust policy.
+	role() { # <plan|apply>: signs in as the role and saves its key
+		as admin aws sts assume-role-with-web-identity --role-arn "arn:aws:iam::$account:role/pipeline-rusticle-$1" --role-session-name check \
+			--web-identity-token token --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text >"$work/keys/$1"
+	}
+	role plan
+	role apply
+	start=$(log_lines)
+	# A fresh checkout, as in GitHub Actions.
+	rm -rf "$tf/.terraform" "$tf"/terraform.tfstate*
+	check "plan role: init" 0 "$(exit_code init plan)"
+	check "plan role: no changes" 0 "$(plan plan)"
+	check "plan role: a change, saved" 2 "$(plan plan -var recovery_window_days=60 -out=tfplan)"
+	check "plan role: requests refused" 0 "$(refused_since "$start")"
+	start=$(log_lines)
+	check "apply role: applying the saved plan" 0 "$(exit_code as apply terraform -chdir="$tf" apply -input=false tfplan)"
+	check "apply role: requests refused" 0 "$(refused_since "$start")"
+	check "after applying: nothing to change" 0 "$(plan plan -var recovery_window_days=60)"
+	check_that "the same plan can't be applied twice" "$(exit_code as apply terraform -chdir="$tf" apply -input=false tfplan)" -ne 0
+
+	echo '{"ID": "someone-else", "Operation": "test"}' >lock
+	s3api admin put-object --bucket "$state" --key rusticle.tfstate.tflock --body lock >>log
+	check_that "a locked state refuses a plan" "$(plan plan)" -ne 0
+	check "and the error says why" yes "$(grep -q 'Error acquiring the state lock' output && echo yes || echo no)"
+	s3api admin delete-object --bucket "$state" --key rusticle.tfstate.tflock >>log
+
+	s3api admin put-object --bucket "$hot" --key pipeline/x --body lock >>log
+	s3api admin put-object --bucket "$settings" --key pipeline/x --body lock >>log
+	for who in plan apply; do
+		for b in "$hot" "$settings"; do
+			check "$who role reading an object in $b" AccessDenied "$(read_refusal $who "$b" pipeline/x)"
+		done
+		check "$who role reading the state" readable "$(read_refusal $who "$state" rusticle.tfstate)"
+		check_that "$who role deleting a backup file is refused" "$(exit_code s3api $who delete-object --bucket "$hot" --key pipeline/x)" -ne 0
+	done
+	check_that "plan role writing the state is refused" \
+		"$(exit_code s3api plan put-object --bucket "$state" --key rusticle.tfstate --body lock)" -ne 0
+
+	rm "$tf/backend.tf"
+	check "moving the state back" 0 "$(exit_code as admin terraform -chdir="$tf" init -input=false -migrate-state -force-copy)"
+	check "after moving back: nothing to change" 0 "$(plan admin -var recovery_window_days=60)"
+}
+
 ### Start the test server and apply the Terraform configuration to it
 
-all="connection classes checksums throttle interrupted_upload stand_in guide drill"
+all="connection classes checksums throttle interrupted_upload stand_in guide drill remote_state"
 [ $# -gt 0 ] || eval "set -- $all"
 platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 "$here/fetch-rustic.sh" "$platform" "$work/rustic"
@@ -591,6 +692,8 @@ echo "$("$work/rustic" --version) on $platform; test server: moto $("$work/venv/
 export AWS_ENDPOINT_URL=$endpoint
 echo test test >"$work/keys/admin" # accepted until the server starts checking keys
 
+# Downloads the AWS provider once, although several folders use it.
+[ -n "${TF_PLUGIN_CACHE_DIR:-}" ] || { export TF_PLUGIN_CACHE_DIR=$work/plugins && mkdir "$TF_PLUGIN_CACHE_DIR"; }
 copy_terraform "$work/terraform"
 terraform -chdir="$work/terraform" init -input=false >/dev/null
 env -u AWS_ENDPOINT_URL terraform -chdir="$work/terraform" apply -auto-approve -input=false -var region=eu-north-1 -var alert_email=alerts@example.com >"$work/apply.log" 2>&1 ||

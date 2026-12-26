@@ -1,0 +1,108 @@
+# Copy to .github/workflows/ in your own repository.
+# Plans what was merged to main, waits for approval, then applies exactly that
+# plan. docs/guides/remote-state-and-pipeline.md explains it.
+name: Terraform apply
+
+on:
+  push:
+    branches: [main]
+    paths: ["terraform/**", ".github/workflows/terraform-*.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-apply
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # signs in to AWS without a stored key
+    outputs:
+      changed: ${{ steps.plan.outputs.changed }}
+    env:
+      ROLE: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipeline-rusticle-plan
+      STATE_BUCKET: pipeline-rusticle-${{ secrets.AWS_ACCOUNT_ID }}-state
+      TF_VAR_region: ${{ vars.AWS_REGION }}
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.6
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - run: terraform init -input=false -lockfile=readonly -backend-config="bucket=$STATE_BUCKET" -backend-config="region=$AWS_REGION"
+      - name: Plan
+        id: plan
+        run: |
+          code=0
+          terraform plan -input=false -lock-timeout=5m -detailed-exitcode -out=tfplan || code=$?
+          if [ "$code" = 2 ]; then echo "changed=true" >>"$GITHUB_OUTPUT"; code=0; fi
+          exit "$code"
+      # The saved plan holds the state, and anyone can download the files of a public repository's runs.
+      - name: Encrypt the plan
+        if: steps.plan.outputs.changed == 'true'
+        env:
+          PLAN_PASSPHRASE: ${{ secrets.PLAN_PASSPHRASE }}
+        run: |
+          [ -n "$PLAN_PASSPHRASE" ] || { echo "::error::The PLAN_PASSPHRASE secret isn't set."; exit 1; }
+          openssl enc -aes-256-cbc -pbkdf2 -pass env:PLAN_PASSPHRASE -in tfplan -out tfplan.enc
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.changed == 'true'
+        with:
+          name: tfplan
+          path: terraform/tfplan.enc
+          retention-days: 7
+
+  apply:
+    needs: plan
+    if: needs.plan.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: aws # waits for approval; the apply role trusts only this environment
+    permissions:
+      contents: read
+      id-token: write # signs in to AWS without a stored key
+    env:
+      ROLE: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/pipeline-rusticle-apply
+      STATE_BUCKET: pipeline-rusticle-${{ secrets.AWS_ACCOUNT_ID }}-state
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.6
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfplan
+          path: terraform
+      - name: Decrypt the plan
+        env:
+          PLAN_PASSPHRASE: ${{ secrets.PLAN_PASSPHRASE }}
+        run: openssl enc -d -aes-256-cbc -pbkdf2 -pass env:PLAN_PASSPHRASE -in tfplan.enc -out tfplan
+      - run: terraform init -input=false -lockfile=readonly -backend-config="bucket=$STATE_BUCKET" -backend-config="region=$AWS_REGION"
+      # Terraform refuses the plan if the state has changed since it was made.
+      - run: terraform apply -input=false -lock-timeout=5m tfplan

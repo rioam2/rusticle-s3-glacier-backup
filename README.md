@@ -103,7 +103,7 @@ terraform init
 terraform apply
 ```
 
-It creates a hot and a cold bucket for each storage class: Instant Retrieval, Flexible Retrieval and Deep Archive. Classes that no plan uses hold no data. The state stays in `terraform/` on your computer, so keep it.
+It creates a hot and a cold bucket for each storage class: Instant Retrieval, Flexible Retrieval and Deep Archive. Classes that no plan uses hold no data. The state stays in `terraform/` on your computer, so keep it. To keep it on AWS instead, or to apply changes from GitHub Actions, see the optional [remote state and pipeline guide](docs/guides/remote-state-and-pipeline.md).
 
 - Buckets are versioned, private and HTTPS-only. Cold buckets lock data in governance mode for the class's minimum duration: 90, 90 and 180 days.
 - Deleted and replaced data is kept for the recovery window, 90 days by default. Change it with `recovery_window_days`.
@@ -200,9 +200,9 @@ Then, from the top folder:
 
 ```sh
 go test ./...        # service and script tests; a stand-in answers instead of AWS
-scripts/test-terraform.sh  # Terraform, planned without an AWS account; needs Terraform
+scripts/test-terraform.sh  # Terraform, planned without an AWS account, and the example pipeline; needs Terraform
 scripts/scan.sh      # secrets, account IDs, email addresses and personal paths in this branch's commits
-scripts/check-s3.sh  # key checks, backup, maintenance, restore and the rollback drill over S3, against a local test server; about 15 minutes
+scripts/check-s3.sh  # key checks, backup, maintenance, restore, the rollback drill and remote state over S3, against a local test server; about 16 minutes
 scripts/check-kit.sh  # makes a recovery kit and restores every storage class by following it, against the same server; about a minute
 scripts/check-adoption.sh  # the guide to adopting an existing setup, followed on a sample one; about 5 minutes
 ```
