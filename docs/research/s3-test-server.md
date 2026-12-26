@@ -3,11 +3,11 @@
 Checked on 2026-12-22 with **rustic 0.12.0** and **moto 5.2.7**, on macOS (arm64). CI runs it on Linux (amd64). Run every check again with:
 
 ```sh
-scripts/check-s3.sh               # everything, about 16 minutes
+scripts/check-s3.sh               # everything; CI splits the sections across four parallel jobs
 scripts/check-s3.sh throttle      # one section
 ```
 
-It starts moto on a local port, applies the real Terraform configuration to it, creates the backup and restore keys the way the Terraform output says, and then runs rustic with those keys. `scripts/check-adoption.sh` uses the same server to follow the [adoption guide](../guides/adopt-existing-setup.md), and `scripts/check-kit.sh` to follow a recovery kit, without Terraform or key policies. Section names appear in brackets. Each finding says whether it was **observed**, read in the **source**, taken from the **AWS documentation** or the **AWS API reference**, or **inferred**.
+It starts moto on a local port, applies the real Terraform configuration to it (without lifecycle rules, unless `connection` or `remote_state` is among the sections), creates the backup and restore keys the way the Terraform output says, and then runs rustic with those keys. `scripts/check-adoption.sh` uses the same server to follow the [adoption guide](../guides/adopt-existing-setup.md), and `scripts/check-kit.sh` to follow a recovery kit, without Terraform or key policies. Section names appear in brackets. Each finding says whether it was **observed**, read in the **source**, taken from the **AWS documentation** or the **AWS API reference**, or **inferred**.
 
 ## Answers
 

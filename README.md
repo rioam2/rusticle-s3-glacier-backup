@@ -202,7 +202,7 @@ Then, from the top folder:
 go test ./...        # service and script tests; a stand-in answers instead of AWS
 scripts/test-terraform.sh  # Terraform, planned without an AWS account, and the example pipeline; needs Terraform
 scripts/scan.sh      # secrets, account IDs, email addresses and personal paths in this branch's commits
-scripts/check-s3.sh  # key checks, backup, maintenance, restore, the rollback drill and remote state over S3, against a local test server; about 16 minutes
+scripts/check-s3.sh  # key checks, backup, maintenance, restore, the rollback drill and remote state over S3, against a local test server; CI splits its sections across parallel jobs
 scripts/check-kit.sh  # makes a recovery kit and restores every storage class by following it, against the same server; about a minute
 scripts/check-adoption.sh  # the guide to adopting an existing setup, followed on a sample one; about 5 minutes
 ```

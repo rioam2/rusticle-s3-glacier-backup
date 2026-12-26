@@ -60,10 +60,15 @@ jobs:
       - run: scripts/test-terraform.sh
 
   # Backs up, maintains and restores over S3, and moves the state there, against a local test server that
-  # has the Terraform configuration and key policies applied: no AWS account.
+  # has the Terraform configuration and key policies applied: no AWS account. Each job has its own server.
   s3:
+    strategy:
+      fail-fast: false
+      matrix:
+        # connection and classes need empty buckets, so each comes first in its job.
+        sections: [drill, connection remote_state, classes interrupted_upload stand_in, checksums throttle guide]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30 # the attack drill alone takes about 11
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,7 +82,7 @@ jobs:
           go-version-file: go.mod
       - name: Stand in for the UI, which these checks don't use
         run: mkdir -p internal/service/web/dist && touch internal/service/web/dist/index.html
-      - run: scripts/check-s3.sh
+      - run: scripts/check-s3.sh ${{ matrix.sections }}
 
   # Makes a recovery kit, restores every storage class by following its commands
   # with plain rustic, and compares the files: no AWS account.

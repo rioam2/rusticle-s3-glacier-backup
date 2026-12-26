@@ -715,6 +715,23 @@ echo test test >"$work/keys/admin" # accepted until the server starts checking k
 # Downloads the AWS provider once, although several folders use it.
 [ -n "${TF_PLUGIN_CACHE_DIR:-}" ] || { export TF_PLUGIN_CACHE_DIR=$work/plugins && mkdir "$TF_PLUGIN_CACHE_DIR"; }
 copy_terraform "$work/terraform"
+# The provider waits 55 seconds after it writes lifecycle rules, and moto never
+# acts on them. Only these two sections read them, so the others run without.
+case " $* " in
+*" connection "* | *" remote_state "*) ;;
+*)
+	cat >"$work/terraform/no_lifecycle_override.tf" <<-END
+		resource "aws_s3_bucket_lifecycle_configuration" "settings" {
+		  count = 0
+		}
+	END
+	cat >"$work/terraform/modules/repository/no_lifecycle_override.tf" <<-END
+		resource "aws_s3_bucket_lifecycle_configuration" "this" {
+		  for_each = {}
+		}
+	END
+	;;
+esac
 terraform -chdir="$work/terraform" init -input=false >/dev/null
 env -u AWS_ENDPOINT_URL terraform -chdir="$work/terraform" apply -auto-approve -input=false -var region=eu-north-1 -var alert_email=alerts@example.com >"$work/apply.log" 2>&1 ||
 	{ tail -n 30 "$work/apply.log"; echo "terraform apply failed" >&2; exit 1; }
