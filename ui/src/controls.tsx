@@ -33,6 +33,10 @@ type ButtonProps = {
   busy?: boolean
   /** The only way to disable a button, so the reason is always shown beside it. */
   disabledReason?: string
+  /** Also disables it, for a reason that several buttons share: the id of the text beside them. */
+  disabledBy?: string
+  /** For a button that shows and hides something. */
+  expanded?: boolean
 }
 
 export function Button({
@@ -45,6 +49,8 @@ export function Button({
   autoFocus,
   busy,
   disabledReason,
+  disabledBy,
+  expanded,
 }: ButtonProps) {
   const reason = useId()
   const content = (
@@ -66,8 +72,9 @@ export function Button({
       type={type}
       // oxlint-disable-next-line jsx-a11y/no-autofocus -- only dialogs set it
       autoFocus={autoFocus}
-      disabled={!!disabledReason}
-      aria-describedby={disabledReason && reason}
+      disabled={!!disabledReason || !!disabledBy}
+      aria-describedby={disabledReason ? reason : disabledBy}
+      aria-expanded={expanded}
       aria-busy={busy}
       aria-disabled={busy}
       onClick={busy ? (e) => e.preventDefault() : onClick}
@@ -104,6 +111,13 @@ type FieldProps = {
   disabledReason?: string
 }
 
+const FieldError = ({ id, children }: { id: string; children: string }) => (
+  <p id={id} class="mt-1.5 flex gap-1.5 text-danger">
+    <Icon name="cross" class="mt-[3px]" />
+    <span class="min-w-0 wrap-anywhere">{children}</span>
+  </p>
+)
+
 function Field({
   label,
   id: ownId,
@@ -134,12 +148,7 @@ function Field({
         'aria-describedby': describedBy,
         'aria-invalid': error ? true : undefined,
       })}
-      {error && (
-        <p id={`${id}-error`} class="mt-1.5 flex gap-1.5 text-danger">
-          <Icon name="cross" class="mt-[3px]" />
-          <span>{error}</span>
-        </p>
-      )}
+      {error && <FieldError id={`${id}-error`}>{error}</FieldError>}
       {help && (
         <p id={`${id}-help`} class="mt-1.5 text-muted">
           {help}
@@ -361,79 +370,122 @@ export function Segmented({
 
 /** Nothing is selected until the user chooses. facts are [name, value] pairs. */
 export function StorageClassChoice({
+  id,
   value,
   facts,
+  disabledReasons = {},
   onChange,
+  error,
 }: {
+  /** Set it when an ErrorSummary has to link here. */
+  id?: string
   value?: StorageClass
   facts: Record<StorageClass, [string, string][]>
+  disabledReasons?: Partial<Record<StorageClass, string>>
   onChange?: (value: StorageClass) => void
+  error?: string
 }) {
   const name = useId()
   return (
-    <fieldset class="grid grid-cols-[repeat(auto-fit,minmax(min(250px,100%),1fr))] gap-4">
+    <fieldset
+      id={id}
+      tabIndex={-1}
+      aria-describedby={error && `${name}-error`}
+      class="grid grid-cols-[repeat(auto-fit,minmax(min(250px,100%),1fr))] gap-4"
+    >
       <legend class="sr-only">Storage class</legend>
       {(Object.keys(storageClasses) as StorageClass[]).map((c) => (
         <div
           key={c}
-          class="relative rounded-control border border-field bg-surface p-4 hover:border-muted has-checked:border-text has-checked:bg-raised has-checked:outline has-checked:outline-text has-focus-visible:focus-ring"
+          class="relative rounded-control border border-field bg-surface p-4 hover:border-muted has-checked:border-text has-checked:bg-raised has-checked:outline has-checked:outline-text has-focus-visible:focus-ring has-disabled:border-line has-disabled:bg-ground"
         >
           {/* Covers the whole card, so that a click anywhere chooses it. */}
-          <label class="type-title flex min-h-touch cursor-pointer items-center justify-between gap-2.5 after:absolute after:inset-0">
+          <label class="type-title flex min-h-touch cursor-pointer items-center justify-between gap-2.5 after:absolute after:inset-0 has-disabled:cursor-not-allowed has-disabled:text-dim">
             <StorageClassName of={c} size={24} />
             <input
               class={`${radio} outline-none`}
               type="radio"
               name={name}
               checked={c === value}
+              disabled={!!disabledReasons[c]}
               aria-describedby={`${name}-${c}`}
               onChange={() => onChange?.(c)}
             />
           </label>
-          <dl id={`${name}-${c}`}>
-            {facts[c].map(([fact, text]) => (
-              <div key={fact} class="grid grid-cols-[110px_minmax(0,1fr)] gap-3 border-t border-line py-2">
-                <dt class="text-muted">{fact}</dt>
-                <dd>{text}</dd>
-              </div>
-            ))}
-          </dl>
+          <div id={`${name}-${c}`}>
+            {disabledReasons[c] && <p class="border-t border-line py-2 text-muted">{disabledReasons[c]}</p>}
+            <dl>
+              {facts[c].map(([fact, text]) => (
+                <div key={fact} class="grid grid-cols-[110px_minmax(0,1fr)] gap-3 border-t border-line py-2">
+                  <dt class="text-muted">{fact}</dt>
+                  <dd class={disabledReasons[c] && 'text-muted'}>{text}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
         </div>
       ))}
+      {error && <FieldError id={`${name}-error`}>{error}</FieldError>}
     </fieldset>
   )
 }
 
 export function FolderPicker({
   label,
+  id: ownId,
   folders,
   chosen,
   onChange,
+  error,
 }: {
   label: string
-  folders: { path: string; size?: string }[]
+  /** Set it when an ErrorSummary has to link here. */
+  id?: string
+  folders: { path: string; size?: string; note?: string; disabledReason?: string }[]
   chosen: string[]
   onChange?: (chosen: string[]) => void
+  error?: string
 }) {
-  return (
-    <fieldset class="rounded-control border border-line bg-surface">
+  const generatedId = useId()
+  const id = ownId ?? generatedId
+  const picker = (
+    <fieldset
+      id={id}
+      tabIndex={-1}
+      aria-describedby={error && `${id}-error`}
+      class={`rounded-control border bg-surface ${error ? 'border-danger' : 'border-line'}`}
+    >
       <legend class="sr-only">{label}</legend>
-      {folders.map(({ path, size }) => (
+      {folders.map(({ path, size, note, disabledReason }, n) => (
         <label
           key={path}
-          class="flex min-h-touch cursor-pointer items-center gap-3 border-line px-3 not-first-of-type:border-t hover:bg-raised"
+          class="flex min-h-touch cursor-pointer flex-wrap items-center gap-x-3 border-line px-3 not-first-of-type:border-t hover:bg-raised has-disabled:cursor-not-allowed has-disabled:text-dim"
         >
           <input
             class={checkbox}
             type="checkbox"
             checked={chosen.includes(path)}
+            disabled={!!disabledReason}
+            aria-label={path}
+            aria-describedby={(disabledReason || note) && `${id}-${n}`}
             onChange={(e) => onChange?.(e.currentTarget.checked ? [...chosen, path] : chosen.filter((p) => p !== path))}
           />
           <Icon name="folder" size={18} class="text-action" />
           <span class="min-w-0 flex-1 wrap-anywhere">{path}</span>
+          {(disabledReason || note) && (
+            <span id={`${id}-${n}`} class="type-caption max-desktop:basis-full max-desktop:pb-2 max-desktop:pl-8">
+              {disabledReason || note}
+            </span>
+          )}
           {size && <span class="type-data text-muted">{size}</span>}
         </label>
       ))}
     </fieldset>
+  )
+  return (
+    <div>
+      {picker}
+      {error && <FieldError id={`${id}-error`}>{error}</FieldError>}
+    </div>
   )
 }

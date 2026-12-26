@@ -3,7 +3,17 @@ import type { AttentionItem } from './frame'
 import { getSession, type Session } from './session'
 
 /** What the service reports about itself on /api/events. */
-export type ServiceState = { status: 'ok' | 'unhealthy'; rustic: string; error?: string; attention: AttentionItem[] }
+export type ServiceState = {
+  status: 'ok' | 'unhealthy'
+  rustic: string
+  error?: string
+  attention: AttentionItem[]
+  /** The service's clock. */
+  time: string
+  running: { id: number; name: string; startedAt: number }[]
+  /** The number of the latest run that ended. */
+  lastEnded: number
+}
 
 // The service sends an update every 5 seconds, so this much silence means the connection broke.
 const silenceLimit = 12_000

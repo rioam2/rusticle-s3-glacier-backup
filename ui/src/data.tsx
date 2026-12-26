@@ -104,7 +104,7 @@ export function EmptyState({
     <Panel>
       <div class="flex flex-col items-center gap-2 py-3 text-center">
         <Icon name={icon} size={28} class="text-action" />
-        <h3>{title}</h3>
+        <h2>{title}</h2>
         <p class="mb-1.5 max-w-[420px] text-muted">{children}</p>
         {action}
       </div>

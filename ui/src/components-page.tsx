@@ -31,6 +31,7 @@ import {
 } from './data'
 import { Banner, ConfirmDialog, ErrorSummary } from './feedback'
 import { Frame, Tabs, type AttentionItem, type RunningItem } from './frame'
+import { classFacts } from './plans'
 import { CountBadge, MetaChip, StatusChip, StorageClassName, type StorageClass } from './status'
 
 const frame = new URLSearchParams(location.search).get('frame')
@@ -64,27 +65,6 @@ const thawSpeeds = [
   { value: 'bulk', label: 'Bulk · about 48 h' },
 ]
 const schedules = ['Hourly', 'Nightly', 'Weekly', 'Custom'].map((s) => ({ value: s, label: s }))
-const classFacts: Record<StorageClass, [string, string][]> = {
-  instant: [
-    ['Storage', '$4.00 per TB per month (placeholder)'],
-    ['Restore wait', 'None. Restores start at once'],
-    ['Minimum charge', '90 days'],
-    ['Suits', 'Appdata you may need today'],
-  ],
-  flexible: [
-    ['Storage', '$3.60 per TB per month (placeholder)'],
-    ['Restore wait', 'Hours, typically 3 to 12'],
-    ['Minimum charge', '90 days'],
-    ['Suits', 'Documents, rarely read'],
-  ],
-  deep: [
-    ['Storage', '$1.00 per TB per month (placeholder)'],
-    ['Restore wait', 'Up to about 2 days'],
-    ['Minimum charge', '180 days'],
-    ['Suits', 'Photos and old archives'],
-  ],
-}
-
 function Part({ title, children }: { title: string; children: ComponentChildren }) {
   return (
     <section class="flex flex-col gap-4 border-t border-line py-6">
@@ -209,6 +189,7 @@ function Choices() {
             { path: '/source/appdata', size: '412 GB' },
             { path: '/source/photos', size: '1.84 TB' },
             { path: '/source/documents', size: '38 GB' },
+            { path: '/source/music', disabledReason: 'Already in plan Music. A folder belongs to one plan.' },
           ]}
         />
         <Banner tone="info" title="Folder not listed?">

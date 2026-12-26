@@ -400,17 +400,18 @@ function ConnectForm({
 const Finished = ({ onOpen, onSignOut }: { onOpen: () => void; onSignOut: () => void }) => (
   <div class="flex flex-col gap-4">
     <Banner tone="ok" title="Setup is complete">
-      Rusticle is connected to AWS and the recovery kit is saved. Nothing is backed up yet, because this version can’t
-      make backups.
+      Rusticle is connected to AWS and the recovery kit is saved. Nothing is backed up yet. Create a plan to choose
+      folders and a storage class, then run it.
     </Banner>
     <Banner tone="info" title="The AWS missed-backup alarm starts off">
       That way it cannot fire before there is a backup to miss. Enable it with Terraform after the first backup has
       succeeded.
     </Banner>
     <Buttons>
-      <Button kind="primary" onClick={onOpen}>
-        Open the overview
+      <Button kind="primary" href="/plans/new">
+        Create a plan
       </Button>
+      <Button onClick={onOpen}>Open the overview</Button>
       <Button onClick={onSignOut}>Sign out</Button>
     </Buttons>
   </div>

@@ -4,6 +4,7 @@ import { connectionKey, ConnectionTest, useConnectionTest } from './connection'
 import { Button } from './controls'
 import { Details, Panel } from './data'
 import { Banner } from './feedback'
+import { when } from './format'
 import { Icon } from './icons'
 import { KitDownload } from './recovery-kit'
 
@@ -15,15 +16,6 @@ type Connection = {
   problem: { title: string; text: string } | null
   limits: Record<'lockDays' | 'recoveryDays' | 'missedBackupHours' | 'massDeletion', Limit>
 }
-
-const when = (time: string) =>
-  new Date(time).toLocaleString([], {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
 
 const days = (values: number[]) => `${(new Set(values).size > 1 ? values : values.slice(0, 1)).join(' / ')} days`
 const hours = (n: number) => (n % 24 ? `${n} h` : n === 24 ? '1 day' : `${n / 24} days`)

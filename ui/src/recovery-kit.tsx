@@ -3,19 +3,14 @@ import { useEffect, useState } from 'preact/hooks'
 import { Actions, Button, Checkbox, TextField } from './controls'
 import { Details, Panel } from './data'
 import { Banner, Dialog } from './feedback'
+import { saveFile } from './format'
 import { Icon } from './icons'
 import { useAttempts } from './session'
 import { AccountName, availableAgain, NoAnswer, Paused } from './sign-in'
 
 const fileName = 'rusticle-recovery-kit.txt'
 
-async function save(res: Response) {
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(await res.blob())
-  link.download = fileName
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 60_000) // some browsers read it only after the click
-}
+const save = async (res: Response) => saveFile(await res.blob(), fileName)
 
 async function copy(text: string) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text)

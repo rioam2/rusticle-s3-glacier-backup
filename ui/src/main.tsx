@@ -1,11 +1,14 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/preact-query'
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/preact-query'
 import { render } from 'preact'
-import { useEffect, useState } from 'preact/hooks'
+import { useCallback, useEffect, useState } from 'preact/hooks'
 import './base.css'
-import { Button } from './controls'
+import { Actions, Button } from './controls'
 import { Banner } from './feedback'
 import { Frame, sections } from './frame'
+import { duration } from './format'
 import { useLive } from './live'
+import { PlanForm } from './plan-form'
+import { PlanPage, Plans, RunPage } from './plans'
 import { getSession, type Session } from './session'
 import { Settings } from './settings'
 import { Setup } from './setup'
@@ -45,13 +48,21 @@ function App() {
 
 function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }) {
   const { onSignOut, error: signOutError } = useSignOut(() => onSessionEnd({ state: 'signedOut' }))
-  const current = location.pathname === '/settings' ? 'Settings' : 'Overview'
+  const [, section, id, action] = location.pathname.split('/')
+  const current = { settings: 'Settings', plans: 'Plans', runs: 'Plans' }[section] ?? 'Overview'
+  const ended = useCallback(() => onSessionEnd({ state: 'signedOut', ended: 'unknown' }), [onSessionEnd])
   const { state, lostAt } = useLive(onSessionEnd)
+  const queryClient = useQueryClient()
+  // Live updates say that a run started or ended. The pages then read it again.
+  const runs = state && [state.lastEnded, ...state.running.map((r) => r.id)].join()
+  useEffect(() => {
+    if (runs) queryClient.invalidateQueries({ queryKey: ['runs'] })
+  }, [queryClient, runs])
   const problem =
     state?.status === 'unhealthy'
       ? {
           title: 'Rusticle is unhealthy',
-          text: `${state.error}. No backups exist yet, so none are affected. Check the container log.`,
+          text: `${state.error}. Your stored backups are not affected. Check the container log.`,
         }
       : undefined
   return (
@@ -59,20 +70,41 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
       sections={sections}
       current={current}
       attention={[...(problem ? [problem] : []), ...(state?.attention ?? [])]}
+      running={state?.running.map((r) => ({
+        title: `Backup · ${r.name}`,
+        status: 'running',
+        summary: `Backup · ${r.name} · running`,
+        progress: 'Backing up',
+        elapsed: duration(Date.parse(state.time) / 1000 - r.startedAt),
+        href: `/runs/${r.id}`,
+      }))}
       lostAt={lostAt}
       onSignOut={onSignOut}
     >
       <div class="flex flex-col gap-4">
-        <h1>{current}</h1>
         {signOutError}
-        {current === 'Settings' ? (
-          <Settings onSessionEnd={() => onSessionEnd({ state: 'signedOut', ended: 'unknown' })} />
+        {section === 'settings' ? (
+          <>
+            <h1>Settings</h1>
+            <Settings onSessionEnd={ended} />
+          </>
+        ) : section === 'runs' ? (
+          <RunPage id={Number(id)} now={state?.time} onSessionEnd={ended} />
+        ) : section === 'plans' && !id ? (
+          <Plans onSessionEnd={ended} />
+        ) : section === 'plans' && id === 'new' ? (
+          <PlanForm onSessionEnd={ended} />
+        ) : section === 'plans' && action === 'edit' ? (
+          <PlanForm id={Number(id)} onSessionEnd={ended} />
+        ) : section === 'plans' ? (
+          <PlanPage id={Number(id)} onSessionEnd={ended} />
         ) : (
           <>
-            <p>
-              Nothing is backed up yet, because this version can’t make backups. This page only shows that the service
-              runs.
-            </p>
+            <h1>Overview</h1>
+            <p>This page only shows that the service runs. Your backups and their results are under Plans.</p>
+            <Actions>
+              <Button href="/plans">Open Plans</Button>
+            </Actions>
             {problem ? (
               <Banner tone="danger" title={problem.title} takeFocus>
                 {problem.text}
