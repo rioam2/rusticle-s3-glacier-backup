@@ -259,30 +259,50 @@ checksums() {
 
 # rustic's S3 throttle option, which OpenDAL applies to each bucket separately.
 throttle() {
-	local rate=$((4 * 1048576)) burst=$((16 * 1048576)) bytes=50331648 cold
+	local cold
 	cold=$(bucket GLACIER cold)
-	empty GLACIER
-	profile throttle GLACIER / 'checksum_algorithm = "crc32c"' 'throttle = "4MiB,16MiB"'
-	rustic backup throttle init --set-datapack-size 4MiB >>log 2>&1
-	for run in 1 2 3; do
-		rm -rf src && mkdir src && random "$run" $bytes >src/file
+	timed_backup() { # <name> <seed> <bytes> <MiB per second> <burst in MiB>: leaves the profile "throttled" behind
+		local before start took sent expected ratio
+		profile throttled GLACIER / 'checksum_algorithm = "crc32c"' "throttle = \"$4MiB,$5MiB\""
+		rm -rf src && mkdir src && random "$2" "$3" >src/file
 		before=$(objects admin "$cold" "" | awk '{s += $2} END {print s + 0}')
 		start=$(seconds)
-		check "run $run: backup at 4 MiB/s" 0 "$(exit_code rustic backup throttle backup src)"
+		check "$1: backup at $4 MiB/s" 0 "$(exit_code rustic backup throttled backup src)"
 		took=$(python3 -c "import time; print(time.time() - $start)")
 		sent=$(($(objects admin "$cold" "" | awk '{s += $2} END {print s + 0}') - before))
 		# The first burst passes at once; the rest at the set rate.
-		expected=$(python3 -c "print(($sent - $burst) / $rate)")
+		expected=$(python3 -c "print(($sent - $5 * 1048576) / ($4 * 1048576))")
 		ratio=$(python3 -c "print(round($took / $expected, 2))")
-		note "run $run: $sent bytes to the cold bucket in $(python3 -c "print(round($took, 1))") s; at the set rate, $(python3 -c "print(round($expected, 1))") s"
-		check_that "run $run: took 0.95 to 1.25 times as long as the set rate allows" \
+		note "$1: $sent bytes to the cold bucket in $(python3 -c "print(round($took, 1))") s; at the set rate, $(python3 -c "print(round($expected, 1))") s"
+		check_that "$1: took 0.95 to 1.25 times as long as the set rate allows" \
 			"$(python3 -c "print(int(0.95 <= $ratio <= 1.25))")" = 1
-	done
+	}
+	empty GLACIER
+	profile unthrottled GLACIER / 'checksum_algorithm = "crc32c"'
+	rustic backup unthrottled init --set-datapack-size 4MiB >>log 2>&1
+	for run in 1 2 3; do timed_backup "run $run" "$run" 50331648 4 16; done
 	empty GLACIER
 	profile tight GLACIER / 'checksum_algorithm = "crc32c"' 'throttle = "4MiB,1MiB"'
 	rustic backup tight init --set-datapack-size 4MiB >>log 2>&1
 	check_that "a burst smaller than a pack makes the backup fail" "$(exit_code rustic backup tight backup src)" -ne 0
 	check "and the error says why" yes "$(grep -q 'burst size is smaller' output && echo yes || echo no)"
+
+	# The spec's pack size limit and burst. 256 times the default growth factor makes
+	# 100 MB grow packs as much as 6 TB would.
+	grown_repository() { # <init arguments>
+		empty GLACIER
+		rustic backup unthrottled init --set-datapack-growfactor 8192 "$@" >>log 2>&1
+		rm -rf src && mkdir src && random 4 100000000 >src/file
+		rustic backup unthrottled backup src >>log 2>&1
+	}
+	grown_repository --set-datapack-size-limit 32MiB
+	timed_backup "grown repository" 5 201326592 8 64
+	note "largest object: $(objects admin "$cold" "" | awk '{print $2}' | sort -n | tail -1) bytes"
+	# This must fail, or the packs never grew and the check above proves nothing.
+	grown_repository
+	random 5 201326592 >src/file
+	check_that "without the pack size limit, the same backup fails" "$(exit_code rustic backup throttled backup src)" -ne 0
+	check "and the error names the burst" yes "$(grep -q 'burst size is smaller' output && echo yes || echo no)"
 }
 
 # A backup stopped after rustic saved an index, then pruned, then run again.
