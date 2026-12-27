@@ -1,13 +1,20 @@
 CREATE TABLE plans (
   id INTEGER PRIMARY KEY,
   label TEXT NOT NULL UNIQUE, -- on every snapshot of the plan, and never changes
-  settings TEXT NOT NULL -- JSON, see planSettings in plans.go
+  name TEXT NOT NULL,
+  folders TEXT NOT NULL, -- JSON array of paths
+  exclusions TEXT NOT NULL, -- JSON array of gitignore patterns
+  storage_class TEXT NOT NULL CHECK (storage_class IN ('GLACIER_IR', 'GLACIER', 'DEEP_ARCHIVE'))
 ) STRICT;
 
 CREATE TABLE runs (
   id INTEGER PRIMARY KEY,
   plan INTEGER NOT NULL REFERENCES plans (id),
-  settings TEXT NOT NULL, -- the plan's when the run started
+  -- The plan's settings when the run started.
+  name TEXT NOT NULL,
+  folders TEXT NOT NULL,
+  exclusions TEXT NOT NULL,
+  storage_class TEXT NOT NULL CHECK (storage_class IN ('GLACIER_IR', 'GLACIER', 'DEEP_ARCHIVE')),
   started_at INTEGER NOT NULL, -- Unix seconds
   ended_at INTEGER, -- NULL while running, and if Rusticle stopped during the run
   result TEXT NOT NULL CHECK (result IN ('running', 'succeeded', 'succeededWithWarnings', 'failed', 'interrupted')),

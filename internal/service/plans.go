@@ -3,6 +3,7 @@ package service
 import (
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,10 +20,33 @@ import (
 
 // planSettings is what the user chooses. A run keeps a copy of the ones it started with.
 type planSettings struct {
-	Name         string   `json:"name"`
-	Folders      []string `json:"folders"`
-	Exclusions   []string `json:"exclusions"` // gitignore patterns, as typed
-	StorageClass string   `json:"storageClass"`
+	Name         string `json:"name"`
+	Folders      list   `json:"folders"`
+	Exclusions   list   `json:"exclusions"` // gitignore patterns, as typed
+	StorageClass string `json:"storageClass"`
+}
+
+// settingsColumns are in the order of planSettings.columns, for plans and for runs.
+const settingsColumns = "name, folders, exclusions, storage_class"
+
+func (p *planSettings) columns() []any {
+	return []any{&p.Name, &p.Folders, &p.Exclusions, &p.StorageClass}
+}
+
+// list is stored as a JSON array.
+type list []string
+
+func (l list) Value() (driver.Value, error) {
+	data, err := json.Marshal([]string(l))
+	return string(data), err
+}
+
+func (l *list) Scan(value any) error {
+	text, ok := value.(string)
+	if !ok {
+		return fmt.Errorf("a list is stored as %T", value)
+	}
+	return json.Unmarshal([]byte(text), (*[]string)(l))
 }
 
 type plan struct {
@@ -286,7 +310,7 @@ type querier interface {
 func (s *store) plans() ([]plan, error) { return readPlans(s) }
 
 func readPlans(q querier) ([]plan, error) {
-	rows, err := q.Query("SELECT id, settings, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL) FROM plans ORDER BY id")
+	rows, err := q.Query("SELECT id, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL), " + settingsColumns + " FROM plans ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -294,11 +318,7 @@ func readPlans(q querier) ([]plan, error) {
 	plans := []plan{}
 	for rows.Next() {
 		var p plan
-		var settings []byte
-		if err := rows.Scan(&p.ID, &settings, &p.LastSnapshotAt); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(settings, &p.planSettings); err != nil {
+		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt}, p.columns()...)...); err != nil {
 			return nil, err
 		}
 		plans = append(plans, p)
@@ -334,15 +354,12 @@ func (s *store) savePlan(id int64, settings planSettings) (saved int64, field, p
 			return 0, "folders", fmt.Sprintf("%s, or a folder inside or around it, is already in plan %s. A folder belongs to one plan.", folder, p.Name), nil
 		}
 	}
-	data, err := json.Marshal(settings)
-	if err != nil {
-		return 0, "", "", err
-	}
 	if id == 0 {
 		// Random, so that a plan never picks up the snapshots of an earlier install.
-		err = tx.QueryRow("INSERT INTO plans (label, settings) VALUES (?, ?) RETURNING id", "plan-"+rand.Text(), string(data)).Scan(&saved)
+		err = tx.QueryRow("INSERT INTO plans (label, "+settingsColumns+") VALUES (?, ?, ?, ?, ?) RETURNING id",
+			append([]any{"plan-" + rand.Text()}, settings.columns()...)...).Scan(&saved)
 	} else {
-		_, err = tx.Exec("UPDATE plans SET settings = ? WHERE id = ?", string(data), id)
+		_, err = tx.Exec("UPDATE plans SET ("+settingsColumns+") = (?, ?, ?, ?) WHERE id = ?", append(settings.columns(), id)...)
 	}
 	if err != nil {
 		return 0, "", "", err

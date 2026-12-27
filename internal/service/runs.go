@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -178,23 +177,20 @@ func (s *store) startRun(plan, at int64) (started *startedRun, blocking string, 
 	if len(running) > 0 {
 		return nil, running[0].Name, nil
 	}
-	var settings []byte
 	r := startedRun{}
-	err = tx.QueryRow("SELECT label, settings FROM plans WHERE id = ?", plan).Scan(&r.label, &settings)
+	err = tx.QueryRow("SELECT label, "+settingsColumns+" FROM plans WHERE id = ?", plan).Scan(append([]any{&r.label}, r.Settings.columns()...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", nil
 	}
 	if err != nil {
 		return nil, "", err
 	}
-	if err := json.Unmarshal(settings, &r.Settings); err != nil {
-		return nil, "", err
-	}
-	err = tx.QueryRow("SELECT NOT EXISTS (SELECT * FROM runs WHERE snapshot IS NOT NULL AND settings ->> 'storageClass' = ?)", r.Settings.StorageClass).Scan(&r.first)
+	err = tx.QueryRow("SELECT NOT EXISTS (SELECT * FROM runs WHERE snapshot IS NOT NULL AND storage_class = ?)", r.Settings.StorageClass).Scan(&r.first)
 	if err != nil {
 		return nil, "", err
 	}
-	err = tx.QueryRow("INSERT INTO runs (plan, settings, started_at, result) VALUES (?, ?, ?, 'running') RETURNING id", plan, string(settings), at).Scan(&r.ID)
+	err = tx.QueryRow("INSERT INTO runs (plan, started_at, result, "+settingsColumns+") VALUES (?, ?, 'running', ?, ?, ?, ?) RETURNING id",
+		append([]any{plan, at}, r.Settings.columns()...)...).Scan(&r.ID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -244,7 +240,7 @@ func (s *store) runState() (running []runningItem, lastEnded int64, err error) {
 }
 
 func readRunning(q querier) ([]runningItem, error) {
-	rows, err := q.Query("SELECT id, plan, settings ->> 'name', started_at FROM runs WHERE result = 'running'")
+	rows, err := q.Query("SELECT id, plan, name, started_at FROM runs WHERE result = 'running'")
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +258,7 @@ func readRunning(q querier) ([]runningItem, error) {
 
 // runs reads the runs that match a condition.
 func (s *store) runs(where string, args ...any) ([]run, error) {
-	rows, err := s.Query("SELECT id, plan, settings, started_at, ended_at, result, problem_title, problem_text, coalesce(snapshot, ''), files, changed, added, unread, output FROM runs WHERE "+where, args...)
+	rows, err := s.Query("SELECT id, plan, started_at, ended_at, result, problem_title, problem_text, coalesce(snapshot, ''), files, changed, added, unread, output, "+settingsColumns+" FROM runs WHERE "+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -270,12 +266,9 @@ func (s *store) runs(where string, args ...any) ([]run, error) {
 	runs := []run{}
 	for rows.Next() {
 		var r run
-		var settings []byte
 		var title, text sql.NullString
-		if err := rows.Scan(&r.ID, &r.Plan, &settings, &r.Started, &r.Ended, &r.Result, &title, &text, &r.Snapshot, &r.Files, &r.Changed, &r.Added, &r.Unread, &r.Output); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(settings, &r.Settings); err != nil {
+		if err := rows.Scan(append([]any{&r.ID, &r.Plan, &r.Started, &r.Ended, &r.Result, &title, &text, &r.Snapshot,
+			&r.Files, &r.Changed, &r.Added, &r.Unread, &r.Output}, r.Settings.columns()...)...); err != nil {
 			return nil, err
 		}
 		if title.Valid {
