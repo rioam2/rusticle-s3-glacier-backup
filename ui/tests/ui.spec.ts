@@ -31,7 +31,7 @@ test('the app shows the service, and fetches nothing from other sites', async ({
   await expect(page.getByText('Using rustic 0.12.0')).toBeVisible()
   await expect(page.getByRole('contentinfo')).toContainText('Plain HTTP')
   // Only sections that exist are offered.
-  await expect(page.getByRole('navigation').getByRole('link')).toHaveText(['Overview', 'Settings'])
+  await expect(page.getByRole('navigation').getByRole('link')).toHaveText(['Overview', 'Plans', 'Settings'])
 })
 
 test('a lost connection is shown, and clears by itself', async ({ page, service }) => {
@@ -212,3 +212,12 @@ for (const colorScheme of ['dark', 'light'] as const) {
     })
   }
 }
+
+test('the storage class error is below the cards', async ({ page, service }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(service.url + '/components.html')
+  const choice = page.getByRole('group', { name: 'Storage class' }).nth(1)
+  const card = (await choice.getByRole('radio').last().boundingBox())!
+  const error = (await choice.getByText('Choose a storage class.').boundingBox())!
+  expect(error.y).toBeGreaterThan(card.y + 100)
+})

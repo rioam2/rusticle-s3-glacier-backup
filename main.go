@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -19,7 +20,8 @@ import (
 
 func main() {
 	listen := flag.String("listen", ":8080", "address to serve the UI and API on")
-	configDir := flag.String("config", "/config", "folder that holds the database and the encryption key")
+	configDir := flag.String("config", "/config", "folder that holds the database, the encryption key and rustic's cache")
+	sourceDir := flag.String("source", "/source", "folder that holds the folders to back up")
 	rustic := flag.String("rustic", "rustic", "rustic binary to use")
 	keyFile := flag.String("key-file", "", "file with the encryption key, such as a Docker secret; without it, Rusticle makes encryption.key in the config folder")
 	proxies := flag.String("trusted-proxies", "", "addresses or networks of your reverse proxies, separated by commas")
@@ -33,7 +35,7 @@ func main() {
 	switch flag.Arg(0) {
 	case "":
 		err = serve(service.Options{
-			Listen: *listen, ConfigDir: *configDir, Rustic: *rustic, KeyFile: *keyFile, TrustedProxies: trusted, AWSEndpoint: *awsEndpoint,
+			Listen: *listen, ConfigDir: *configDir, SourceDir: filepath.Clean(*sourceDir), Rustic: *rustic, KeyFile: *keyFile, TrustedProxies: trusted, AWSEndpoint: *awsEndpoint,
 			Now: time.Now, Log: log.Default(),
 		})
 	case "healthcheck":

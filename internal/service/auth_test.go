@@ -174,7 +174,10 @@ func TestSessionsEndAfterTwelveHoursWithoutActivity(t *testing.T) {
 		t.Fatal("no live update")
 	}
 	c.Advance(11 * time.Hour)
-	// Neither an open stream nor the check after it stops keeps the session alive.
+	// Neither an open stream, what a page reads after an update nor the check after a lost stream keeps the session alive.
+	if status := i.api(t, "GET", "/api/plans", nil, nil); status != 200 {
+		t.Fatalf("plans = %d", status)
+	}
 	if _, ok := next(); !ok {
 		t.Fatal("signed out 11 hours after opening the page")
 	}

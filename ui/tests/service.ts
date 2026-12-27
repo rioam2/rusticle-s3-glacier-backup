@@ -1,8 +1,8 @@
 import { test as base, expect, type Page } from '@playwright/test'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { keyId, secretKey, settingsBlock, StandInAWS } from './aws'
 
 export const password = 'correct horse battery'
@@ -10,6 +10,8 @@ export const password = 'correct horse battery'
 /** A real service with its own database and port. */
 export class Service {
   readonly config = mkdtempSync(join(tmpdir(), 'rusticle-'))
+  /** Where the user's folders are mounted. Next to it, local folders stand in for the buckets. */
+  readonly source = join(realpathSync(mkdtempSync(join(tmpdir(), 'rusticle-source-'))), 'source')
   readonly aws = new StandInAWS()
   url = ''
   /** From the log. Only there while setup is unfinished. */
@@ -17,7 +19,31 @@ export class Service {
   private process?: ChildProcess
   private awsUrl?: string
 
+  /** Puts a file in each folder under /source. */
+  mount(...folders: string[]) {
+    for (const folder of folders) {
+      mkdirSync(join(this.source, folder), { recursive: true })
+      writeFileSync(join(this.source, folder, 'file'), folder)
+    }
+  }
+
+  /** Replaces rustic. The script can run the real one with: real "$@". $backup is only set for a backup. */
+  rustic(script: string) {
+    const dir = resolve(this.source, '..')
+    writeFileSync(
+      join(dir, 'rustic'),
+      `#!/bin/sh
+export RUSTIC_REPOSITORY='${dir}/cold' RUSTIC_REPO_HOT='${dir}/hot'
+real() { '${resolve('../bin/rustic')}' "$@"; }
+case "$*" in *" backup "*) backup=1;; *) backup=;; esac
+${script}
+`,
+    )
+    chmodSync(join(dir, 'rustic'), 0o700)
+  }
+
   async start() {
+    if (!this.awsUrl) this.rustic('real "$@"')
     this.awsUrl ??= await this.aws.start()
     // A restart keeps the port, so an open page finds it again.
     const listen = this.url ? new URL(this.url).host : '127.0.0.1:0'
@@ -27,18 +53,20 @@ export class Service {
       '-config',
       this.config,
       '-rustic',
-      '../bin/rustic',
+      join(this.source, '../rustic'),
+      '-source',
+      this.source,
       '-aws-endpoint',
       this.awsUrl,
     ]))
-    this.url = await new Promise((resolve, reject) => {
+    this.url = await new Promise((done, reject) => {
       let log = ''
       process.stderr!.on('data', (data) => {
         log += data
         const address = log.match(/listening on (\S+)/)
         if (!address) return
         this.code = log.match(/one-time code: (\S+)/)?.[1] ?? ''
-        resolve(`http://${address[1]}`)
+        done(`http://${address[1]}`)
       })
       process.on('exit', () => reject(new Error(`the service stopped: ${log}`)))
     })
@@ -89,5 +117,6 @@ export const test = base.extend<{ service: Service }>({
     await service.stop('SIGKILL')
     service.aws.stop()
     rmSync(service.config, { recursive: true })
+    rmSync(join(service.source, '..'), { recursive: true })
   },
 })

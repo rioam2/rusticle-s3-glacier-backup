@@ -72,6 +72,10 @@ type update struct {
 	Status, Error, Rustic string
 	Time                  time.Time
 	Attention             []struct{ Title, Text string }
+	Running               []struct {
+		ID   int64
+		Name string
+	}
 }
 
 // follow opens a stream of live updates. next reports false once the stream has ended.

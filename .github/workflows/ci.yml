@@ -82,8 +82,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # connection and classes need empty buckets, so each comes first in its job.
-        sections: [drill, connection remote_state, classes interrupted_upload stand_in, checksums throttle guide]
+        # connection and classes need empty buckets, so each comes first in its job. plan empties them itself.
+        sections: [drill, connection plan remote_state, classes interrupted_upload stand_in, checksums throttle guide]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

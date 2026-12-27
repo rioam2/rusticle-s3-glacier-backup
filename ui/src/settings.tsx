@@ -1,29 +1,12 @@
-import { useQuery } from '@tanstack/preact-query'
 import type { ComponentChildren } from 'preact'
-import { connectionKey, ConnectionTest, useConnectionTest } from './connection'
+import { ConnectionTest } from './connection'
 import { Button } from './controls'
 import { Details, Panel } from './data'
 import { Banner } from './feedback'
+import { when } from './format'
 import { Icon } from './icons'
+import { useConnection, useConnectionTest, type Connection } from './queries'
 import { KitDownload } from './recovery-kit'
-
-type Limit = { values: number[] | null; readAt: string | null; failed: boolean }
-type Connection = {
-  settingsBlock: string
-  keyId: string
-  testedAt: string
-  problem: { title: string; text: string } | null
-  limits: Record<'lockDays' | 'recoveryDays' | 'missedBackupHours' | 'massDeletion', Limit>
-}
-
-const when = (time: string) =>
-  new Date(time).toLocaleString([], {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
 
 const days = (values: number[]) => `${(new Set(values).size > 1 ? values : values.slice(0, 1)).join(' / ')} days`
 const hours = (n: number) => (n % 24 ? `${n} h` : n === 24 ? '1 day' : `${n / 24} days`)
@@ -34,12 +17,6 @@ const limits: [keyof Connection['limits'], string, (values: number[]) => string]
   ['massDeletion', 'Mass-deletion alarm', ([files, n]) => `${files} files in ${hours(n)}`],
 ]
 
-async function getConnection(): Promise<Connection> {
-  const res = await fetch('/api/connection', { signal: AbortSignal.timeout(10_000) })
-  if (!res.ok) throw new Error(`connection: ${res.status}`)
-  return res.json()
-}
-
 /** One part of the connection, ruled off from the one above. */
 const Part = ({ title, children }: { title: string; children: ComponentChildren }) => (
   <div class="mt-5 border-t border-line pt-4">
@@ -49,7 +26,7 @@ const Part = ({ title, children }: { title: string; children: ComponentChildren 
 )
 
 export function Settings({ onSessionEnd }: { onSessionEnd: () => void }) {
-  const { data: connection, isError, refetch } = useQuery({ queryKey: connectionKey, queryFn: getConnection })
+  const { data: connection, isError, refetch } = useConnection()
   const { test, run } = useConnectionTest('/api/connection/test', onSessionEnd)
   const lead = <p class="type-lead text-muted">How Rusticle connects to AWS.</p>
   const unread = isError && (

@@ -31,6 +31,8 @@ import {
 } from './data'
 import { Banner, ConfirmDialog, ErrorSummary } from './feedback'
 import { Frame, Tabs, type AttentionItem, type RunningItem } from './frame'
+import { classFacts } from './plan-data'
+import { HowToMount } from './plans'
 import { CountBadge, MetaChip, StatusChip, StorageClassName, type StorageClass } from './status'
 
 const frame = new URLSearchParams(location.search).get('frame')
@@ -64,27 +66,6 @@ const thawSpeeds = [
   { value: 'bulk', label: 'Bulk · about 48 h' },
 ]
 const schedules = ['Hourly', 'Nightly', 'Weekly', 'Custom'].map((s) => ({ value: s, label: s }))
-const classFacts: Record<StorageClass, [string, string][]> = {
-  instant: [
-    ['Storage', '$4.00 per TB per month (placeholder)'],
-    ['Restore wait', 'None. Restores start at once'],
-    ['Minimum charge', '90 days'],
-    ['Suits', 'Appdata you may need today'],
-  ],
-  flexible: [
-    ['Storage', '$3.60 per TB per month (placeholder)'],
-    ['Restore wait', 'Hours, typically 3 to 12'],
-    ['Minimum charge', '90 days'],
-    ['Suits', 'Documents, rarely read'],
-  ],
-  deep: [
-    ['Storage', '$1.00 per TB per month (placeholder)'],
-    ['Restore wait', 'Up to about 2 days'],
-    ['Minimum charge', '180 days'],
-    ['Suits', 'Photos and old archives'],
-  ],
-}
-
 function Part({ title, children }: { title: string; children: ComponentChildren }) {
   return (
     <section class="flex flex-col gap-4 border-t border-line py-6">
@@ -95,6 +76,7 @@ function Part({ title, children }: { title: string; children: ComponentChildren 
 }
 
 function Buttons() {
+  const [helpOpen, setHelpOpen] = useState(false)
   return (
     <Part title="Buttons">
       {(['primary', 'secondary', 'danger', 'dangerFinal', 'link'] as const).map((kind) => (
@@ -109,6 +91,18 @@ function Buttons() {
       ))}
       <Button kind="primary" disabledReason="Already queued behind the Appdata backup. It will start by itself.">
         Run now
+      </Button>
+      <Actions>
+        <Button kind="primary" disabledBy="shared-reason">
+          Create plan and run it now
+        </Button>
+        <Button disabledBy="shared-reason">Create plan</Button>
+        <span id="shared-reason" class="self-center text-muted">
+          Enter a plan name to continue.
+        </span>
+      </Actions>
+      <Button kind="link" expanded={helpOpen} onClick={() => setHelpOpen(!helpOpen)}>
+        {helpOpen ? 'Hide the help' : 'Show the help'}
       </Button>
     </Part>
   )
@@ -188,6 +182,11 @@ function Choices() {
       </Part>
       <Part title="Storage class choice">
         <StorageClassChoice value={storageClass} facts={classFacts} onChange={setStorageClass} />
+        <StorageClassChoice
+          facts={classFacts}
+          disabledReasons={{ instant: 'Not available: all plans use the same class for now.' }}
+          error="Choose a storage class."
+        />
         <Button kind="primary" disabledReason={storageClass ? undefined : 'Choose a storage class to continue.'}>
           Continue
         </Button>
@@ -209,12 +208,16 @@ function Choices() {
             { path: '/source/appdata', size: '412 GB' },
             { path: '/source/photos', size: '1.84 TB' },
             { path: '/source/documents', size: '38 GB' },
+            { path: '/source/music', disabledReason: 'Already in plan Music. A folder belongs to one plan.' },
           ]}
         />
-        <Banner tone="info" title="Folder not listed?">
-          Mount it read-only under /source in your Compose file or Unraid template, then restart Rusticle. For example:{' '}
-          <code>/mnt/user/photos:/source/photos:ro</code>
-        </Banner>
+        <HowToMount title="Folder not listed?" />
+        <FolderPicker
+          label="Folders with a problem"
+          chosen={['/source/music']}
+          folders={[{ path: '/source/music', note: 'Not mounted now' }]}
+          error="/source/music goes through a link. Pick the folder that it leads to."
+        />
       </Part>
     </>
   )

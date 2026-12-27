@@ -4,7 +4,10 @@ services:
     image: ${RUSTICLE_IMAGE:-rusticle}
     # Everyone on your network can open the sign-in page. Never forward this port from the internet.
     ports: ["${RUSTICLE_PORT:-8080}:8080"]
-    volumes: ["config:/config"]
+    volumes:
+      - config:/config
+      # Mount each folder that you want to back up under /source, read-only. For example:
+      # - /mnt/user/photos:/source/photos:ro
     restart: unless-stopped
     mem_limit: 2g
     # Runs as root, but only to read every source file and restore ownership.

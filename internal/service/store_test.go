@@ -60,8 +60,8 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 
 	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 4 {
-		t.Errorf("database version = %d after start, want 4", v)
+	if v := schemaVersion(t, db); v != 5 {
+		t.Errorf("database version = %d after start, want 5", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)
@@ -96,7 +96,7 @@ func TestAConnectedInstallUpgradesIntoSavingTheKit(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	edit(t, filepath.Join(dir, "rusticle.db"), "DROP TABLE recovery_kit; PRAGMA user_version = 3")
+	edit(t, filepath.Join(dir, "rusticle.db"), "DROP TABLE unread_files; DROP TABLE runs; DROP TABLE plans; DROP TABLE recovery_kit; PRAGMA user_version = 3")
 	i = start(t, awsOptions(dir, aws))
 	i.send(t, "POST", "/api/session", body{"password": password})
 	if a := i.send(t, "GET", "/api/session", nil); a.State != "kit" {

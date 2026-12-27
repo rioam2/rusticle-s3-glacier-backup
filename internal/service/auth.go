@@ -143,11 +143,12 @@ func (s *Service) sessionToken(r *http.Request) string {
 	return c.Value
 }
 
-// signedInOnly guards the API. An open stream of live updates is not activity.
+// signedInOnly guards the API. Only actions are activity here, because pages also read by
+// themselves. They report through session that someone opened them.
 func (s *Service) signedInOnly(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := s.sessionToken(r)
-		if r.URL.Path != "/api/events" {
+		if r.Method != http.MethodGet {
 			s.sessions.keepAlive(token)
 		}
 		if signedIn, _ := s.sessions.check(token); !signedIn {
@@ -311,9 +312,17 @@ func (s *Service) attempt(w http.ResponseWriter, r *http.Request, check func() (
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, into any) bool {
+	return readJSONUpTo(w, r, into, 4096)
+}
+
+func readJSONUpTo(w http.ResponseWriter, r *http.Request, into any, size int64) bool {
 	http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(into) != nil {
-		refuse(w, http.StatusBadRequest, "the request could not be read")
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, size)).Decode(into); err != nil {
+		reason := "the request could not be read"
+		if tooLarge := new(http.MaxBytesError); errors.As(err, &tooLarge) {
+			reason = fmt.Sprintf("what you entered is too long, and can be at most %d KB", size>>10)
+		}
+		refuse(w, http.StatusBadRequest, reason)
 		return false
 	}
 	http.NewResponseController(w).SetReadDeadline(time.Time{}) // it would cancel requests that take longer

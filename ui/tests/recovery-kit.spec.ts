@@ -53,7 +53,7 @@ test('setup shows the repository password and ends once the kit is saved', async
   await button(page, 'Finish setup').click()
   await expect(heading(page)).toHaveText('Rusticle is ready')
   await expect(heading(page)).toBeFocused()
-  await expect(page.getByText('Create a plan')).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Create a plan' })).toHaveAttribute('href', '/plans/new')
   await expect(page.getByText('The other sections open when setup is finished.')).toHaveCount(0)
   await page.getByRole('link', { name: 'Settings' }).click()
   await expect(heading(page)).toHaveText('Settings')
