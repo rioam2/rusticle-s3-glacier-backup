@@ -8,6 +8,9 @@ services:
       - config:/config
       # Mount each folder that you want to back up under /source, read-only. For example:
       # - /mnt/user/photos:/source/photos:ro
+    environment:
+      # Plans run at the times of this zone. Set yours, such as Europe/Berlin.
+      TZ: ${TZ:-UTC}
     restart: unless-stopped
     mem_limit: 2g
     # Runs as root, but only to read every source file and restore ownership.

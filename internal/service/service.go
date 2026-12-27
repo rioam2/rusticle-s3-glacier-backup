@@ -136,6 +136,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	signedIn.HandleFunc("POST /api/recovery-kit", s.recoveryKit)
 	signedIn.HandleFunc("POST /api/recovery-kit/confirmation", s.confirmKit)
 	signedIn.HandleFunc("GET /api/sources", s.sources)
+	signedIn.HandleFunc("GET /api/sources/size", s.sourceSize)
 	signedIn.HandleFunc("GET /api/plans", s.plans)
 	signedIn.HandleFunc("POST /api/plans", s.createPlan)
 	signedIn.HandleFunc("PUT /api/plans/{id}", s.editPlan)
@@ -161,6 +162,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 			s.log.Fatalf("serve: %v", err)
 		}
 	}()
+	s.runs.Go(s.followSchedules)
 	return s, nil
 }
 
@@ -231,9 +233,9 @@ func (s *Service) state() map[string]any {
 	if title, problem := s.vault.exposure(); problem != "" {
 		attention = append(attention, attentionItem{title, problem})
 	}
-	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now().UTC(), "attention": attention, "running": []runningItem{}, "lastEnded": 0}
-	if running, lastEnded, err := s.db.runState(); err == nil {
-		body["running"], body["lastEnded"] = running, lastEnded
+	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now(), "attention": attention, "running": []runningItem{}, "queued": []int64{}, "lastEnded": 0}
+	if running, queued, lastEnded, err := s.db.runState(); err == nil {
+		body["running"], body["queued"], body["lastEnded"] = running, queued, lastEnded
 	}
 	if problem := s.check(); problem != "" {
 		body["status"], body["error"] = "unhealthy", problem

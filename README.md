@@ -1,6 +1,6 @@
 # Rusticle
 
-Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: you can set an admin password, connect it to AWS, save a recovery kit, and create plans whose backups you start by hand. It can't run them on a schedule or restore from its own pages yet; the recovery kit explains how to restore with rustic. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
+Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: you can set an admin password, connect it to AWS, save a recovery kit, and create plans that back up on their own schedules. It can't restore from its own pages yet; the recovery kit explains how to restore with rustic. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
 
 Rusticle is an independent project. It is not affiliated with, or endorsed by, the rustic project.
 
@@ -24,7 +24,9 @@ Then choose the admin password. The code changes with each start until then, and
 
 The next step connects Rusticle to AWS, which needs the [storage](#create-the-storage-on-aws) and a [backup key](#keys-and-the-settings-block). You can stop here and sign in again once you have them. The last step is to save the [recovery kit](#the-recovery-kit).
 
-To back something up, mount its folder read-only under `/source`, as the example in [compose.yaml](compose.yaml) shows, and start the container again. Then create a plan under Plans and run it. A folder can be in only one plan, and for now all plans use the same storage class.
+To back something up, mount its folder read-only under `/source`, as the example in [compose.yaml](compose.yaml) shows, and start the container again. Then create a plan under Plans. A folder can be in only one plan, and for now all plans use the same storage class.
+
+Plans run every night at 02:00 unless you choose another time or a day of the week. Schedules use the container's time zone, which is UTC unless you put `TZ=Europe/Berlin`, or your own zone, before the command or in a `.env` file. Backups run one at a time, so a plan whose time comes during another backup waits for it. A backup that was due while Rusticle was stopped isn't made up for yet.
 
 Rusticle never backs up its own config folder. It recognizes it by the file `.rusticle-config-folder`, so any folder that contains that file is skipped, including a copy of the config folder.
 

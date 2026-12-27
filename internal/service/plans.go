@@ -14,11 +14,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
-// planSettings is what the user chooses. A run keeps a copy of the ones it started with.
+// planSettings is what a run keeps a copy of when it starts.
 type planSettings struct {
 	Name         string `json:"name"`
 	Folders      list   `json:"folders"`
@@ -31,6 +32,19 @@ const settingsColumns = "name, folders, exclusions, storage_class"
 
 func (p *planSettings) columns() []any {
 	return []any{&p.Name, &p.Folders, &p.Exclusions, &p.StorageClass}
+}
+
+// planInput is everything the user chooses for a plan.
+type planInput struct {
+	planSettings
+	Schedule schedule `json:"schedule"`
+	Enabled  bool     `json:"enabled"`
+}
+
+const planColumns = settingsColumns + ", schedule_day, schedule_time, enabled"
+
+func (p *planInput) columns() []any {
+	return append(p.planSettings.columns(), &p.Schedule.Day, &p.Schedule.Time, &p.Enabled)
 }
 
 // list is stored as a JSON array.
@@ -51,9 +65,11 @@ func (l *list) Scan(value any) error {
 
 type plan struct {
 	ID int64 `json:"id"`
-	planSettings
-	LastSnapshotAt *int64 `json:"lastSnapshotAt"` // Unix seconds, NULL without a snapshot
-	Runs           []run  `json:"runs"`           // the latest ones, newest first
+	planInput
+	LastSnapshotAt *int64     `json:"lastSnapshotAt"` // Unix seconds, NULL without a snapshot
+	NextRunAt      *time.Time `json:"nextRunAt"`      // in the container's time zone, NULL if disabled
+	QueuedAt       *int64     `json:"queuedAt"`       // Unix seconds, NULL unless it waits for its turn
+	Runs           []run      `json:"runs"`           // the latest ones, newest first
 }
 
 // maxPlanSize limits what the form sends: long lists of folders and patterns.
@@ -71,6 +87,9 @@ func (s *Service) plans(w http.ResponseWriter, r *http.Request) {
 		if plans[n].Runs, err = s.db.runs("plan = ? ORDER BY id DESC LIMIT 10", plans[n].ID); err != nil {
 			s.fail(w, err)
 			return
+		}
+		if plans[n].Enabled {
+			plans[n].NextRunAt = new(plans[n].Schedule.next(s.now()))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"plans": plans})
@@ -113,6 +132,36 @@ func (s *Service) sources(w http.ResponseWriter, r *http.Request) {
 		folders = append(folders, f)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"folders": folders, "classes": classes})
+}
+
+// sourceSize adds up the files in some folders. It is what a first backup uploads at most, because
+// exclusions and compression make it less. It stops when the page no longer waits for it.
+func (s *Service) sourceSize(w http.ResponseWriter, r *http.Request) {
+	var bytes int64
+	for _, folder := range r.URL.Query()["folder"] {
+		if err := s.checkFolder(folder); err != nil {
+			refuse(w, http.StatusBadRequest, folder+" can't be measured")
+			return
+		}
+		filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
+			if r.Context().Err() != nil {
+				return fs.SkipAll
+			}
+			if err != nil {
+				return nil // it can't be backed up either
+			}
+			if entry.Name() == ownMarker {
+				return fs.SkipDir
+			}
+			if entry.Type().IsRegular() {
+				if info, err := entry.Info(); err == nil {
+					bytes += info.Size()
+				}
+			}
+			return nil
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"bytes": bytes})
 }
 
 func (s *Service) storageClasses() (classes []string, err error) {
@@ -188,7 +237,7 @@ type refusal struct {
 }
 
 // checkPlan tidies the settings and checks what doesn't depend on other plans. old is the plan before an edit.
-func (s *Service) checkPlan(p *planSettings, old *plan, classes []string) refusal {
+func (s *Service) checkPlan(p *planInput, old *plan, classes []string) refusal {
 	refused := refusal{Errors: map[string]string{}}
 	p.Name = strings.TrimSpace(p.Name)
 	switch {
@@ -230,6 +279,9 @@ func (s *Service) checkPlan(p *planSettings, old *plan, classes []string) refusa
 	if !slices.Contains(classes, p.StorageClass) {
 		refused.Errors["storageClass"] = "Choose a storage class."
 	}
+	if problem := p.Schedule.problem(); problem != "" {
+		refused.Errors["schedule"] = problem
+	}
 	return refused
 }
 
@@ -249,12 +301,8 @@ const (
 	kitFirst = "save the recovery kit first"
 )
 
-// savePlan creates a plan if id is 0.
+// savePlan creates a plan if id is 0. What the request leaves out keeps its value, or gets the default.
 func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
-	var in planSettings
-	if !readJSONUpTo(w, r, &in, maxPlanSize) {
-		return
-	}
 	confirmed, err := s.db.kitConfirmed()
 	if err != nil {
 		s.fail(w, err)
@@ -275,6 +323,7 @@ func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	var old *plan
+	in := planInput{Schedule: nightly, Enabled: true}
 	if id != 0 {
 		n := slices.IndexFunc(plans, func(p plan) bool { return p.ID == id })
 		if n < 0 {
@@ -282,6 +331,11 @@ func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
 			return
 		}
 		old = &plans[n]
+		in = old.planInput
+		in.Folders, in.Exclusions = slices.Clone(in.Folders), slices.Clone(in.Exclusions) // reading JSON writes into them
+	}
+	if !readJSONUpTo(w, r, &in, maxPlanSize) {
+		return
 	}
 	refused := s.checkPlan(&in, old, classes)
 	if len(refused.Errors) == 0 && refused.Missing == "" {
@@ -310,7 +364,7 @@ type querier interface {
 func (s *store) plans() ([]plan, error) { return readPlans(s) }
 
 func readPlans(q querier) ([]plan, error) {
-	rows, err := q.Query("SELECT id, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL), " + settingsColumns + " FROM plans ORDER BY id")
+	rows, err := q.Query("SELECT id, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL), (SELECT queued_at FROM queue WHERE plan = plans.id), " + planColumns + " FROM plans ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +372,7 @@ func readPlans(q querier) ([]plan, error) {
 	plans := []plan{}
 	for rows.Next() {
 		var p plan
-		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt}, p.columns()...)...); err != nil {
+		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt, &p.QueuedAt}, p.columns()...)...); err != nil {
 			return nil, err
 		}
 		plans = append(plans, p)
@@ -328,7 +382,7 @@ func readPlans(q querier) ([]plan, error) {
 
 // savePlan checks the settings against every other plan and saves them, as one step. It names
 // the field with a problem instead if they don't go together.
-func (s *store) savePlan(id int64, settings planSettings) (saved int64, field, problem string, err error) {
+func (s *store) savePlan(id int64, settings planInput) (saved int64, field, problem string, err error) {
 	tx, err := s.Begin()
 	if err != nil {
 		return 0, "", "", err
@@ -356,13 +410,18 @@ func (s *store) savePlan(id int64, settings planSettings) (saved int64, field, p
 	}
 	if id == 0 {
 		// Random, so that a plan never picks up the snapshots of an earlier install.
-		err = tx.QueryRow("INSERT INTO plans (label, "+settingsColumns+") VALUES (?, ?, ?, ?, ?) RETURNING id",
+		err = tx.QueryRow("INSERT INTO plans (label, "+planColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
 			append([]any{"plan-" + rand.Text()}, settings.columns()...)...).Scan(&saved)
 	} else {
-		_, err = tx.Exec("UPDATE plans SET ("+settingsColumns+") = (?, ?, ?, ?) WHERE id = ?", append(settings.columns(), id)...)
+		_, err = tx.Exec("UPDATE plans SET ("+planColumns+") = (?, ?, ?, ?, ?, ?, ?) WHERE id = ?", append(settings.columns(), id)...)
 	}
 	if err != nil {
 		return 0, "", "", err
+	}
+	if !settings.Enabled {
+		if _, err := tx.Exec("DELETE FROM queue WHERE plan = ?", id); err != nil {
+			return 0, "", "", err
+		}
 	}
 	return saved, "", "", tx.Commit()
 }

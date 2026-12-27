@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rioam2/rusticle-s3-glacier-backup/internal/service"
 )
@@ -21,9 +23,22 @@ type plan struct {
 	Folders      []string `json:"folders"`
 	Exclusions   []string `json:"exclusions"`
 	StorageClass string   `json:"storageClass"`
-	Runs         []run    `json:"runs,omitempty"`
+
+	// Left out, a new plan gets the default and an edited one keeps what it has.
+	Schedule *schedule `json:"schedule,omitempty"`
+	Enabled  *bool     `json:"enabled,omitempty"`
+
+	Runs      []run      `json:"runs,omitempty"`
+	QueuedAt  *int64     `json:"queuedAt,omitempty"`
+	NextRunAt *time.Time `json:"nextRunAt,omitempty"`
 
 	LastSnapshotAt *int64 `json:"lastSnapshotAt,omitempty"`
+}
+
+// schedule repeats weekly on a day, where 0 is Sunday, or every night without one.
+type schedule struct {
+	Day  *int   `json:"day"`
+	Time string `json:"time"`
 }
 
 type planAnswer struct {
@@ -176,6 +191,7 @@ func TestPlansThatCannotWorkAreRefused(t *testing.T) {
 	}
 	folder := func(paths ...string) plan { return valid(func(p *plan) { p.Folders = paths }) }
 	exclude := func(lines ...string) plan { return valid(func(p *plan) { p.Exclusions = lines }) }
+	at := func(day *int, time string) plan { return valid(func(p *plan) { p.Schedule = &schedule{day, time} }) }
 	for name, c := range map[string]struct {
 		plan        plan
 		field, want string
@@ -204,6 +220,10 @@ func TestPlansThatCannotWorkAreRefused(t *testing.T) {
 		"broken pattern":        {exclude("*.tmp", "[abc"), "exclusions", "Line 2 is not a valid pattern: [abc."},
 		"include pattern":       {exclude("", "!keep"), "exclusions", "Line 2"},
 		"pattern never applies": {exclude("media/cache"), "exclusions", "**/media/cache"},
+		"no time":               {at(nil, ""), "schedule", "Enter a time"},
+		"time that isn't one":   {at(nil, "24:00"), "schedule", "Enter a time"},
+		"time with seconds":     {at(nil, "02:00:30"), "schedule", "Enter a time"},
+		"day that isn't one":    {at(new(7), "02:00"), "schedule", "Choose a day"},
 	} {
 		var a planAnswer
 		if status := i.api(t, "POST", "/api/plans", c.plan, &a); status != 400 || !strings.Contains(a.Errors[c.field], c.want) || len(a.Errors) != 1 {
@@ -310,5 +330,38 @@ func TestAPlanThatIsTooLargeSaysSo(t *testing.T) {
 	large := plan{Name: "A", Folders: []string{filepath.Join(o.SourceDir, "a")}, Exclusions: []string{strings.Repeat("x", 70<<10)}, StorageClass: "GLACIER_IR"}
 	if status := i.api(t, "POST", "/api/plans", large, &a); status != 400 || !strings.Contains(a.Error, "at most 64 KB") {
 		t.Errorf("answer = %d %+v, want the limit", status, a)
+	}
+}
+
+func TestTheSizeOfAFirstUpload(t *testing.T) {
+	t.Parallel()
+	o := withSources(t, awsOptions(t.TempDir(), startStandIn(t)), "a/12", "a/deep/er/1", "b/x", "own/.rusticle-config-folder", "own/big")
+	in := func(name string) string { return filepath.Join(o.SourceDir, name) }
+	// Neither what a link leads to nor Rusticle's own folder is backed up.
+	if err := os.Symlink(in("b/x"), in("a/link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(in("own"), in("a/own")); err != nil {
+		t.Fatal(err)
+	}
+	i := ready(t, o)
+	size := func(folders ...string) (status int, bytes int) {
+		var out struct{ Bytes int }
+		status = i.api(t, "GET", "/api/sources/size?"+url.Values{"folder": folders}.Encode(), nil, &out)
+		return status, out.Bytes
+	}
+	files := func(names ...string) (total int) { // each holds its own path
+		for _, name := range names {
+			total += len(in(name))
+		}
+		return total
+	}
+	if status, got := size(in("a"), in("b")); status != 200 || got != files("a/12", "a/deep/er/1", "b/x") {
+		t.Errorf("size = %d, %d bytes, want %d", status, got, files("a/12", "a/deep/er/1", "b/x"))
+	}
+	for _, folder := range []string{"/etc", o.SourceDir, in("a/link"), in("gone")} {
+		if status, _ := size(folder); status != 400 {
+			t.Errorf("size of %s = %d, want a refusal", folder, status)
+		}
 	}
 }

@@ -6,6 +6,7 @@
 package main
 
 import (
+	"bufio"
 	"database/sql"
 	"fmt"
 	"io"
@@ -149,7 +150,7 @@ func TestComposeService(t *testing.T) {
 	project := fmt.Sprintf("rusticle-test-%d", time.Now().UnixNano())
 	compose := func(args ...string) string {
 		cmd := exec.Command("docker", append([]string{"compose", "-p", project}, args...)...)
-		cmd.Env = append(os.Environ(), "RUSTICLE_IMAGE="+image(t), "RUSTICLE_PORT=0")
+		cmd.Env = append(os.Environ(), "RUSTICLE_IMAGE="+image(t), "RUSTICLE_PORT=0", "TZ=Asia/Tokyo")
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("docker compose %s: %v", strings.Join(args, " "), err)
@@ -167,6 +168,16 @@ func TestComposeService(t *testing.T) {
 	client := claim(t, id, url)
 	if key := inside(t, id, "stat -c '%u %a' /config/encryption.key"); key != "0 600" {
 		t.Errorf("owner and mode of the encryption key = %s, want 0 600", key)
+	}
+
+	updates, err := client.Get(url + "/api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, err := bufio.NewReader(updates.Body).ReadString('\n')
+	updates.Body.Close()
+	if err != nil || !regexp.MustCompile(`"time":"[^"]+\+09:00"`).MatchString(update) {
+		t.Errorf("live update = %v, %s; want the time zone that was set", err, update)
 	}
 
 	status := inside(t, id, "cat /proc/1/status")
