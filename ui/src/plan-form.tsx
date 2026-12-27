@@ -3,10 +3,18 @@ import { Actions, Button, FolderPicker, Select, StorageClassChoice, TextField } 
 import { Details, Panel } from './data'
 import { Banner, ErrorSummary } from './feedback'
 import { sentence, size } from './format'
-import { classFacts, classOf, type ApiClass, type Plan, type PlanSettings, type Sources } from './plan-data'
+import {
+  beforeFirstUpload,
+  classFacts,
+  classOf,
+  type ApiClass,
+  type Plan,
+  type PlanSettings,
+  type Sources,
+} from './plan-data'
 import { Columns, Crumbs, HowToMount, LargeFirstUpload, NotFound, NotRead, Section, type PageProps } from './plans'
 import { usePlans, useSavePlan, useSources, useSourceSize } from './queries'
-import { days, firstRun, nightly, zoneNote } from './schedule'
+import { chosenTime, days, firstRun, nightly, zoneNote } from './schedule'
 import { NoAnswer } from './sign-in'
 import { storageClasses, StorageClassName, type StorageClass } from './status'
 
@@ -52,7 +60,8 @@ function Form({
   const [exclusions, setExclusions] = useState(plan?.exclusions.join('\n') ?? '')
   const [storageClass, setStorageClass] = useState(plan && classOf[plan.storageClass])
   const [schedule, setSchedule] = useState(plan?.schedule ?? nightly)
-  const { data: firstUpload, isError: notMeasured } = useSourceSize(plan ? [] : chosen)
+  const measured = !plan || beforeFirstUpload(plan)
+  const { data: firstUpload, isError: notMeasured } = useSourceSize(measured ? chosen : [])
   const [helpOpen, setHelpOpen] = useState(false)
   const settings: Partial<PlanSettings> = {
     name,
@@ -145,18 +154,11 @@ function Form({
             rows={[
               ['Back up', chosen.length ? chosen.join(', ') : 'Nothing yet'],
               ['To', storageClass ? <StorageClassName of={storageClass} /> : 'Not chosen yet'],
-              [
-                'When',
-                !schedule.time
-                  ? 'Not chosen yet'
-                  : schedule.day === null
-                    ? `Every night at ${schedule.time}`
-                    : `${days[schedule.day]}s at ${schedule.time}`,
-              ],
+              ['When', chosenTime(schedule)],
               ...(facts
                 ? (['Storage', 'Restore wait', 'Minimum charge'].map((f) => [f, facts[f]]) as [string, string][])
                 : []),
-              ...(!plan && chosen.length
+              ...(measured && chosen.length
                 ? ([
                     [
                       'First upload',

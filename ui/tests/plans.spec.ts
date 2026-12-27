@@ -162,6 +162,14 @@ test('a plan waits for the backup ahead of it, and says so', async ({ page, serv
   // The page follows the queue by itself.
   await expect(main(page).getByText('Succeeded', { exact: true })).toHaveCount(2, { timeout: 20_000 })
   await expect(button(page, 'Run now').last()).toBeEnabled()
+  // How long it waited stays with the run.
+  for (const path of ['/plans/2', '/runs/2']) {
+    await page.goto(service.url + path)
+    await expect(main(page).getByText(/, after \d+ s queued behind Photos$/)).toBeVisible()
+  }
+  await page.goto(service.url + '/runs/1')
+  await expect(main(page).getByText('Started', { exact: true })).toBeVisible()
+  await expect(main(page).getByText(/queued/)).toHaveCount(0)
 })
 
 test('a plan that joins the queue shows it without a reload', async ({ page, service }) => {
@@ -243,6 +251,17 @@ test('a plan is disabled and enabled again', async ({ page, service }) => {
   await button(page, 'Enable plan').click()
   await expect(page.getByRole('alert')).toContainText('Rusticle could not do this')
   await page.unroute('**/api/plans/1')
+  for (const [json, reason] of [
+    [{ error: 'save the recovery kit first' }, 'Save the recovery kit first.'],
+    [{ errors: { folders: 'That folder is already in plan Media.' } }, 'That folder is already in plan Media.'],
+    [{ missing: '/source/photos' }, '/source/photos is missing.'],
+  ] as const) {
+    await page.route('**/api/plans/1', (route) => route.fulfill({ status: 400, json }))
+    await button(page, 'Enable plan').click()
+    await expect(page.getByRole('alert')).toContainText('Could not enable the plan')
+    await expect(page.getByRole('alert')).toContainText(`${reason} Nothing was changed`)
+    await page.unroute('**/api/plans/1')
+  }
   await button(page, 'Enable plan').click()
   await expect(button(page, 'Run now')).toBeEnabled()
 })
@@ -251,6 +270,8 @@ test('a large first backup warns about what it holds up', async ({ page, service
   service.mount('photos', 'documents')
   await service.setUp(page)
   truncateSync(join(service.source, 'photos/file'), 1.84e12) // takes no space
+  let scans = 0
+  page.on('request', (r) => (scans += Number(r.url().includes('/api/sources/size'))))
   await page.goto(service.url + '/plans/new')
   await folder(page, 'documents').check()
   await expect(main(page).getByText('Up to 9 B. Other plans wait while it runs.')).toBeVisible()
@@ -258,6 +279,13 @@ test('a large first backup warns about what it holds up', async ({ page, service
   await expect(warning).toHaveCount(0)
   await folder(page, 'photos').check()
   await expect(warning).toContainText('about 1.8 TB')
+  // The service reads every file for this, so it is asked once for each choice.
+  expect(scans).toBe(2)
+  await folder(page, 'photos').uncheck()
+  await expect(warning).toHaveCount(0)
+  await folder(page, 'photos').check()
+  await expect(warning).toBeVisible()
+  expect(scans).toBe(2)
   for (const text of ['every other plan waits', '3.4 days', 'missed-backup alarm', 'run them first'])
     await expect(warning).toContainText(text)
 
@@ -269,12 +297,36 @@ test('a large first backup warns about what it holds up', async ({ page, service
   })
   await page.goto(service.url + '/plans/1')
   await expect(warning).toContainText('your 26-hour missed-backup window')
+  await page.goto(service.url + '/plans/1/edit')
+  await expect(warning).toContainText('about 1.8 TB')
+  // Once the upload has begun, measuring would only slow it down.
+  const release = holdBackups(service)
+  await page.request.post(service.url + '/api/plans/1/runs')
+  scans = 0
+  for (const path of ['/plans/1', '/plans/1/edit']) {
+    // The page asks for this at the same time as it would for the size.
+    await Promise.all([page.waitForResponse('**/api/connection'), page.goto(service.url + path)])
+    await expect(
+      main(page)
+        .getByText(/photos/)
+        .first(),
+    ).toBeVisible()
+  }
+  expect(scans).toBe(0)
   truncateSync(join(service.source, 'photos/file'), 10)
-  await backUp(page, service, 1)
-  truncateSync(join(service.source, 'photos/file'), 1.84e12)
+  release()
   await page.goto(service.url + '/plans/1')
-  await expect(main(page).getByText('Latest backup')).toBeVisible()
-  await expect(warning).toHaveCount(0) // only the first one uploads everything
+  await expect(main(page).getByText('Succeeded').first()).toBeVisible({ timeout: 20_000 })
+  truncateSync(join(service.source, 'photos/file'), 1.84e12)
+  for (const [path, shown] of [
+    ['/plans/1', 'Latest backup'],
+    ['/plans/1/edit', 'No changes yet.'],
+  ]) {
+    await page.goto(service.url + path)
+    await expect(main(page).getByText(shown)).toBeVisible()
+    await expect(warning).toHaveCount(0) // only the first one uploads everything
+  }
+  expect(scans).toBe(0)
 })
 
 test('a failed run says what happened and what to do', async ({ page, service }) => {

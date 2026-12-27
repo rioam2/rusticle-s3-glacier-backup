@@ -4,7 +4,7 @@ import { Actions, Button, Switch } from './controls'
 import { Details, EmptyState, Panel, Progress, Row, Table } from './data'
 import { Banner } from './feedback'
 import { count, duration, sentence, size, when } from './format'
-import { classFacts, classOf, runningRun, type Plan, type Run } from './plan-data'
+import { beforeFirstUpload, classFacts, classOf, planStatus, runningRun, type Plan, type Run } from './plan-data'
 import { useConnection, usePlans, useRun, useSetEnabled, useSourceSize, useSources, useStartRun } from './queries'
 import { saveFile } from './save-file'
 import { everyTime, nextRun, scheduleName, whenThere, zoneNote } from './schedule'
@@ -45,36 +45,40 @@ function useRunNow(onSessionEnd: () => void) {
 
 /** Enables or disables a plan, and says so if that failed. */
 function useEnabled(onSessionEnd: () => void) {
-  const { mutate, isError, isPending, variables } = useSetEnabled(onSessionEnd)
-  return { set: mutate, changing: isPending ? variables : undefined, problem: isError && <NoAnswer /> }
+  const { mutate, data, isError, isPending, variables } = useSetEnabled(onSessionEnd)
+  return {
+    set: mutate,
+    changing: isPending ? variables : undefined,
+    problem: isError ? (
+      <NoAnswer />
+    ) : (
+      data && (
+        <Banner tone="danger" title={`Could not ${variables!.enabled ? 'enable' : 'disable'} the plan`} takeFocus>
+          {data} Nothing was changed, and your stored backups are not affected.
+        </Banner>
+      )
+    ),
+  }
 }
 
-const isRunning = (plan: Plan) => plan.runs[0]?.result === 'running'
-
 /** Why a plan can't be started now. */
-const busyReason = (plan: Plan, running?: Run) =>
-  isRunning(plan)
-    ? 'Already running.'
-    : plan.queuedAt
-      ? `Already queued${running ? ` behind the ${running.settings.name} backup` : ''}. It starts by itself.`
-      : plan.enabled
-        ? undefined
-        : 'Run now is off while the plan is disabled. Enable it first.'
+function busyReason(plan: Plan, running?: Run) {
+  switch (planStatus(plan)) {
+    case 'running':
+      return 'Already running.'
+    case 'queued':
+      return `Already queued${running ? ` behind the ${running.settings.name} backup` : ''}. It starts by itself.`
+    case 'disabled':
+      return 'Run now is off while the plan is disabled. Enable it first.'
+  }
+}
 
-/** What the plan does now, or else how its last run ended. */
-const PlanStatus = ({ plan }: { plan: Plan }) => (
-  <StatusChip
-    status={
-      isRunning(plan)
-        ? 'running'
-        : plan.queuedAt
-          ? 'queued'
-          : plan.enabled
-            ? (plan.runs[0]?.result ?? 'noBackupYet')
-            : 'disabled'
-    }
-  />
-)
+/** When a run started, and how long its plan waited for that. */
+const startOf = ({ startedAt, queuedAt, queuedBehind }: Run) =>
+  when(startedAt * 1000) +
+  (queuedAt && startedAt > queuedAt
+    ? `, after ${duration(startedAt - queuedAt)} queued${queuedBehind && ` behind ${queuedBehind}`}`
+    : '')
 
 /** From here on, a first upload is worth a warning: about 4 hours at 50 Mbit/s. */
 const largeUpload = 100e9
@@ -173,17 +177,20 @@ const waiting = (running?: Run) =>
     ? `Waiting for the ${running.settings.name} backup to finish. It starts by itself, no need to press anything.`
     : 'It starts in a moment.'
 
-function lastResult(plan: Plan, running?: Run) {
+/** The line under a plan in the list. */
+function statusLine(plan: Plan, running?: Run) {
   const [run] = plan.runs
   const last = plan.lastSnapshotAt ? ` The last good backup ended ${when(plan.lastSnapshotAt * 1000)}.` : ''
-  if (plan.queuedAt) return { text: waiting(running) }
-  if (!plan.enabled && !isRunning(plan))
-    return {
-      text: `Disabled. No new backups until you enable it.${last || ' Nothing is stored for it yet.'}`,
-      look: 'font-semibold text-warn',
-    }
-  if (!run) return { text: `The first backup has not run. Run it now, or it starts ${whenThere(plan.nextRunAt!)}.` }
-  switch (run.result) {
+  switch (planStatus(plan)) {
+    case 'queued':
+      return { text: waiting(running) }
+    case 'disabled':
+      return {
+        text: `Disabled. No new backups until you enable it.${last || ' Nothing is stored for it yet.'}`,
+        look: 'font-semibold text-warn',
+      }
+    case 'noBackupYet':
+      return { text: `The first backup has not run. Run it now, or it starts ${whenThere(plan.nextRunAt!)}.` }
     case 'running':
       return { text: `Backing up now. Started ${when(run.startedAt * 1000)}.${last}` }
     case 'succeeded':
@@ -238,8 +245,8 @@ export function Plans({ now, onSessionEnd }: PageProps) {
       {!!plans?.length && (
         <ul class="border-line desktop:rounded-control desktop:border desktop:bg-surface">
           {plans.map((plan) => {
-            const { text, look = 'text-muted' } = lastResult(plan, running)
-            const off = !plan.enabled && !isRunning(plan)
+            const { text, look = 'text-muted' } = statusLine(plan, running)
+            const status = planStatus(plan)
             return (
               <li
                 key={plan.id}
@@ -255,7 +262,7 @@ export function Plans({ now, onSessionEnd }: PageProps) {
                         {plan.name}
                       </a>
                     </h2>
-                    <PlanStatus plan={plan} />
+                    <StatusChip status={status} />
                   </div>
                   {plan.folders.map((f) => (
                     <p key={f} class="type-data wrap-anywhere text-muted">
@@ -270,15 +277,15 @@ export function Plans({ now, onSessionEnd }: PageProps) {
                 <div class="desktop:pt-2.5">
                   <p>{scheduleName(plan.schedule)}</p>
                   <p class="text-muted">
-                    {plan.queuedAt
-                      ? `Queued since ${when(plan.queuedAt * 1000)}`
+                    {status === 'queued'
+                      ? `Queued since ${when(plan.queuedAt! * 1000)}`
                       : plan.nextRunAt
                         ? `Next ${nextRun(plan.nextRunAt, now)}`
                         : 'Will not run'}
                   </p>
                 </div>
                 <div class="flex flex-col gap-1 [&_button]:w-full">
-                  {off ? (
+                  {status === 'disabled' ? (
                     <Button
                       icon="play"
                       busy={enabled.changing?.plan === plan.id}
@@ -336,7 +343,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
   const { data: sources } = useSources()
   const [helpOpen, setHelpOpen] = useState(false)
   const plan = plans?.find((p) => p.id === id)
-  const { data: firstUpload } = useSourceSize(plan?.enabled && !plan.lastSnapshotAt ? plan.folders : [])
+  const { data: firstUpload } = useSourceSize(plan?.enabled && beforeFirstUpload(plan) ? plan.folders : [])
   if (!plan) {
     if (plans) return <NotFound what="plan" />
     return (
@@ -384,7 +391,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
       <Crumbs here={plan.name} />
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{plan.name}</h1>
-        <PlanStatus plan={plan} />
+        <StatusChip status={planStatus(plan)} />
       </div>
       <p class="type-lead wrap-anywhere text-muted">
         Backs up {plan.folders.join(', ')} {everyTime(plan.schedule)} to {storageClasses[storageClass].name}
@@ -449,7 +456,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
                       {latest.endedAt && `in ${duration(latest.endedAt - latest.startedAt)}`}
                     </span>,
                   ],
-                  ['Started', when(latest.startedAt * 1000)],
+                  ['Started', startOf(latest)],
                   ...(latest.snapshot
                     ? ([
                         ['Added', size(latest.added)],
@@ -646,7 +653,7 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
         )}
         <Details
           rows={[
-            ['Started', started],
+            ['Started', startOf(run)],
             ...(endedAt
               ? ([['Finished', `${when(endedAt * 1000)}, took ${duration(endedAt - startedAt)}`]] as [string, string][])
               : []),

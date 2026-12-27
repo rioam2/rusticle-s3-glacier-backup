@@ -15,6 +15,10 @@ export const scheduleName = ({ day, time }: Schedule) =>
 /** Fits after "Backs up a folder". */
 export const everyTime = ({ day, time }: Schedule) => `every ${day === null ? 'night' : days[day]} at ${time}`
 
+/** Stands alone, for a choice that may not be complete. */
+export const chosenTime = ({ day, time }: Schedule) =>
+  !time ? 'Not chosen yet' : day === null ? `Every night at ${time}` : `${days[day]}s at ${time}`
+
 /** When a plan runs next, on the container's clock. */
 export const whenThere = (time: string) => when(clock(time), 'UTC')
 

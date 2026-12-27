@@ -14,6 +14,10 @@ export type Run = {
   plan: number
   /** The plan's when the run started. */
   settings: RunSettings
+  /** When its plan joined the queue. Null for runs from before the queue. */
+  queuedAt: number | null
+  /** The one backup that it waited for. Empty if it didn't wait, or for several. */
+  queuedBehind: string
   startedAt: number
   /** Also null if Rusticle stopped during the run. */
   endedAt: number | null
@@ -76,6 +80,20 @@ export const classFacts: Record<StorageClass, [string, string][]> = {
     ['Suits', 'Photos and old archives'],
   ],
 }
+
+/** What a plan does now, or else how its last run ended. */
+export const planStatus = (plan: Plan): Status =>
+  plan.runs[0]?.result === 'running'
+    ? 'running'
+    : plan.queuedAt
+      ? 'queued'
+      : plan.enabled
+        ? (plan.runs[0]?.result ?? 'noBackupYet')
+        : 'disabled'
+
+/** Whether a plan still has everything to upload, and has not begun. */
+export const beforeFirstUpload = (plan: Plan) =>
+  !plan.lastSnapshotAt && !['running', 'queued'].includes(planStatus(plan))
 
 /** A run that has not ended. The service allows one. */
 export const runningRun = (plans: Plan[]) => plans.map((p) => p.runs[0]).find((r) => r?.result === 'running')

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/preact-query'
 import { useState } from 'preact/hooks'
 import type { CheckItem } from './data'
+import { sentence } from './format'
 import type { Plan, PlanAnswer, PlanSettings, Run, Sources } from './plan-data'
 
 async function read<T>(path: string): Promise<T | null> {
@@ -10,7 +11,7 @@ async function read<T>(path: string): Promise<T | null> {
   return res.json()
 }
 
-/** Everything that changes when a run starts or ends. */
+/** Everything that changes when a run starts or ends, or when a plan joins or leaves the queue. */
 export const runsKey = ['runs']
 const plansKey = [...runsKey, 'plans']
 export const usePlans = () =>
@@ -20,7 +21,7 @@ const sourcesKey = ['sources']
 export const useSources = () =>
   useQuery({ queryKey: sourcesKey, queryFn: () => read<Sources>('/api/sources').then((a) => a!) })
 
-/** The bytes in some folders. The service reads all of them for it, so it is asked once for each choice. */
+/** The bytes in some folders. The service reads all of them for it, so it is asked once for each choice while the page is open. */
 export const useSourceSize = (folders: string[]) =>
   useQuery({
     queryKey: ['size', ...folders],
@@ -32,6 +33,7 @@ export const useSourceSize = (folders: string[]) =>
     },
     enabled: folders.length > 0,
     staleTime: Infinity,
+    gcTime: Infinity,
   })
 
 /** Starts a run and opens its page, or the plan's if it has to wait. The answer is why the service refused, if it did. */
@@ -57,17 +59,21 @@ export function useStartRun(onSessionEnd: () => void) {
   })
 }
 
+/** Enables or disables a plan. The answer is why the service refused, if it did. */
 export function useSetEnabled(onSessionEnd: () => void) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ plan, enabled }: { plan: number; enabled: boolean }) => {
+    mutationFn: async ({ plan, enabled }: { plan: number; enabled: boolean }): Promise<string | undefined> => {
       const res = await fetch(`/api/plans/${plan}`, {
         method: 'PUT',
         body: JSON.stringify({ enabled }),
         signal: AbortSignal.timeout(10_000),
       })
-      if (res.status === 401) onSessionEnd()
-      else if (!res.ok) throw new Error(`enable the plan: ${res.status}`)
+      if (res.status === 401) return onSessionEnd() as undefined
+      if (res.status === 500) throw new Error(`enable the plan: ${res.status}`)
+      if (res.ok) return
+      const { error, errors = {}, missing }: PlanAnswer = await res.json()
+      return error ? sentence(error) : missing ? `${missing} is missing.` : Object.values(errors).join(' ')
     },
     // Returned, so that the switch shows the choice until the plan is read again.
     onSettled: () => queryClient.invalidateQueries({ queryKey: plansKey }),
