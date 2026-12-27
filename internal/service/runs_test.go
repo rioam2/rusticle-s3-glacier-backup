@@ -23,15 +23,17 @@ type run struct {
 	Settings plan
 	Result   string
 
-	StartedAt int64
-	EndedAt   *int64
-	Problem   *struct{ Title, Text string }
-	Snapshot  string
-	Files     int
-	Changed   int
-	Added     int64
-	Unread    int
-	Output    string
+	QueuedAt, StartedAt int64
+	QueuedBehind        string
+
+	EndedAt  *int64
+	Problem  *struct{ Title, Text string }
+	Snapshot string
+	Files    int
+	Changed  int
+	Added    int64
+	Unread   int
+	Output   string
 	// Only when one run is read.
 	UnreadFiles []struct{ Path, Reason string }
 }

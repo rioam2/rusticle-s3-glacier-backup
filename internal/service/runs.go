@@ -13,19 +13,22 @@ import (
 
 // run is one backup. Times are in Unix seconds.
 type run struct {
-	ID       int64          `json:"id"`
-	Plan     int64          `json:"plan"`
-	Settings runSettings    `json:"settings"` // the plan's when the run started
-	Started  int64          `json:"startedAt"`
-	Ended    *int64         `json:"endedAt"`
-	Result   string         `json:"result"` // running, succeeded, succeededWithWarnings, failed or interrupted
-	Problem  *attentionItem `json:"problem"`
-	Snapshot string         `json:"snapshot"`
-	Files    int64          `json:"files"`
-	Changed  int64          `json:"changed"`
-	Added    int64          `json:"added"`
-	Unread   int            `json:"unread"`
-	Output   string         `json:"output"`
+	ID       int64       `json:"id"`
+	Plan     int64       `json:"plan"`
+	Settings runSettings `json:"settings"` // the plan's when the run started
+	Queued   *int64      `json:"queuedAt"` // null for runs from before the queue
+	Started  int64       `json:"startedAt"`
+	// The one backup that the plan waited for. Empty if it didn't wait, or for several.
+	QueuedBehind string         `json:"queuedBehind"`
+	Ended        *int64         `json:"endedAt"`
+	Result       string         `json:"result"` // running, succeeded, succeededWithWarnings, failed or interrupted
+	Problem      *attentionItem `json:"problem"`
+	Snapshot     string         `json:"snapshot"`
+	Files        int64          `json:"files"`
+	Changed      int64          `json:"changed"`
+	Added        int64          `json:"added"`
+	Unread       int            `json:"unread"`
+	Output       string         `json:"output"`
 	// Only when one run is read.
 	UnreadFiles []unreadFile `json:"unreadFiles,omitempty"`
 }
@@ -67,7 +70,7 @@ func (s *Service) startRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	started, added, err := s.startNext(plan)
+	started, refused, err := s.startNext(plan)
 	switch {
 	case err == errStopping:
 		refuse(w, http.StatusServiceUnavailable, err.Error())
@@ -75,51 +78,28 @@ func (s *Service) startRun(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 	case started != nil && started.Plan == plan:
 		writeJSON(w, http.StatusCreated, map[string]int64{"id": started.ID})
-	case added:
+	case refused == noPlan:
+		refuse(w, http.StatusNotFound, refused)
+	case refused != "":
+		refuse(w, http.StatusConflict, refused)
+	default:
 		writeJSON(w, http.StatusAccepted, struct{}{})
-	default:
-		s.refuseRun(w, plan)
-	}
-}
-
-// refuseRun says why a plan was not added to the queue.
-func (s *Service) refuseRun(w http.ResponseWriter, id int64) {
-	plans, err := s.db.plans()
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	running, err := s.db.running()
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	n := slices.IndexFunc(plans, func(p plan) bool { return p.ID == id })
-	switch {
-	case n < 0:
-		refuse(w, http.StatusNotFound, noPlan)
-	case !plans[n].Enabled:
-		refuse(w, http.StatusConflict, "the plan is disabled, so enable it first")
-	case plans[n].QueuedAt != nil && len(running) > 0:
-		refuse(w, http.StatusConflict, fmt.Sprintf("the plan is already queued behind the %s backup, and starts by itself", running[0].Name))
-	default:
-		refuse(w, http.StatusConflict, "a backup of this plan is already running")
 	}
 }
 
 var errStopping = errors.New("Rusticle is stopping")
 
 // startNext adds plans to the queue, then starts the first one in it unless a backup is running.
-// Every backup starts here, because rustic has no locks of its own. added says whether a plan joined
-// the queue: one that is disabled, waits or runs already doesn't.
-func (s *Service) startNext(add ...int64) (started *startedRun, added bool, err error) {
+// Every backup starts here, because rustic has no locks of its own. refused says why the last of the
+// plans didn't join the queue, if it didn't.
+func (s *Service) startNext(add ...int64) (started *startedRun, refused string, err error) {
 	// Closing waits for the runs, so none may start after it began to wait.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.runsContext.Err() != nil {
-		return nil, false, errStopping
+		return nil, "", errStopping
 	}
-	started, added, err = s.db.startNext(s.now().Unix(), add)
+	started, refused, err = s.db.startNext(s.now().Unix(), add)
 	if started != nil {
 		s.runs.Go(func() {
 			s.backUp(s.runsContext, *started)
@@ -128,7 +108,7 @@ func (s *Service) startNext(add ...int64) (started *startedRun, added bool, err 
 			}
 		})
 	}
-	return started, added, err
+	return started, refused, err
 }
 
 // startedRun is what a backup needs to know. Edits to the plan don't reach it.
@@ -207,48 +187,62 @@ func (s *Service) makeBackup(ctx context.Context, r startedRun) (backupResult, e
 
 // startNext adds plans to the queue. If nothing is running, it then takes the first one out and
 // records a run with that plan's current settings.
-func (s *store) startNext(at int64, add []int64) (started *startedRun, added bool, err error) {
+func (s *store) startNext(at int64, add []int64) (started *startedRun, refused string, err error) {
 	tx, err := s.Begin()
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	defer tx.Rollback()
 	for _, plan := range add {
-		res, err := tx.Exec(`INSERT INTO queue (plan, queued_at) SELECT id, ? FROM plans
-			WHERE id = ? AND enabled AND NOT EXISTS (SELECT * FROM runs WHERE plan = plans.id AND result = 'running')
-			ON CONFLICT DO NOTHING`, at, plan)
-		if err != nil {
-			return nil, false, err
-		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			added = true
+		var enabled, queued, running bool
+		var ahead sql.NullString
+		err := tx.QueryRow(`SELECT enabled, EXISTS (SELECT * FROM queue WHERE plan = plans.id), EXISTS (SELECT * FROM runs WHERE plan = plans.id AND result = 'running'),
+			(SELECT name FROM runs WHERE result = 'running') FROM plans WHERE id = ?`, plan).Scan(&enabled, &queued, &running, &ahead)
+		refused = ""
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			refused = noPlan
+		case err != nil:
+			return nil, "", err
+		case running:
+			refused = "a backup of this plan is already running"
+		case !enabled:
+			refused = "the plan is disabled, so enable it first"
+		case queued && ahead.Valid:
+			refused = fmt.Sprintf("the plan is already queued behind the %s backup, and starts by itself", ahead.String)
+		case queued:
+			refused = "the plan is already queued, and starts by itself"
+		default:
+			if _, err := tx.Exec("INSERT INTO queue (plan, queued_at) VALUES (?, ?)", plan, at); err != nil {
+				return nil, "", err
+			}
 		}
 	}
 	r := startedRun{}
-	err = tx.QueryRow("SELECT plan, label, " + runSettingsColumns + " FROM queue JOIN plans ON plans.id = plan WHERE NOT EXISTS (SELECT * FROM runs WHERE result = 'running') ORDER BY position LIMIT 1").
-		Scan(append([]any{&r.Plan, &r.label}, r.Settings.columns()...)...)
+	err = tx.QueryRow("SELECT plan, queued_at, label, " + runSettingsColumns + " FROM queue JOIN plans ON plans.id = plan WHERE NOT EXISTS (SELECT * FROM runs WHERE result = 'running') ORDER BY position LIMIT 1").
+		Scan(append([]any{&r.Plan, &r.Queued, &r.label}, r.Settings.columns()...)...)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, added, tx.Commit()
+		return nil, refused, tx.Commit()
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	err = tx.QueryRow("SELECT NOT EXISTS (SELECT * FROM runs WHERE snapshot IS NOT NULL AND storage_class = ?)", r.Settings.StorageClass).Scan(&r.first)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
-	err = tx.QueryRow("INSERT INTO runs (plan, started_at, result, "+runSettingsColumns+") VALUES (?, ?, 'running', ?, ?, ?, ?) RETURNING id",
-		append([]any{r.Plan, at}, r.Settings.columns()...)...).Scan(&r.ID)
+	err = tx.QueryRow("INSERT INTO runs (plan, queued_at, started_at, result, "+runSettingsColumns+") VALUES (?, ?, ?, 'running', ?, ?, ?, ?) RETURNING id",
+		append([]any{r.Plan, r.Queued, at}, r.Settings.columns()...)...).Scan(&r.ID)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	if _, err := tx.Exec("DELETE FROM queue WHERE plan = ?", r.Plan); err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
-	return &r, added, nil
+	return &r, refused, nil
 }
 
 func (s *store) endRun(id int64, result string, at int64, b backupResult) error {
@@ -329,7 +323,10 @@ func (s *store) running() ([]runningItem, error) {
 
 // runs reads the runs that match a condition.
 func (s *store) runs(where string, args ...any) ([]run, error) {
-	rows, err := s.Query("SELECT id, plan, started_at, ended_at, result, problem_title, problem_text, coalesce(snapshot, ''), files, changed, added, unread, output, "+runSettingsColumns+" FROM runs WHERE "+where, args...)
+	// Only a backup that ran when the plan joined the queue, with none after it, was all that it waited for.
+	const behind = `coalesce((SELECT name FROM runs AS ahead WHERE ahead.id = (SELECT max(id) FROM runs AS earlier WHERE earlier.id < runs.id)
+		AND ahead.started_at <= runs.queued_at AND runs.queued_at <= ahead.ended_at AND runs.queued_at < runs.started_at), '')`
+	rows, err := s.Query("SELECT id, plan, queued_at, "+behind+", started_at, ended_at, result, problem_title, problem_text, coalesce(snapshot, ''), files, changed, added, unread, output, "+runSettingsColumns+" FROM runs WHERE "+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +335,7 @@ func (s *store) runs(where string, args ...any) ([]run, error) {
 	for rows.Next() {
 		var r run
 		var title, text sql.NullString
-		if err := rows.Scan(append([]any{&r.ID, &r.Plan, &r.Started, &r.Ended, &r.Result, &title, &text, &r.Snapshot,
+		if err := rows.Scan(append([]any{&r.ID, &r.Plan, &r.Queued, &r.QueuedBehind, &r.Started, &r.Ended, &r.Result, &title, &text, &r.Snapshot,
 			&r.Files, &r.Changed, &r.Added, &r.Unread, &r.Output}, r.Settings.columns()...)...); err != nil {
 			return nil, err
 		}

@@ -3,6 +3,8 @@ ALTER TABLE plans ADD COLUMN schedule_day INTEGER CHECK (schedule_day BETWEEN 0 
 ALTER TABLE plans ADD COLUMN schedule_time TEXT NOT NULL DEFAULT '02:00' CHECK (schedule_time GLOB '[0-2][0-9]:[0-5][0-9]'); -- in the container's time zone
 ALTER TABLE plans ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1));
 
+ALTER TABLE runs ADD COLUMN queued_at INTEGER; -- Unix seconds, NULL for runs from before the queue
+
 CREATE TABLE queue (
   position INTEGER PRIMARY KEY, -- the lowest one runs next
   plan INTEGER NOT NULL UNIQUE REFERENCES plans (id), -- so a plan never waits twice

@@ -31,6 +31,7 @@ func TestPlansFromBeforeSchedulesBecomeNightly(t *testing.T) {
 	}
 	edit(t, filepath.Join(dir, "rusticle.db"), `DROP TRIGGER keep_running_plans; DROP TRIGGER deleted_plans_leave_queue; DROP TABLE queue;
 		ALTER TABLE plans DROP COLUMN schedule_day; ALTER TABLE plans DROP COLUMN schedule_time; ALTER TABLE plans DROP COLUMN enabled;
+		ALTER TABLE runs DROP COLUMN queued_at;
 		PRAGMA user_version = 5`)
 	i = start(t, o)
 	i.send(t, "POST", "/api/session", body{"password": password})
@@ -137,6 +138,42 @@ func TestTheQueueKeepsItsOrderAndSurvivesARestart(t *testing.T) {
 	}
 }
 
+func TestARunRecordsHowLongItsPlanWaited(t *testing.T) {
+	t.Parallel()
+	c := newClock()
+	_, l, i, s := installed(t, t.TempDir(), c, wait, "ABC")
+	defer s.Close()
+	release := l.hold(t)
+	defer release()
+	i.startRun(t, 1)
+	i.edit(t, 1, map[string]string{"name": "Renamed"})
+	i.queue(t, 2)
+	i.queue(t, 3)
+	i.advance(t, c, 14*time.Minute)
+	release()
+	waitFor(t, "the last run", func() bool { return i.api(t, "GET", "/api/runs/3", nil, nil) == 200 })
+	i.finish(t, 3)
+	for id, want := range map[int64]struct {
+		waited int64
+		behind string
+	}{
+		1: {0, ""},
+		2: {14 * 60, "A"}, // as the backup ahead of it was called
+		3: {14 * 60, ""},  // two backups were ahead of it, so one name would not be the whole truth
+	} {
+		if r := i.run(t, id); r.StartedAt-r.QueuedAt != want.waited || r.QueuedBehind != want.behind {
+			t.Errorf("run %d waited %d s behind %q, want %+v", id, r.StartedAt-r.QueuedAt, r.QueuedBehind, want)
+		}
+	}
+	if r := i.plans(t)[1].Runs[0]; r.StartedAt-r.QueuedAt != 14*60 || r.QueuedBehind != "A" {
+		t.Errorf("run of the plan = %+v, want the same", r)
+	}
+	i.backUp(t, 1)
+	if r := i.run(t, 4); r.StartedAt != r.QueuedAt || r.QueuedBehind != "" {
+		t.Errorf("run that did not wait = %+v", r)
+	}
+}
+
 func TestADisabledPlanLeavesTheQueueAndDoesNotRun(t *testing.T) {
 	t.Parallel()
 	_, l, i, s := installed(t, t.TempDir(), newClock(), wait, "AB")
@@ -148,6 +185,12 @@ func TestADisabledPlanLeavesTheQueueAndDoesNotRun(t *testing.T) {
 	for _, plan := range []string{"1", "2"} {
 		if status := i.api(t, "PUT", "/api/plans/"+plan, map[string]bool{"enabled": false}, nil); status != 204 {
 			t.Fatalf("disable = %d", status)
+		}
+	}
+	for plan, want := range map[string]string{"1": "a backup of this plan is already running", "2": "the plan is disabled, so enable it first", "9": "there is no such plan"} {
+		var a planAnswer
+		if i.api(t, "POST", "/api/plans/"+plan+"/runs", nil, &a); a.Error != want {
+			t.Errorf("run plan %s = %q, want %q", plan, a.Error, want)
 		}
 	}
 	release()
