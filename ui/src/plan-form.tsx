@@ -1,34 +1,13 @@
-import { useMutation, useQueryClient } from '@tanstack/preact-query'
 import { useState } from 'preact/hooks'
 import { Actions, Button, FolderPicker, StorageClassChoice, TextField } from './controls'
 import { Details, Panel } from './data'
 import { Banner, ErrorSummary } from './feedback'
 import { sentence } from './format'
-import {
-  classFacts,
-  classOf,
-  plansKey,
-  sourcesKey,
-  startRun,
-  usePlans,
-  useSources,
-  type ApiClass,
-  type Plan,
-  type PlanSettings,
-  type Sources,
-} from './plan-data'
+import { classFacts, classOf, type ApiClass, type Plan, type PlanSettings, type Sources } from './plan-data'
 import { Columns, Crumbs, HowToMount, NotFound, NotRead, Section, type PageProps } from './plans'
+import { usePlans, useSavePlan, useSources } from './queries'
 import { NoAnswer } from './sign-in'
 import { storageClasses, StorageClassName, type StorageClass } from './status'
-
-type Field = 'name' | 'folders' | 'exclusions' | 'storageClass'
-type Answer = {
-  errors?: Partial<Record<Field, string>>
-  missing?: string
-  error?: string
-  /** reason is empty if the service did not say. */
-  notStarted?: { plan: number; reason: string }
-}
 
 const apiClasses = Object.entries(classOf) as [ApiClass, StorageClass][]
 
@@ -61,7 +40,6 @@ export function PlanForm({ id, onSessionEnd }: PageProps & { id?: number }) {
 const list = (words: string[]) => words.join(', ').replace(/, ([^,]*)$/, ' and $1')
 
 function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan; plans: Plan[]; sources: Sources }) {
-  const queryClient = useQueryClient()
   const [name, setName] = useState(plan?.name ?? '')
   const [chosen, setChosen] = useState(plan?.folders ?? [])
   const [exclusions, setExclusions] = useState(plan?.exclusions.join('\n') ?? '')
@@ -74,34 +52,7 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
     storageClass: apiClasses.find(([, c]) => c === storageClass)?.[0],
   }
 
-  const save = useMutation({
-    mutationFn: async (run: boolean): Promise<Answer> => {
-      const res = await fetch(plan ? `/api/plans/${plan.id}` : '/api/plans', {
-        method: plan ? 'PUT' : 'POST',
-        body: JSON.stringify(settings),
-        signal: AbortSignal.timeout(15_000),
-      })
-      if (res.status === 401) {
-        onSessionEnd()
-        return {}
-      }
-      if (res.status === 500) throw new Error(`save the plan: ${res.status}`)
-      if (!res.ok) return res.json()
-      const saved = plan?.id ?? (await res.json()).id
-      if (run) {
-        // The plan exists from here on, so whatever happens, it must not be created again.
-        const reason = await startRun(saved, onSessionEnd).catch(() => '')
-        return reason !== undefined ? { notStarted: { plan: saved, reason } } : {}
-      }
-      location.href = `/plans/${saved}`
-      return {}
-    },
-    onSettled: () => {
-      // Another tab may have used a folder or the name. The form keeps what was typed.
-      queryClient.invalidateQueries({ queryKey: plansKey })
-      queryClient.invalidateQueries({ queryKey: sourcesKey })
-    },
-  })
+  const save = useSavePlan(settings, onSessionEnd, plan?.id)
   const { errors = {}, missing, error, notStarted } = save.data ?? {}
 
   if (notStarted)
@@ -159,7 +110,7 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
     ),
   ) as Partial<Record<StorageClass, string>>
   const facts = storageClass && Object.fromEntries(classFacts[storageClass])
-  const fields: [Field, string][] = [
+  const fields: [keyof PlanSettings, string][] = [
     ['name', 'plan-name'],
     ['folders', 'plan-folders'],
     ['exclusions', 'plan-exclusions'],

@@ -9,6 +9,7 @@ import { duration } from './format'
 import { useLive } from './live'
 import { PlanForm } from './plan-form'
 import { PlanPage, Plans, RunPage } from './plans'
+import { runsKey } from './queries'
 import { getSession, type Session } from './session'
 import { Settings } from './settings'
 import { Setup } from './setup'
@@ -56,7 +57,7 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
   // Live updates say that a run started or ended. The pages then read it again.
   const runs = state && [state.lastEnded, ...state.running.map((r) => r.id)].join()
   useEffect(() => {
-    if (runs) queryClient.invalidateQueries({ queryKey: ['runs'] })
+    if (runs) queryClient.invalidateQueries({ queryKey: runsKey })
   }, [queryClient, runs])
   const problem =
     state?.status === 'unhealthy'

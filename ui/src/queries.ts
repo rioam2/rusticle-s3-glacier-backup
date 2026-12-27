@@ -1,0 +1,167 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/preact-query'
+import { useState } from 'preact/hooks'
+import type { CheckItem } from './data'
+import type { Plan, PlanAnswer, PlanSettings, Run, Sources } from './plan-data'
+
+async function read<T>(path: string): Promise<T | null> {
+  const res = await fetch(path, { signal: AbortSignal.timeout(10_000) })
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`${path}: ${res.status}`)
+  return res.json()
+}
+
+/** Everything that changes when a run starts or ends. */
+export const runsKey = ['runs']
+const plansKey = [...runsKey, 'plans']
+export const usePlans = () =>
+  useQuery({ queryKey: plansKey, queryFn: () => read<{ plans: Plan[] }>('/api/plans').then((a) => a!.plans) })
+
+const sourcesKey = ['sources']
+export const useSources = () =>
+  useQuery({ queryKey: sourcesKey, queryFn: () => read<Sources>('/api/sources').then((a) => a!) })
+
+/** Starts a run and opens its page. The answer is why the service refused, if it did. */
+async function startRun(plan: number, onSessionEnd: () => void): Promise<string | undefined> {
+  const res = await fetch(`/api/plans/${plan}/runs`, { method: 'POST', signal: AbortSignal.timeout(10_000) })
+  if (res.status === 401) return onSessionEnd() as undefined
+  if (res.status === 500) throw new Error(`start the plan: ${res.status}`)
+  const answer = await res.json()
+  if (!res.ok) return answer.error
+  location.href = `/runs/${answer.id}`
+}
+
+export const useRun = (id: number) =>
+  useQuery({ queryKey: [...runsKey, id], queryFn: () => read<Run>(`/api/runs/${id}`) })
+
+export function useStartRun(onSessionEnd: () => void) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (plan: number) => startRun(plan, onSessionEnd),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: runsKey })
+    },
+  })
+}
+
+/** Creates a plan, or saves the one with this id. Its variable says whether to run it afterwards. */
+export function useSavePlan(settings: Partial<PlanSettings>, onSessionEnd: () => void, id?: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (run: boolean): Promise<PlanAnswer> => {
+      const res = await fetch(id ? `/api/plans/${id}` : '/api/plans', {
+        method: id ? 'PUT' : 'POST',
+        body: JSON.stringify(settings),
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (res.status === 401) {
+        onSessionEnd()
+        return {}
+      }
+      if (res.status === 500) throw new Error(`save the plan: ${res.status}`)
+      if (!res.ok) return res.json()
+      const saved = id ?? (await res.json()).id
+      if (run) {
+        // The plan exists from here on, so whatever happens, it must not be created again.
+        const reason = await startRun(saved, onSessionEnd).catch(() => '')
+        return reason !== undefined ? { notStarted: { plan: saved, reason } } : {}
+      }
+      location.href = `/plans/${saved}`
+      return {}
+    },
+    onSettled: () => {
+      // Another tab may have used a folder or the name. The form keeps what was typed.
+      queryClient.invalidateQueries({ queryKey: plansKey })
+      queryClient.invalidateQueries({ queryKey: sourcesKey })
+    },
+  })
+}
+
+type Limit = { values: number[] | null; readAt: string | null; failed: boolean }
+/** The stored connection. */
+export type Connection = {
+  settingsBlock: string
+  keyId: string
+  testedAt: string
+  problem: { title: string; text: string } | null
+  limits: Record<'lockDays' | 'recoveryDays' | 'missedBackupHours' | 'massDeletion', Limit>
+}
+
+const connectionKey = ['connection']
+async function getConnection(): Promise<Connection> {
+  const res = await fetch('/api/connection', { signal: AbortSignal.timeout(10_000) })
+  if (!res.ok) throw new Error(`connection: ${res.status}`)
+  return res.json()
+}
+
+export const useConnection = () => useQuery({ queryKey: connectionKey, queryFn: getConnection })
+
+type Update = { checks: CheckItem[]; problem: { title: string; text: string } | null; passed: boolean }
+/** error is set if setup was finished in another tab during the test. */
+type Message = Update | { error: string }
+export type Test = Partial<Update> & {
+  busy?: boolean
+  /** No answer, or one that stopped halfway. */
+  failed?: boolean
+  refusal?: { field: 'settingsBlock' | 'keyId' | 'secretKey'; error: string }
+}
+
+/** Runs a connection test, which the service reports on check by check. */
+export function useConnectionTest(path: string, onSessionEnd: () => void) {
+  const queryClient = useQueryClient()
+  const [progress, setProgress] = useState<Test>({})
+  const { data, isPending, isError, mutate, reset } = useMutation({
+    mutationFn: async (body: Record<string, string>): Promise<Test> => {
+      let last: Test = {}
+      setProgress(last)
+      const res = await fetch(path, { method: 'POST', body: JSON.stringify(body) })
+      if (res.status === 401 || res.status === 409) {
+        onSessionEnd() // or setup was finished in another tab
+        return {}
+      }
+      if (res.status === 400) return { refusal: await res.json() }
+      if (!res.ok || !res.body) throw new Error(`connection test: ${res.status}`)
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+      let text = ''
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        text += value
+        const messages = text.split('\n\n')
+        text = messages.pop()!
+        for (const message of messages) {
+          const update: Message = JSON.parse(message.slice('data: '.length))
+          if ('error' in update) {
+            onSessionEnd()
+            return {}
+          }
+          last = update
+          setProgress(last)
+        }
+      }
+      if (!last.passed && !last.problem) throw new Error('connection test: stopped halfway')
+      return last
+    },
+    // Not returned, so that the result doesn't wait for it.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: connectionKey })
+    },
+  })
+  const test: Test = isPending ? { ...progress, busy: true } : isError ? { failed: true } : (data ?? {})
+  return { test, run: mutate, clear: reset }
+}
+
+/** onStale asks the service again how far setup is. */
+export const useRepositoryPassword = (onStale: () => void) =>
+  useQuery({
+    queryKey: ['repository-password'],
+    queryFn: async (): Promise<string> => {
+      const res = await fetch('/api/repository-password', { method: 'POST', signal: AbortSignal.timeout(10_000) })
+      if (res.status === 401 || res.status === 409) {
+        onStale() // the session is over, or setup was finished in another tab
+        return ''
+      }
+      if (!res.ok) throw new Error(`repository password: ${res.status}`)
+      return (await res.json()).password
+    },
+    refetchOnWindowFocus: false,
+  })

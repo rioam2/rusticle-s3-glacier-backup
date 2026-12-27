@@ -1,10 +1,10 @@
-import { useQuery } from '@tanstack/preact-query'
 import { useEffect, useState } from 'preact/hooks'
 import { Actions, Button, Checkbox, TextField } from './controls'
 import { Details, Panel } from './data'
 import { Banner, Dialog } from './feedback'
-import { saveFile } from './format'
 import { Icon } from './icons'
+import { useRepositoryPassword } from './queries'
+import { saveFile } from './save-file'
 import { useAttempts } from './session'
 import { AccountName, availableAgain, NoAnswer, Paused } from './sign-in'
 
@@ -43,23 +43,7 @@ export function KitForm({
   onConfirmed: () => void
   onStale: () => void
 }) {
-  const {
-    data: password,
-    isError,
-    refetch,
-  } = useQuery({
-    queryKey: ['repository-password'],
-    queryFn: async (): Promise<string> => {
-      const res = await fetch('/api/repository-password', { method: 'POST', signal: AbortSignal.timeout(10_000) })
-      if (res.status === 401 || res.status === 409) {
-        onStale() // the session is over, or setup was finished in another tab
-        return ''
-      }
-      if (!res.ok) throw new Error(`repository password: ${res.status}`)
-      return (await res.json()).password
-    },
-    refetchOnWindowFocus: false,
-  })
+  const { data: password, isError, refetch } = useRepositoryPassword(onStale)
   const download = useAttempts()
   const confirm = useAttempts()
   const [copied, setCopied] = useState<'yes' | 'failed'>()

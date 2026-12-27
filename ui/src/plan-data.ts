@@ -1,4 +1,3 @@
-import { useQuery } from '@tanstack/preact-query'
 import type { Status, StorageClass } from './status'
 
 /** The names that AWS and the service use. */
@@ -28,6 +27,15 @@ export type Plan = PlanSettings & { id: number; lastSnapshotAt: number | null; r
 /** plan is the one that the folder belongs to, or 0. reason is why it can't be chosen. */
 export type Sources = { folders: { path: string; plan: number; reason: string }[]; classes: ApiClass[] }
 
+/** What the service said about a plan that was saved. */
+export type PlanAnswer = {
+  errors?: Partial<Record<keyof PlanSettings, string>>
+  missing?: string
+  error?: string
+  /** reason is empty if the service did not say. */
+  notStarted?: { plan: number; reason: string }
+}
+
 export const classOf: Record<ApiClass, StorageClass> = {
   GLACIER_IR: 'instant',
   GLACIER: 'flexible',
@@ -54,31 +62,6 @@ export const classFacts: Record<StorageClass, [string, string][]> = {
     ['Minimum charge', '180 days'],
     ['Suits', 'Photos and old archives'],
   ],
-}
-
-export async function read<T>(path: string): Promise<T | null> {
-  const res = await fetch(path, { signal: AbortSignal.timeout(10_000) })
-  if (res.status === 404) return null
-  if (!res.ok) throw new Error(`${path}: ${res.status}`)
-  return res.json()
-}
-
-export const plansKey = ['runs', 'plans']
-export const usePlans = () =>
-  useQuery({ queryKey: plansKey, queryFn: () => read<{ plans: Plan[] }>('/api/plans').then((a) => a!.plans) })
-
-export const sourcesKey = ['sources']
-export const useSources = () =>
-  useQuery({ queryKey: sourcesKey, queryFn: () => read<Sources>('/api/sources').then((a) => a!) })
-
-/** Starts a run and opens its page. The answer is why the service refused, if it did. */
-export async function startRun(plan: number, onSessionEnd: () => void): Promise<string | undefined> {
-  const res = await fetch(`/api/plans/${plan}/runs`, { method: 'POST', signal: AbortSignal.timeout(10_000) })
-  if (res.status === 401) return onSessionEnd() as undefined
-  if (res.status === 500) throw new Error(`start the plan: ${res.status}`)
-  const answer = await res.json()
-  if (!res.ok) return answer.error
-  location.href = `/runs/${answer.id}`
 }
 
 /** A run that has not ended. The service allows one. */

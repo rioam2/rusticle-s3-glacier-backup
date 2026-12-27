@@ -25,11 +25,3 @@ export const count = (n: number, one: string) => `${n.toLocaleString()} ${one}${
 
 /** The service's reasons are written without a capital and a full stop. */
 export const sentence = (reason: string) => `${reason[0].toUpperCase()}${reason.slice(1)}.`
-
-export function saveFile(content: Blob, name: string) {
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(content)
-  link.download = name
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 60_000) // some browsers read it only after the click
-}

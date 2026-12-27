@@ -1,11 +1,12 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/preact-query'
 import { Fragment, type ComponentChildren } from 'preact'
 import { useState } from 'preact/hooks'
 import { Actions, Button } from './controls'
 import { Details, EmptyState, Panel, Progress, Row, Table } from './data'
 import { Banner } from './feedback'
-import { count, duration, saveFile, sentence, size, when } from './format'
-import { classFacts, classOf, read, runningRun, startRun, usePlans, useSources, type Plan, type Run } from './plan-data'
+import { count, duration, sentence, size, when } from './format'
+import { classFacts, classOf, runningRun, type Plan, type Run } from './plan-data'
+import { usePlans, useRun, useSources, useStartRun } from './queries'
+import { saveFile } from './save-file'
 import { NoAnswer } from './sign-in'
 import { MetaChip, StatusChip, storageClasses, StorageClassName } from './status'
 
@@ -22,14 +23,9 @@ function RunProblem({ run, actions }: { run: Run; actions?: ComponentChildren })
   )
 }
 
-function useStartRun(onSessionEnd: () => void) {
-  const queryClient = useQueryClient()
-  const { mutate, data, isError, isPending, variables } = useMutation({
-    mutationFn: (plan: number) => startRun(plan, onSessionEnd),
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ['runs'] })
-    },
-  })
+/** Starts a plan, and says so if that failed. */
+function useRunNow(onSessionEnd: () => void) {
+  const { mutate, data, isError, isPending, variables } = useStartRun(onSessionEnd)
   return {
     start: mutate,
     starting: isPending ? variables : undefined,
@@ -154,7 +150,7 @@ function lastResult(plan: Plan) {
 
 export function Plans({ onSessionEnd }: PageProps) {
   const { data: plans, isError, dataUpdatedAt, refetch } = usePlans()
-  const { start, starting, problem } = useStartRun(onSessionEnd)
+  const { start, starting, problem } = useRunNow(onSessionEnd)
   const create = (
     <Button kind="primary" icon="folder" href="/plans/new">
       Create a plan
@@ -258,7 +254,7 @@ const Fact = ({ name, value, note }: { name: string; value: string; note?: strin
 
 export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
   const { data: plans, isError, dataUpdatedAt, refetch } = usePlans()
-  const { start, starting, problem } = useStartRun(onSessionEnd)
+  const { start, starting, problem } = useRunNow(onSessionEnd)
   const { data: sources } = useSources()
   const [helpOpen, setHelpOpen] = useState(false)
   const plan = plans?.find((p) => p.id === id)
@@ -411,17 +407,9 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
 
 /** now is the service's clock, because this computer's may differ. */
 export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number; now?: string }) {
-  const {
-    data: run,
-    isError,
-    dataUpdatedAt,
-    refetch,
-  } = useQuery({
-    queryKey: ['runs', id],
-    queryFn: () => read<Run>(`/api/runs/${id}`),
-  })
+  const { data: run, isError, dataUpdatedAt, refetch } = useRun(id)
   const { data: plans } = usePlans()
-  const { start, starting, problem } = useStartRun(onSessionEnd)
+  const { start, starting, problem } = useRunNow(onSessionEnd)
   if (run === null) return <NotFound what="run" />
   if (!run)
     return (

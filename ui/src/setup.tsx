@@ -1,11 +1,12 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { ConnectionTest, useConnectionTest } from './connection'
+import { ConnectionTest } from './connection'
 import { Actions, Button, TextField } from './controls'
 import { Banner } from './feedback'
 import { Frame, sections } from './frame'
 import { Icon } from './icons'
 import { KitForm } from './recovery-kit'
+import { useConnectionTest } from './queries'
 import { useAttempts, type Session } from './session'
 import { AccountName, availableAgain, NoAnswer, Paused, useSignOut } from './sign-in'
 
