@@ -15,7 +15,7 @@ import (
 type run struct {
 	ID       int64          `json:"id"`
 	Plan     int64          `json:"plan"`
-	Settings planSettings   `json:"settings"` // the plan's when the run started
+	Settings runSettings    `json:"settings"` // the plan's when the run started
 	Started  int64          `json:"startedAt"`
 	Ended    *int64         `json:"endedAt"`
 	Result   string         `json:"result"` // running, succeeded, succeededWithWarnings, failed or interrupted
@@ -225,7 +225,7 @@ func (s *store) startNext(at int64, add []int64) (started *startedRun, added boo
 		}
 	}
 	r := startedRun{}
-	err = tx.QueryRow("SELECT plan, label, " + settingsColumns + " FROM queue JOIN plans ON plans.id = plan WHERE NOT EXISTS (SELECT * FROM runs WHERE result = 'running') ORDER BY position LIMIT 1").
+	err = tx.QueryRow("SELECT plan, label, " + runSettingsColumns + " FROM queue JOIN plans ON plans.id = plan WHERE NOT EXISTS (SELECT * FROM runs WHERE result = 'running') ORDER BY position LIMIT 1").
 		Scan(append([]any{&r.Plan, &r.label}, r.Settings.columns()...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, added, tx.Commit()
@@ -237,7 +237,7 @@ func (s *store) startNext(at int64, add []int64) (started *startedRun, added boo
 	if err != nil {
 		return nil, false, err
 	}
-	err = tx.QueryRow("INSERT INTO runs (plan, started_at, result, "+settingsColumns+") VALUES (?, ?, 'running', ?, ?, ?, ?) RETURNING id",
+	err = tx.QueryRow("INSERT INTO runs (plan, started_at, result, "+runSettingsColumns+") VALUES (?, ?, 'running', ?, ?, ?, ?) RETURNING id",
 		append([]any{r.Plan, at}, r.Settings.columns()...)...).Scan(&r.ID)
 	if err != nil {
 		return nil, false, err
@@ -329,7 +329,7 @@ func (s *store) running() ([]runningItem, error) {
 
 // runs reads the runs that match a condition.
 func (s *store) runs(where string, args ...any) ([]run, error) {
-	rows, err := s.Query("SELECT id, plan, started_at, ended_at, result, problem_title, problem_text, coalesce(snapshot, ''), files, changed, added, unread, output, "+settingsColumns+" FROM runs WHERE "+where, args...)
+	rows, err := s.Query("SELECT id, plan, started_at, ended_at, result, problem_title, problem_text, coalesce(snapshot, ''), files, changed, added, unread, output, "+runSettingsColumns+" FROM runs WHERE "+where, args...)
 	if err != nil {
 		return nil, err
 	}

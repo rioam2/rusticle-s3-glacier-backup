@@ -19,32 +19,32 @@ import (
 	"unicode/utf8"
 )
 
-// planSettings is what a run keeps a copy of when it starts.
-type planSettings struct {
+// runSettings is what a run keeps a copy of when it starts.
+type runSettings struct {
 	Name         string `json:"name"`
 	Folders      list   `json:"folders"`
 	Exclusions   list   `json:"exclusions"` // gitignore patterns, as typed
 	StorageClass string `json:"storageClass"`
 }
 
-// settingsColumns are in the order of planSettings.columns, for plans and for runs.
-const settingsColumns = "name, folders, exclusions, storage_class"
+// runSettingsColumns are in the order of runSettings.columns, for plans and for runs.
+const runSettingsColumns = "name, folders, exclusions, storage_class"
 
-func (p *planSettings) columns() []any {
+func (p *runSettings) columns() []any {
 	return []any{&p.Name, &p.Folders, &p.Exclusions, &p.StorageClass}
 }
 
-// planInput is everything the user chooses for a plan.
-type planInput struct {
-	planSettings
+// planSettings is everything the user chooses for a plan.
+type planSettings struct {
+	runSettings
 	Schedule schedule `json:"schedule"`
 	Enabled  bool     `json:"enabled"`
 }
 
-const planColumns = settingsColumns + ", schedule_day, schedule_time, enabled"
+const planSettingsColumns = runSettingsColumns + ", schedule_day, schedule_time, enabled"
 
-func (p *planInput) columns() []any {
-	return append(p.planSettings.columns(), &p.Schedule.Day, &p.Schedule.Time, &p.Enabled)
+func (p *planSettings) columns() []any {
+	return append(p.runSettings.columns(), &p.Schedule.Day, &p.Schedule.Time, &p.Enabled)
 }
 
 // list is stored as a JSON array.
@@ -65,7 +65,7 @@ func (l *list) Scan(value any) error {
 
 type plan struct {
 	ID int64 `json:"id"`
-	planInput
+	planSettings
 	LastSnapshotAt *int64     `json:"lastSnapshotAt"` // Unix seconds, NULL without a snapshot
 	NextRunAt      *time.Time `json:"nextRunAt"`      // in the container's time zone, NULL if disabled
 	QueuedAt       *int64     `json:"queuedAt"`       // Unix seconds, NULL unless it waits for its turn
@@ -237,7 +237,7 @@ type refusal struct {
 }
 
 // checkPlan tidies the settings and checks what doesn't depend on other plans. old is the plan before an edit.
-func (s *Service) checkPlan(p *planInput, old *plan, classes []string) refusal {
+func (s *Service) checkPlan(p *planSettings, old *plan, classes []string) refusal {
 	refused := refusal{Errors: map[string]string{}}
 	p.Name = strings.TrimSpace(p.Name)
 	switch {
@@ -323,7 +323,7 @@ func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	var old *plan
-	in := planInput{Schedule: nightly, Enabled: true}
+	in := planSettings{Schedule: nightly, Enabled: true}
 	if id != 0 {
 		n := slices.IndexFunc(plans, func(p plan) bool { return p.ID == id })
 		if n < 0 {
@@ -331,7 +331,7 @@ func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
 			return
 		}
 		old = &plans[n]
-		in = old.planInput
+		in = old.planSettings
 		in.Folders, in.Exclusions = slices.Clone(in.Folders), slices.Clone(in.Exclusions) // reading JSON writes into them
 	}
 	if !readJSONUpTo(w, r, &in, maxPlanSize) {
@@ -364,7 +364,7 @@ type querier interface {
 func (s *store) plans() ([]plan, error) { return readPlans(s) }
 
 func readPlans(q querier) ([]plan, error) {
-	rows, err := q.Query("SELECT id, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL), (SELECT queued_at FROM queue WHERE plan = plans.id), " + planColumns + " FROM plans ORDER BY id")
+	rows, err := q.Query("SELECT id, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL), (SELECT queued_at FROM queue WHERE plan = plans.id), " + planSettingsColumns + " FROM plans ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +382,7 @@ func readPlans(q querier) ([]plan, error) {
 
 // savePlan checks the settings against every other plan and saves them, as one step. It names
 // the field with a problem instead if they don't go together.
-func (s *store) savePlan(id int64, settings planInput) (saved int64, field, problem string, err error) {
+func (s *store) savePlan(id int64, settings planSettings) (saved int64, field, problem string, err error) {
 	tx, err := s.Begin()
 	if err != nil {
 		return 0, "", "", err
@@ -410,10 +410,10 @@ func (s *store) savePlan(id int64, settings planInput) (saved int64, field, prob
 	}
 	if id == 0 {
 		// Random, so that a plan never picks up the snapshots of an earlier install.
-		err = tx.QueryRow("INSERT INTO plans (label, "+planColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+		err = tx.QueryRow("INSERT INTO plans (label, "+planSettingsColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
 			append([]any{"plan-" + rand.Text()}, settings.columns()...)...).Scan(&saved)
 	} else {
-		_, err = tx.Exec("UPDATE plans SET ("+planColumns+") = (?, ?, ?, ?, ?, ?, ?) WHERE id = ?", append(settings.columns(), id)...)
+		_, err = tx.Exec("UPDATE plans SET ("+planSettingsColumns+") = (?, ?, ?, ?, ?, ?, ?) WHERE id = ?", append(settings.columns(), id)...)
 	}
 	if err != nil {
 		return 0, "", "", err

@@ -3,7 +3,7 @@ import { Actions, Button, FolderPicker, Select, StorageClassChoice, TextField } 
 import { Details, Panel } from './data'
 import { Banner, ErrorSummary } from './feedback'
 import { sentence, size } from './format'
-import { classFacts, classOf, type ApiClass, type Plan, type PlanInput, type Sources } from './plan-data'
+import { classFacts, classOf, type ApiClass, type Plan, type PlanSettings, type Sources } from './plan-data'
 import { Columns, Crumbs, HowToMount, LargeFirstUpload, NotFound, NotRead, Section, type PageProps } from './plans'
 import { usePlans, useSavePlan, useSources, useSourceSize } from './queries'
 import { days, firstRun, nightly, zoneNote } from './schedule'
@@ -54,7 +54,7 @@ function Form({
   const [schedule, setSchedule] = useState(plan?.schedule ?? nightly)
   const { data: firstUpload, isError: notMeasured } = useSourceSize(plan ? [] : chosen)
   const [helpOpen, setHelpOpen] = useState(false)
-  const settings: Partial<PlanInput> = {
+  const settings: Partial<PlanSettings> = {
     name,
     folders: chosen,
     exclusions: exclusions.split('\n'),
@@ -123,7 +123,7 @@ function Form({
     ),
   ) as Partial<Record<StorageClass, string>>
   const facts = storageClass && Object.fromEntries(classFacts[storageClass])
-  const fields: [keyof PlanInput, string][] = [
+  const fields: [keyof PlanSettings, string][] = [
     ['name', 'plan-name'],
     ['folders', 'plan-folders'],
     ['exclusions', 'plan-exclusions'],

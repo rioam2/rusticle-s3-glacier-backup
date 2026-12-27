@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/preact-query'
 import { useState } from 'preact/hooks'
 import type { CheckItem } from './data'
-import type { Plan, PlanAnswer, PlanInput, Run, Sources } from './plan-data'
+import type { Plan, PlanAnswer, PlanSettings, Run, Sources } from './plan-data'
 
 async function read<T>(path: string): Promise<T | null> {
   const res = await fetch(path, { signal: AbortSignal.timeout(10_000) })
@@ -75,7 +75,7 @@ export function useSetEnabled(onSessionEnd: () => void) {
 }
 
 /** Creates a plan, or saves the one with this id. Its variable says whether to run it afterwards. */
-export function useSavePlan(settings: Partial<PlanInput>, onSessionEnd: () => void, id?: number) {
+export function useSavePlan(settings: Partial<PlanSettings>, onSessionEnd: () => void, id?: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async (run: boolean): Promise<PlanAnswer> => {

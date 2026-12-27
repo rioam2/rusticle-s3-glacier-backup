@@ -3,17 +3,17 @@ import type { Status, StorageClass } from './status'
 /** The names that AWS and the service use. */
 export type ApiClass = 'GLACIER_IR' | 'GLACIER' | 'DEEP_ARCHIVE'
 /** What a run keeps a copy of. */
-export type PlanSettings = { name: string; folders: string[]; exclusions: string[]; storageClass: ApiClass }
+export type RunSettings = { name: string; folders: string[]; exclusions: string[]; storageClass: ApiClass }
 /** In the container's time zone. day 0 is Sunday, and null is every day. */
 export type Schedule = { day: number | null; time: string }
 /** Everything the user chooses for a plan. */
-export type PlanInput = PlanSettings & { schedule: Schedule; enabled: boolean }
+export type PlanSettings = RunSettings & { schedule: Schedule; enabled: boolean }
 /** One backup. Times are in Unix seconds. */
 export type Run = {
   id: number
   plan: number
   /** The plan's when the run started. */
-  settings: PlanSettings
+  settings: RunSettings
   startedAt: number
   /** Also null if Rusticle stopped during the run. */
   endedAt: number | null
@@ -27,7 +27,7 @@ export type Run = {
   output: string
   unreadFiles?: { path: string; reason: string }[]
 }
-export type Plan = PlanInput & {
+export type Plan = PlanSettings & {
   id: number
   lastSnapshotAt: number | null
   /** With the offset of the container's time zone, or null if the plan is disabled. */
@@ -42,7 +42,7 @@ export type Sources = { folders: { path: string; plan: number; reason: string }[
 
 /** What the service said about a plan that was saved. */
 export type PlanAnswer = {
-  errors?: Partial<Record<keyof PlanInput, string>>
+  errors?: Partial<Record<keyof PlanSettings, string>>
   missing?: string
   error?: string
   /** reason is empty if the service did not say. */
