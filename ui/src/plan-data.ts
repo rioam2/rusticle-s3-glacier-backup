@@ -2,7 +2,12 @@ import type { Status, StorageClass } from './status'
 
 /** The names that AWS and the service use. */
 export type ApiClass = 'GLACIER_IR' | 'GLACIER' | 'DEEP_ARCHIVE'
+/** What a run keeps a copy of. */
 export type PlanSettings = { name: string; folders: string[]; exclusions: string[]; storageClass: ApiClass }
+/** In the container's time zone. day 0 is Sunday, and null is every day. */
+export type Schedule = { day: number | null; time: string }
+/** Everything the user chooses for a plan. */
+export type PlanInput = PlanSettings & { schedule: Schedule; enabled: boolean }
 /** One backup. Times are in Unix seconds. */
 export type Run = {
   id: number
@@ -22,14 +27,22 @@ export type Run = {
   output: string
   unreadFiles?: { path: string; reason: string }[]
 }
-/** runs holds the latest ones, newest first. */
-export type Plan = PlanSettings & { id: number; lastSnapshotAt: number | null; runs: Run[] }
+export type Plan = PlanInput & {
+  id: number
+  lastSnapshotAt: number | null
+  /** With the offset of the container's time zone, or null if the plan is disabled. */
+  nextRunAt: string | null
+  /** Since when it waits for its turn, or null. */
+  queuedAt: number | null
+  /** The latest ones, newest first. */
+  runs: Run[]
+}
 /** plan is the one that the folder belongs to, or 0. reason is why it can't be chosen. */
 export type Sources = { folders: { path: string; plan: number; reason: string }[]; classes: ApiClass[] }
 
 /** What the service said about a plan that was saved. */
 export type PlanAnswer = {
-  errors?: Partial<Record<keyof PlanSettings, string>>
+  errors?: Partial<Record<keyof PlanInput, string>>
   missing?: string
   error?: string
   /** reason is empty if the service did not say. */

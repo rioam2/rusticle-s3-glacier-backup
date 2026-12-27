@@ -8,9 +8,11 @@ export type ServiceState = {
   rustic: string
   error?: string
   attention: AttentionItem[]
-  /** The service's clock. */
+  /** The service's clock, with the offset of its time zone. */
   time: string
   running: { id: number; name: string; startedAt: number }[]
+  /** The plans that wait for their turn, first to last. */
+  queued: number[]
   /** The number of the latest run that ended. */
   lastEnded: number
 }

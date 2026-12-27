@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { chmodSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, readFileSync, rmSync, truncateSync } from 'node:fs'
 import { join } from 'node:path'
 import { expectAccessible } from './accessible'
 import { test, type Service } from './service'
@@ -54,6 +54,8 @@ test('a user creates a plan and runs a backup', async ({ page, service }) => {
   await expect(page.getByRole('radio', { name: 'Flexible Retrieval' })).toBeDisabled() // not in the settings block
   await page.locator('label', { hasText: 'Deep Archive' }).click()
   await expect(page.getByRole('radio', { name: 'Deep Archive' })).toHaveAccessibleDescription(/180 days/)
+  await expect(page.getByLabel('Repeats')).toHaveValue('nightly')
+  await expect(page.getByLabel('Time')).toHaveValue('02:00')
   await start.click()
 
   await expect(page).toHaveURL(/\/runs\/1$/)
@@ -69,7 +71,7 @@ test('a user creates a plan and runs a backup', async ({ page, service }) => {
   await link(page, 'Plans').first().click()
   await expect(link(page, 'Documents')).toBeVisible()
   await expect(main(page).getByText('Succeeded', { exact: true })).toBeVisible()
-  await expect(page.getByText(/Healthy|schedule|retention/i)).toHaveCount(0) // later tickets
+  await expect(page.getByText(/Healthy|retention/i)).toHaveCount(0) // later tickets
   await link(page, 'Documents').click()
   await button(page, 'Run now').click()
   await expect(page).toHaveURL(/\/runs\/2$/)
@@ -138,21 +140,141 @@ test('a plan is edited, also while one of its folders is missing', async ({ page
   await expect(main(page).getByText(join(service.source, 'documents'), { exact: true })).toBeVisible()
 })
 
-test('only one backup runs at a time, and the page says why', async ({ page, service }) => {
+test('a plan waits for the backup ahead of it, and says so', async ({ page, service }) => {
   service.mount('photos', 'documents')
   await service.setUp(page)
   await createPlan(page, service, 'Photos', ['photos'])
   await createPlan(page, service, 'Documents', ['documents'])
   const release = holdBackups(service)
   await page.goto(service.url + '/plans')
-  await expect(button(page, 'Run now')).toHaveCount(2)
-  // Another tab starts one, before this page hears about it.
   await page.request.post(service.url + '/api/plans/1/runs')
   await button(page, 'Run now').last().click()
-  await expect(page.getByText('The Photos backup is running. Backups run one at a time.').first()).toBeVisible()
-  await expect(button(page, 'Run now').first()).toBeDisabled()
+  await expect(page).toHaveURL(/\/plans\/2$/)
+  await expect(main(page).getByText('Queued', { exact: true })).toBeVisible()
+  await expect(button(page, 'Run now').first()).toHaveAccessibleDescription(
+    'Already queued behind the Photos backup. It starts by itself.',
+  )
+  await page.goto(service.url + '/plans')
+  await expect(page.getByText('Waiting for the Photos backup to finish. It starts by itself')).toBeVisible()
+  await expect(page.getByText(/^Queued since /)).toBeVisible()
+  await expect(button(page, 'Run now').first()).toHaveAccessibleDescription('Already running.')
   release()
-  await expect(button(page, 'Run now').first()).toBeEnabled({ timeout: 15_000 })
+  // The page follows the queue by itself.
+  await expect(main(page).getByText('Succeeded', { exact: true })).toHaveCount(2, { timeout: 20_000 })
+  await expect(button(page, 'Run now').last()).toBeEnabled()
+})
+
+test('a plan that joins the queue shows it without a reload', async ({ page, service }) => {
+  service.mount('photos', 'documents')
+  await service.setUp(page)
+  await createPlan(page, service, 'Photos', ['photos'])
+  await createPlan(page, service, 'Documents', ['documents'])
+  const release = holdBackups(service)
+  await page.request.post(service.url + '/api/plans/1/runs')
+  await page.goto(service.url + '/plans')
+  await expect(main(page).getByText('Running', { exact: true })).toBeVisible()
+  await page.request.post(service.url + '/api/plans/2/runs')
+  await expect(main(page).getByText('Queued', { exact: true })).toBeVisible({ timeout: 15_000 })
+  release()
+})
+
+test('a schedule is chosen and shown in the time zone of the container', async ({ page, service }) => {
+  service.mount('photos')
+  await service.setUp(page)
+  await service.stop()
+  service.zone = 'Pacific/Kiritimati' // 14 hours ahead, all year
+  await service.start()
+  await service.signIn(page)
+  await page.goto(service.url + '/plans/new')
+  await page.getByLabel('Plan name').fill('Photos')
+  await folder(page, 'photos').check()
+  await page.locator('label', { hasText: 'Deep Archive' }).click()
+  await expect(page.getByLabel('Day')).toHaveCount(0)
+  await page.getByLabel('Repeats').selectOption('Weekly')
+  await page.getByLabel('Day').selectOption('Saturday')
+  await page.getByLabel('Time').fill('')
+  await expect(button(page, 'Create plan')).toHaveAccessibleDescription('Enter a time to continue.')
+  await page.getByLabel('Time').fill('03:00')
+  await expect(page.getByText('Saturdays at 03:00')).toBeVisible()
+  const caption = main(page).getByText(
+    /^Times use the container’s time zone, UTC\+14:00\. Next backup: Sat, .* 03:00 AM\.$/,
+  )
+  await expect(caption).toBeVisible()
+  const next = (await caption.textContent())!.match(/Next backup: (.*)\.$/)![1]
+  await button(page, 'Create plan').click()
+  // The service agrees with the form about when that is.
+  await expect(main(page).getByText(`The first backup starts ${next}`)).toBeVisible()
+  await expect(main(page).getByText(/every Saturday at 03:00 to Deep Archive/)).toBeVisible()
+  await link(page, 'Plans').first().click()
+  await expect(main(page).getByText('Weekly, Saturday 03:00')).toBeVisible()
+  await expect(main(page).getByText(new RegExp(`^Next ${next}, in \\d`))).toBeVisible()
+
+  await page.goto(service.url + '/plans/1/edit')
+  await expect(button(page, 'Save changes')).toHaveAccessibleDescription('No changes yet.')
+  await expect(page.getByLabel('Day')).toHaveValue('6')
+  await page.getByLabel('Repeats').selectOption('Nightly')
+  await button(page, 'Save changes').click()
+  await expect(main(page).getByText('Nightly at 03:00')).toBeVisible()
+})
+
+test('a plan is disabled and enabled again', async ({ page, service }) => {
+  service.mount('photos')
+  await service.setUp(page)
+  await createPlan(page, service, 'Photos', ['photos'])
+  await page.goto(service.url + '/plans/1')
+  const enabled = page.getByRole('switch', { name: 'Enabled' })
+  await expect(enabled).toBeChecked()
+  await enabled.click()
+  await expect(enabled).not.toBeChecked()
+  await expect(main(page).getByText('This plan is disabled and is not protecting new changes')).toBeVisible()
+  await expect(button(page, 'Run now').first()).toHaveAccessibleDescription(/Enable it first/)
+  // Editing something else leaves it off.
+  await page.goto(service.url + '/plans/1/edit')
+  await page.getByLabel('Plan name').fill('Pictures')
+  await button(page, 'Save changes').click()
+  await expect(heading(page)).toHaveText('Pictures')
+  await expect(enabled).not.toBeChecked()
+
+  await link(page, 'Plans').first().click()
+  await expect(main(page).getByText('Disabled', { exact: true })).toBeVisible()
+  await expect(main(page).getByText('Will not run')).toBeVisible()
+  await expect(button(page, 'Run now')).toHaveCount(0)
+  await page.route('**/api/plans/1', (route) => route.abort())
+  await button(page, 'Enable plan').click()
+  await expect(page.getByRole('alert')).toContainText('Rusticle could not do this')
+  await page.unroute('**/api/plans/1')
+  await button(page, 'Enable plan').click()
+  await expect(button(page, 'Run now')).toBeEnabled()
+})
+
+test('a large first backup warns about what it holds up', async ({ page, service }) => {
+  service.mount('photos', 'documents')
+  await service.setUp(page)
+  truncateSync(join(service.source, 'photos/file'), 1.84e12) // takes no space
+  await page.goto(service.url + '/plans/new')
+  await folder(page, 'documents').check()
+  await expect(main(page).getByText('Up to 9 B. Other plans wait while it runs.')).toBeVisible()
+  const warning = main(page).getByRole('status').filter({ hasText: 'The first upload is large' })
+  await expect(warning).toHaveCount(0)
+  await folder(page, 'photos').check()
+  await expect(warning).toContainText('about 1.8 TB')
+  for (const text of ['every other plan waits', '3.4 days', 'missed-backup alarm', 'run them first'])
+    await expect(warning).toContainText(text)
+
+  await createPlan(page, service, 'Photos', ['photos'])
+  await page.route('**/api/connection', async (route) => {
+    const connection = await (await route.fetch()).json()
+    connection.limits.missedBackupHours = { values: [26], readAt: null, failed: false }
+    await route.fulfill({ json: connection })
+  })
+  await page.goto(service.url + '/plans/1')
+  await expect(warning).toContainText('your 26-hour missed-backup window')
+  truncateSync(join(service.source, 'photos/file'), 10)
+  await backUp(page, service, 1)
+  truncateSync(join(service.source, 'photos/file'), 1.84e12)
+  await page.goto(service.url + '/plans/1')
+  await expect(main(page).getByText('Latest backup')).toBeVisible()
+  await expect(warning).toHaveCount(0) // only the first one uploads everything
 })
 
 test('a failed run says what happened and what to do', async ({ page, service }) => {
@@ -224,23 +346,19 @@ test('a refusal without a field shows its reason', async ({ page, service }) => 
   await expect(heading(page)).toHaveText('Photos')
 
   // The same start is refused after creating a plan, and from the list.
-  const release = holdBackups(service)
+  await page.route('**/api/plans/*/runs', (route) =>
+    route.fulfill({ status: 409, json: { error: 'save the recovery kit first' } }),
+  )
   await page.goto(service.url + '/plans/new')
   await page.getByLabel('Plan name').fill('Documents')
   await folder(page, 'documents').check()
   await page.locator('label', { hasText: 'Deep Archive' }).click()
-  await page.request.post(service.url + '/api/plans/1/runs')
   await button(page, 'Create plan and run it now').click()
   const notice = main(page).getByRole('status').filter({ hasText: 'did not start' })
-  await expect(notice).toContainText('The Photos backup is running')
-  release()
-  await page.route('**/api/plans/*/runs', (route) =>
-    route.fulfill({ status: 409, json: { error: 'save the recovery kit first' } }),
-  )
+  await expect(notice).toContainText('Save the recovery kit first.')
   await page.goto(service.url + '/plans')
   await button(page, 'Run now').last().click()
   await expect(notice).toContainText('Save the recovery kit first. Your stored backups are not affected.')
-  await expect(notice).not.toContainText('has ended')
 })
 
 test('a server error claims nothing about what was changed', async ({ page, service }) => {
@@ -347,6 +465,11 @@ for (const [size, viewport] of Object.entries({
       await page.locator('label', { hasText: 'Deep Archive' }).click()
       await button(page, 'Folder not listed? Show how to mount it').click()
       await check('', 'form-filled', 'Mount it read-only')
+      await page.getByLabel('Repeats').selectOption('Weekly')
+      truncateSync(join(service.source, 'appdata/file'), 1.84e12)
+      await folder(page, 'photos').check()
+      await check('', 'form-large', 'The first upload is large')
+      truncateSync(join(service.source, 'appdata/file'), 10)
       await page.getByLabel('Exclusions').fill('[abc')
       await button(page, 'Create plan').click()
       await check('', 'form-refused', 'Line 1 is not a valid pattern')
@@ -371,14 +494,17 @@ for (const [size, viewport] of Object.entries({
 
       const release = holdBackups(service)
       await page.request.post(service.url + '/api/plans/1/runs')
+      await page.request.post(service.url + '/api/plans/2/runs')
+      await page.request.put(service.url + '/api/plans/3', { data: { enabled: false } })
       await check('/plans', 'plans-running', 'Already running.')
+      await check('/plans/2', 'plan-queued', 'Already queued behind the Appdata backup')
+      await check('/plans/3', 'plan-disabled', 'This plan is disabled')
       await check('/plans/1', 'plan-running', 'See the run')
       await check('/runs/4', 'run-running', 'Backing up')
       await service.stop()
       release()
       await service.start()
-      await page.goto(service.url)
-      await page.request.post(service.url + '/api/session', { data: { password: 'correct horse battery' } })
+      await service.signIn(page)
       await check('/runs/4', 'run-interrupted', 'Rusticle stopped during this backup')
     })
   }

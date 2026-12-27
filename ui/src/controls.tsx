@@ -163,6 +163,7 @@ type TextFieldProps = FieldProps & {
   onInput?: (value: string) => void
   placeholder?: string
   unit?: string
+  type?: 'text' | 'time'
   /** Hides what is typed, with a button to show it. */
   secret?: boolean
   /** The number of lines to show. */
@@ -177,6 +178,7 @@ export function TextField({
   onInput,
   placeholder,
   unit,
+  type = 'text',
   secret,
   multiline,
   readOnly,
@@ -203,7 +205,7 @@ export function TextField({
           <div class={box}>
             <input
               class="min-h-[42px] min-w-0 flex-1 self-stretch px-3 outline-none"
-              type={(secret && !shown ? 'password' : 'text') as 'text'}
+              type={(secret && !shown ? 'password' : type) as 'text'}
               name={name}
               value={value}
               placeholder={placeholder}

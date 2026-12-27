@@ -1,16 +1,18 @@
 import { Fragment, type ComponentChildren } from 'preact'
 import { useState } from 'preact/hooks'
-import { Actions, Button } from './controls'
+import { Actions, Button, Switch } from './controls'
 import { Details, EmptyState, Panel, Progress, Row, Table } from './data'
 import { Banner } from './feedback'
 import { count, duration, sentence, size, when } from './format'
 import { classFacts, classOf, runningRun, type Plan, type Run } from './plan-data'
-import { usePlans, useRun, useSources, useStartRun } from './queries'
+import { useConnection, usePlans, useRun, useSetEnabled, useSourceSize, useSources, useStartRun } from './queries'
 import { saveFile } from './save-file'
+import { everyTime, nextRun, scheduleName, whenThere, zoneNote } from './schedule'
 import { NoAnswer } from './sign-in'
 import { MetaChip, StatusChip, storageClasses, StorageClassName } from './status'
 
-export type PageProps = { onSessionEnd: () => void }
+/** now is the service's clock, because this computer's may differ. */
+export type PageProps = { now?: string; onSessionEnd: () => void }
 
 const tones = { failed: 'danger', interrupted: 'warn', succeededWithWarnings: 'warn' } as const
 /** What went wrong in a run, if anything did. */
@@ -41,14 +43,56 @@ function useRunNow(onSessionEnd: () => void) {
   }
 }
 
-/** Why a plan can't be started now. */
-const busyReason = (plan: number, running?: Run) =>
-  running &&
-  (running.plan === plan
-    ? 'Already running.'
-    : `The ${running.settings.name} backup is running. Backups run one at a time.`)
+/** Enables or disables a plan, and says so if that failed. */
+function useEnabled(onSessionEnd: () => void) {
+  const { mutate, isError, isPending, variables } = useSetEnabled(onSessionEnd)
+  return { set: mutate, changing: isPending ? variables : undefined, problem: isError && <NoAnswer /> }
+}
 
-const PlanStatus = ({ plan }: { plan: Plan }) => <StatusChip status={plan.runs[0]?.result ?? 'noBackupYet'} />
+const isRunning = (plan: Plan) => plan.runs[0]?.result === 'running'
+
+/** Why a plan can't be started now. */
+const busyReason = (plan: Plan, running?: Run) =>
+  isRunning(plan)
+    ? 'Already running.'
+    : plan.queuedAt
+      ? `Already queued${running ? ` behind the ${running.settings.name} backup` : ''}. It starts by itself.`
+      : plan.enabled
+        ? undefined
+        : 'Run now is off while the plan is disabled. Enable it first.'
+
+/** What the plan does now, or else how its last run ended. */
+const PlanStatus = ({ plan }: { plan: Plan }) => (
+  <StatusChip
+    status={
+      isRunning(plan)
+        ? 'running'
+        : plan.queuedAt
+          ? 'queued'
+          : plan.enabled
+            ? (plan.runs[0]?.result ?? 'noBackupYet')
+            : 'disabled'
+    }
+  />
+)
+
+/** From here on, a first upload is worth a warning: about 4 hours at 50 Mbit/s. */
+const largeUpload = 100e9
+
+/** Shown before a plan's first backup, which uploads everything. */
+export function LargeFirstUpload({ bytes = 0 }: { bytes?: number }) {
+  const { data: connection } = useConnection()
+  const hours = connection?.limits.missedBackupHours.values?.[0]
+  if (bytes < largeUpload) return null
+  return (
+    <Banner tone="warn" title={`The first upload is large: about ${size(bytes)}`}>
+      Backups run one at a time, so every other plan waits while this one uploads. At 50 Mbit/s, an example speed, this
+      takes about {duration((bytes * 8) / 50e6)}. A snapshot is only written when a backup ends, so if it takes longer
+      than your {hours && `${hours}-hour `}missed-backup window, AWS may send its missed-backup alarm. That is expected
+      here. To keep your small plans protected, run them first, then this one.
+    </Banner>
+  )
+}
 
 /** The way to this page from the plans. here is the page itself. */
 export const Crumbs = ({ plan, here }: { plan?: { id: number; name: string }; here: string }) => (
@@ -124,10 +168,21 @@ export const NotRead = ({ title, readAt = 0, onRetry }: { title: string; readAt?
   </Banner>
 )
 
-function lastResult(plan: Plan) {
+const waiting = (running?: Run) =>
+  running
+    ? `Waiting for the ${running.settings.name} backup to finish. It starts by itself, no need to press anything.`
+    : 'It starts in a moment.'
+
+function lastResult(plan: Plan, running?: Run) {
   const [run] = plan.runs
-  if (!run) return { text: 'The first backup has not run. Run it now.' }
   const last = plan.lastSnapshotAt ? ` The last good backup ended ${when(plan.lastSnapshotAt * 1000)}.` : ''
+  if (plan.queuedAt) return { text: waiting(running) }
+  if (!plan.enabled && !isRunning(plan))
+    return {
+      text: `Disabled. No new backups until you enable it.${last || ' Nothing is stored for it yet.'}`,
+      look: 'font-semibold text-warn',
+    }
+  if (!run) return { text: `The first backup has not run. Run it now, or it starts ${whenThere(plan.nextRunAt!)}.` }
   switch (run.result) {
     case 'running':
       return { text: `Backing up now. Started ${when(run.startedAt * 1000)}.${last}` }
@@ -148,9 +203,10 @@ function lastResult(plan: Plan) {
   }
 }
 
-export function Plans({ onSessionEnd }: PageProps) {
+export function Plans({ now, onSessionEnd }: PageProps) {
   const { data: plans, isError, dataUpdatedAt, refetch } = usePlans()
   const { start, starting, problem } = useRunNow(onSessionEnd)
+  const enabled = useEnabled(onSessionEnd)
   const create = (
     <Button kind="primary" icon="folder" href="/plans/new">
       Create a plan
@@ -164,7 +220,7 @@ export function Plans({ onSessionEnd }: PageProps) {
           <h1>Plans</h1>
           {!!plans?.length && (
             <p class="type-lead mt-2 text-muted">
-              Each plan has its own folders and exclusions. {count(plans.length, 'plan')}.
+              Each plan has its own folders, exclusions and schedule. {count(plans.length, 'plan')}.
             </p>
           )}
         </div>
@@ -172,21 +228,22 @@ export function Plans({ onSessionEnd }: PageProps) {
       </div>
       {isError && <NotRead title="Could not load plans" readAt={dataUpdatedAt} onRetry={refetch} />}
       {problem}
+      {enabled.problem}
       {!plans && !isError && <p role="status">Reading the plans…</p>}
       {plans?.length === 0 && (
         <EmptyState icon="folder" title="No plans yet" action={create}>
-          A plan chooses folders and a storage class. Until one exists, nothing is backed up.
+          A plan chooses folders, a storage class and a schedule. Until one exists, nothing is backed up.
         </EmptyState>
       )}
       {!!plans?.length && (
         <ul class="border-line desktop:rounded-control desktop:border desktop:bg-surface">
           {plans.map((plan) => {
-            const { text, look = 'text-muted' } = lastResult(plan)
-            const reason = busyReason(plan.id, running)
+            const { text, look = 'text-muted' } = lastResult(plan, running)
+            const off = !plan.enabled && !isRunning(plan)
             return (
               <li
                 key={plan.id}
-                class="grid gap-x-8 gap-y-3 border-line py-5 max-desktop:border-t desktop:grid-cols-[minmax(0,1fr)_170px_170px] desktop:px-4 desktop:not-first:border-t"
+                class="grid gap-x-8 gap-y-3 border-line py-5 max-desktop:border-t desktop:grid-cols-[minmax(0,1fr)_170px_200px_170px] desktop:px-4 desktop:not-first:border-t"
               >
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -210,16 +267,36 @@ export function Plans({ onSessionEnd }: PageProps) {
                 <p class="desktop:pt-2.5">
                   <StorageClassName of={classOf[plan.storageClass]} />
                 </p>
+                <div class="desktop:pt-2.5">
+                  <p>{scheduleName(plan.schedule)}</p>
+                  <p class="text-muted">
+                    {plan.queuedAt
+                      ? `Queued since ${when(plan.queuedAt * 1000)}`
+                      : plan.nextRunAt
+                        ? `Next ${nextRun(plan.nextRunAt, now)}`
+                        : 'Will not run'}
+                  </p>
+                </div>
                 <div class="flex flex-col gap-1 [&_button]:w-full">
-                  <Button
-                    icon="run"
-                    kind={plan.runs.length ? 'secondary' : 'primary'}
-                    busy={starting === plan.id}
-                    disabledReason={reason}
-                    onClick={() => start(plan.id)}
-                  >
-                    Run now
-                  </Button>
+                  {off ? (
+                    <Button
+                      icon="play"
+                      busy={enabled.changing?.plan === plan.id}
+                      onClick={() => enabled.set({ plan: plan.id, enabled: true })}
+                    >
+                      Enable plan
+                    </Button>
+                  ) : (
+                    <Button
+                      icon="run"
+                      kind={plan.runs.length ? 'secondary' : 'primary'}
+                      busy={starting === plan.id}
+                      disabledReason={busyReason(plan, running)}
+                      onClick={() => start(plan.id)}
+                    >
+                      Run now
+                    </Button>
+                  )}
                   {running?.plan === plan.id && (
                     <Button kind="link" href={`/runs/${running.id}`}>
                       See the run
@@ -252,12 +329,14 @@ const Fact = ({ name, value, note }: { name: string; value: string; note?: strin
   </div>
 )
 
-export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
+export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
   const { data: plans, isError, dataUpdatedAt, refetch } = usePlans()
   const { start, starting, problem } = useRunNow(onSessionEnd)
+  const enabled = useEnabled(onSessionEnd)
   const { data: sources } = useSources()
   const [helpOpen, setHelpOpen] = useState(false)
   const plan = plans?.find((p) => p.id === id)
+  const { data: firstUpload } = useSourceSize(plan?.enabled && !plan.lastSnapshotAt ? plan.folders : [])
   if (!plan) {
     if (plans) return <NotFound what="plan" />
     return (
@@ -274,7 +353,9 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
   const [latest] = plan.runs
   const storageClass = classOf[plan.storageClass]
   const facts = Object.fromEntries(classFacts[storageClass])
-  const reason = busyReason(id, runningRun(plans!))
+  const running = runningRun(plans!)
+  const reason = busyReason(plan, running)
+  const isOn = enabled.changing?.enabled ?? plan.enabled
   const folderMissing =
     latest?.result === 'failed' &&
     sources &&
@@ -306,14 +387,44 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
         <PlanStatus plan={plan} />
       </div>
       <p class="type-lead wrap-anywhere text-muted">
-        Backs up {plan.folders.join(', ')} to {storageClasses[storageClass].name}.
+        Backs up {plan.folders.join(', ')} {everyTime(plan.schedule)} to {storageClasses[storageClass].name}
+        {!plan.enabled && ', when enabled'}.
       </p>
       {isError && <NotRead title="Could not load the plan" readAt={dataUpdatedAt} onRetry={refetch} />}
       {problem}
+      {enabled.problem}
       <Actions>
         {run}
         <Button href={`/plans/${id}/edit`}>Edit plan</Button>
+        <span class="inline-flex flex-wrap items-center gap-x-3 text-muted">
+          <Switch checked={isOn} onChange={(on) => enabled.set({ plan: id, enabled: on })}>
+            Enabled
+          </Switch>
+          {isOn ? 'Turn off to stop its backups. Snapshots are kept.' : 'Turn on to resume the schedule.'}
+        </span>
       </Actions>
+      {!plan.enabled && (
+        <Banner
+          tone="warn"
+          title="This plan is disabled and is not protecting new changes"
+          actions={
+            <Button
+              kind="primary"
+              icon="play"
+              busy={!!enabled.changing}
+              onClick={() => enabled.set({ plan: id, enabled: true })}
+            >
+              Enable plan
+            </Button>
+          }
+        >
+          No new snapshots until you enable it.{' '}
+          {plan.lastSnapshotAt
+            ? `The last good backup ended ${when(plan.lastSnapshotAt * 1000)}. Existing snapshots are kept.`
+            : 'Nothing is stored for it yet.'}
+        </Banner>
+      )}
+      <LargeFirstUpload bytes={firstUpload} />
       {latest ? (
         <>
           <RunProblem
@@ -348,6 +459,12 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
                   ...(!latest.snapshot && plan.lastSnapshotAt
                     ? ([['Last good backup', when(plan.lastSnapshotAt * 1000)]] as [string, string][])
                     : []),
+                  ...(plan.queuedAt || plan.nextRunAt
+                    ? ([['Next backup', plan.queuedAt ? waiting(running) : nextRun(plan.nextRunAt!, now)]] as [
+                        string,
+                        string,
+                      ][])
+                    : []),
                 ]}
               />
               <div class="mt-3">
@@ -357,9 +474,14 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
           </Section>
         </>
       ) : (
-        <Banner tone="info" title="No backup has run yet">
-          Nothing is stored for this plan, so there is nothing to restore. Run it now to make the first backup.
-        </Banner>
+        plan.enabled && (
+          <Banner tone="info" title="No backup has run yet">
+            Nothing is stored for this plan, so there is nothing to restore.{' '}
+            {plan.queuedAt ? waiting(running) : `The first backup starts ${whenThere(plan.nextRunAt!)}, or run it now.`}
+            {firstUpload !== undefined &&
+              ` The first upload is up to ${size(firstUpload)}, an estimate from the folder size.`}
+          </Banner>
+        )
       )}
       <Section title="Settings" note="A run uses the settings it started with. Edits apply from the next run.">
         <Panel>
@@ -371,6 +493,13 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
                 <>
                   {plan.exclusions.length ? folders(plan.exclusions) : 'None'}
                   <span class="type-caption mt-1 block text-muted">Rusticle’s own cache is always excluded.</span>
+                </>,
+              ],
+              [
+                'Schedule',
+                <>
+                  {scheduleName(plan.schedule)}
+                  <span class="type-caption mt-1 block text-muted">{zoneNote(now)}</span>
                 </>,
               ],
               [
@@ -405,8 +534,7 @@ export function PlanPage({ id, onSessionEnd }: PageProps & { id: number }) {
   )
 }
 
-/** now is the service's clock, because this computer's may differ. */
-export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number; now?: string }) {
+export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
   const { data: run, isError, dataUpdatedAt, refetch } = useRun(id)
   const { data: plans } = usePlans()
   const { start, starting, problem } = useRunNow(onSessionEnd)
@@ -420,6 +548,7 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number; now
     )
   const { settings, startedAt, endedAt, result, unreadFiles = [] } = run
   const started = when(startedAt * 1000)
+  const plan = plans?.find((p) => p.id === run.plan)
   return (
     <Columns
       aside={
@@ -436,10 +565,7 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number; now
         )
       }
     >
-      <Crumbs
-        plan={{ id: run.plan, name: plans?.find((p) => p.id === run.plan)?.name ?? settings.name }}
-        here={`Backup · ${started}`}
-      />
+      <Crumbs plan={{ id: run.plan, name: plan?.name ?? settings.name }} here={`Backup · ${started}`} />
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{settings.name}</h1>
         <span role="status">
@@ -476,7 +602,7 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number; now
                 </Button>
                 <Button
                   busy={starting !== undefined}
-                  disabledReason={plans && busyReason(run.plan, runningRun(plans))}
+                  disabledReason={plan && busyReason(plan, runningRun(plans!))}
                   onClick={() => start(run.plan)}
                 >
                   Run plan now

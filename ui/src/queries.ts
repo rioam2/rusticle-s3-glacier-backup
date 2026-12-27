@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/preact-query'
 import { useState } from 'preact/hooks'
 import type { CheckItem } from './data'
-import type { Plan, PlanAnswer, PlanSettings, Run, Sources } from './plan-data'
+import type { Plan, PlanAnswer, PlanInput, Run, Sources } from './plan-data'
 
 async function read<T>(path: string): Promise<T | null> {
   const res = await fetch(path, { signal: AbortSignal.timeout(10_000) })
@@ -20,14 +20,28 @@ const sourcesKey = ['sources']
 export const useSources = () =>
   useQuery({ queryKey: sourcesKey, queryFn: () => read<Sources>('/api/sources').then((a) => a!) })
 
-/** Starts a run and opens its page. The answer is why the service refused, if it did. */
+/** The bytes in some folders. The service reads all of them for it, so it is asked once for each choice. */
+export const useSourceSize = (folders: string[]) =>
+  useQuery({
+    queryKey: ['size', ...folders],
+    queryFn: async ({ signal }): Promise<number> => {
+      const query = new URLSearchParams(folders.map((f) => ['folder', f]))
+      const res = await fetch(`/api/sources/size?${query}`, { signal })
+      if (!res.ok) throw new Error(`folder size: ${res.status}`)
+      return (await res.json()).bytes
+    },
+    enabled: folders.length > 0,
+    staleTime: Infinity,
+  })
+
+/** Starts a run and opens its page, or the plan's if it has to wait. The answer is why the service refused, if it did. */
 async function startRun(plan: number, onSessionEnd: () => void): Promise<string | undefined> {
   const res = await fetch(`/api/plans/${plan}/runs`, { method: 'POST', signal: AbortSignal.timeout(10_000) })
   if (res.status === 401) return onSessionEnd() as undefined
   if (res.status === 500) throw new Error(`start the plan: ${res.status}`)
   const answer = await res.json()
   if (!res.ok) return answer.error
-  location.href = `/runs/${answer.id}`
+  location.href = answer.id ? `/runs/${answer.id}` : `/plans/${plan}`
 }
 
 export const useRun = (id: number) =>
@@ -43,8 +57,25 @@ export function useStartRun(onSessionEnd: () => void) {
   })
 }
 
+export function useSetEnabled(onSessionEnd: () => void) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ plan, enabled }: { plan: number; enabled: boolean }) => {
+      const res = await fetch(`/api/plans/${plan}`, {
+        method: 'PUT',
+        body: JSON.stringify({ enabled }),
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (res.status === 401) onSessionEnd()
+      else if (!res.ok) throw new Error(`enable the plan: ${res.status}`)
+    },
+    // Returned, so that the switch shows the choice until the plan is read again.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: plansKey }),
+  })
+}
+
 /** Creates a plan, or saves the one with this id. Its variable says whether to run it afterwards. */
-export function useSavePlan(settings: Partial<PlanSettings>, onSessionEnd: () => void, id?: number) {
+export function useSavePlan(settings: Partial<PlanInput>, onSessionEnd: () => void, id?: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async (run: boolean): Promise<PlanAnswer> => {

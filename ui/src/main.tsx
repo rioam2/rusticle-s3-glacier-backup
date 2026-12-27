@@ -54,8 +54,8 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
   const ended = useCallback(() => onSessionEnd({ state: 'signedOut', ended: 'unknown' }), [onSessionEnd])
   const { state, lostAt } = useLive(onSessionEnd)
   const queryClient = useQueryClient()
-  // Live updates say that a run started or ended. The pages then read it again.
-  const runs = state && [state.lastEnded, ...state.running.map((r) => r.id)].join()
+  // Live updates say that a run started, ended or waits. The pages then read it again.
+  const runs = state && [state.lastEnded, ...state.running.map((r) => r.id), 'queued', ...state.queued].join()
   useEffect(() => {
     if (runs) queryClient.invalidateQueries({ queryKey: runsKey })
   }, [queryClient, runs])
@@ -92,13 +92,13 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
         ) : section === 'runs' ? (
           <RunPage id={Number(id)} now={state?.time} onSessionEnd={ended} />
         ) : section === 'plans' && !id ? (
-          <Plans onSessionEnd={ended} />
+          <Plans now={state?.time} onSessionEnd={ended} />
         ) : section === 'plans' && id === 'new' ? (
-          <PlanForm onSessionEnd={ended} />
+          <PlanForm now={state?.time} onSessionEnd={ended} />
         ) : section === 'plans' && action === 'edit' ? (
-          <PlanForm id={Number(id)} onSessionEnd={ended} />
+          <PlanForm id={Number(id)} now={state?.time} onSessionEnd={ended} />
         ) : section === 'plans' ? (
-          <PlanPage id={Number(id)} onSessionEnd={ended} />
+          <PlanPage id={Number(id)} now={state?.time} onSessionEnd={ended} />
         ) : (
           <>
             <h1>Overview</h1>

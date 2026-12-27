@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { env } from 'node:process'
 import { keyId, secretKey, settingsBlock, StandInAWS } from './aws'
 
 export const password = 'correct horse battery'
@@ -14,6 +15,8 @@ export class Service {
   readonly source = join(realpathSync(mkdtempSync(join(tmpdir(), 'rusticle-source-'))), 'source')
   readonly aws = new StandInAWS()
   url = ''
+  /** The container's time zone, from the next start. */
+  zone = 'UTC'
   /** From the log. Only there while setup is unfinished. */
   code = ''
   private process?: ChildProcess
@@ -47,18 +50,22 @@ ${script}
     this.awsUrl ??= await this.aws.start()
     // A restart keeps the port, so an open page finds it again.
     const listen = this.url ? new URL(this.url).host : '127.0.0.1:0'
-    const process = (this.process = spawn('../bin/rusticle', [
-      '-listen',
-      listen,
-      '-config',
-      this.config,
-      '-rustic',
-      join(this.source, '../rustic'),
-      '-source',
-      this.source,
-      '-aws-endpoint',
-      this.awsUrl,
-    ]))
+    const process = (this.process = spawn(
+      '../bin/rusticle',
+      [
+        '-listen',
+        listen,
+        '-config',
+        this.config,
+        '-rustic',
+        join(this.source, '../rustic'),
+        '-source',
+        this.source,
+        '-aws-endpoint',
+        this.awsUrl,
+      ],
+      { env: { ...env, TZ: this.zone } },
+    ))
     this.url = await new Promise((done, reject) => {
       let log = ''
       process.stderr!.on('data', (data) => {
@@ -91,6 +98,11 @@ ${script}
     const kit = (await page.request.post(this.url + '/api/recovery-kit', { data: {} })).headers()['rusticle-kit']
     const res = await page.request.post(this.url + '/api/recovery-kit/confirmation', { data: { kit } })
     expect(res.status()).toBe(204)
+  }
+
+  /** Signs this page's browser in again, after a restart. */
+  async signIn(page: Page) {
+    expect((await page.request.post(this.url + '/api/session', { data: { password } })).status()).toBe(204)
   }
 
   /** Stops answering without closing connections, like a NAS that hangs. */
