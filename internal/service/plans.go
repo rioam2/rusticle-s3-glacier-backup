@@ -47,6 +47,28 @@ func (p *planSettings) columns() []any {
 	return append(p.runSettings.columns(), &p.Schedule.Day, &p.Schedule.Time, &p.Enabled)
 }
 
+// changed applies a request to the settings of a plan, or to the defaults without one. What the
+// request leaves out keeps its value.
+func changed(old *plan, request json.RawMessage) (planSettings, error) {
+	p := planSettings{Schedule: nightly, Enabled: true}
+	if old != nil {
+		p = old.planSettings
+		p.Folders, p.Exclusions = slices.Clone(p.Folders), slices.Clone(p.Exclusions) // reading JSON writes into them
+	}
+	return p, json.Unmarshal(request, &p)
+}
+
+func (p *planSettings) tidy() {
+	p.Name = strings.TrimSpace(p.Name)
+	patterns := list{}
+	for _, line := range p.Exclusions {
+		if line = strings.TrimSpace(line); line != "" {
+			patterns = append(patterns, line)
+		}
+	}
+	p.Exclusions = patterns
+}
+
 // list is stored as a JSON array.
 type list []string
 
@@ -135,8 +157,15 @@ func (s *Service) sources(w http.ResponseWriter, r *http.Request) {
 }
 
 // sourceSize adds up the files in some folders. It is what a first backup uploads at most, because
-// exclusions and compression make it less. It stops when the page no longer waits for it.
+// exclusions and compression make it less. It stops when the page no longer waits for it. Only one
+// runs at a time, because it reads every folder.
 func (s *Service) sourceSize(w http.ResponseWriter, r *http.Request) {
+	select {
+	case s.scanning <- struct{}{}:
+		defer func() { <-s.scanning }()
+	case <-r.Context().Done():
+		return
+	}
 	var bytes int64
 	for _, folder := range r.URL.Query()["folder"] {
 		if err := s.checkFolder(folder); err != nil {
@@ -236,14 +265,14 @@ type refusal struct {
 	Missing string            `json:"missing,omitempty"`
 }
 
-// checkPlan tidies the settings and checks what doesn't depend on other plans. old is the plan before an edit.
-func (s *Service) checkPlan(p *planSettings, old *plan, classes []string) refusal {
+// checkPlan checks what doesn't depend on other plans. old is the plan before an edit.
+func (s *Service) checkPlan(p planSettings, old *plan, classes []string) refusal {
 	refused := refusal{Errors: map[string]string{}}
-	p.Name = strings.TrimSpace(p.Name)
+	name := strings.TrimSpace(p.Name)
 	switch {
-	case p.Name == "":
+	case name == "":
 		refused.Errors["name"] = "Enter a plan name."
-	case utf8.RuneCountInString(p.Name) > 100 || strings.ContainsFunc(p.Name, func(r rune) bool { return !unicode.IsPrint(r) }):
+	case utf8.RuneCountInString(name) > 100 || strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }):
 		refused.Errors["name"] = "Use at most 100 letters, on one line."
 	}
 	if len(p.Folders) == 0 {
@@ -264,7 +293,6 @@ func (s *Service) checkPlan(p *planSettings, old *plan, classes []string) refusa
 			refused.Errors["folders"] = err.Error()
 		}
 	}
-	patterns := []string{}
 	for n, line := range p.Exclusions {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -273,9 +301,7 @@ func (s *Service) checkPlan(p *planSettings, old *plan, classes []string) refusa
 		if problem := patternProblem(line, s.sourceDir); problem != "" && refused.Errors["exclusions"] == "" {
 			refused.Errors["exclusions"] = fmt.Sprintf("Line %d is not a valid pattern: %s. %s", n+1, line, problem)
 		}
-		patterns = append(patterns, line)
 	}
-	p.Exclusions = patterns
 	if !slices.Contains(classes, p.StorageClass) {
 		refused.Errors["storageClass"] = "Choose a storage class."
 	}
@@ -301,8 +327,12 @@ const (
 	kitFirst = "save the recovery kit first"
 )
 
-// savePlan creates a plan if id is 0. What the request leaves out keeps its value, or gets the default.
+// savePlan creates a plan if id is 0.
 func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
+	var request json.RawMessage
+	if !readJSONUpTo(w, r, &request, maxPlanSize) {
+		return
+	}
 	confirmed, err := s.db.kitConfirmed()
 	if err != nil {
 		s.fail(w, err)
@@ -323,7 +353,6 @@ func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	var old *plan
-	in := planSettings{Schedule: nightly, Enabled: true}
 	if id != 0 {
 		n := slices.IndexFunc(plans, func(p plan) bool { return p.ID == id })
 		if n < 0 {
@@ -331,15 +360,16 @@ func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
 			return
 		}
 		old = &plans[n]
-		in = old.planSettings
-		in.Folders, in.Exclusions = slices.Clone(in.Folders), slices.Clone(in.Exclusions) // reading JSON writes into them
 	}
-	if !readJSONUpTo(w, r, &in, maxPlanSize) {
+	settings, err := changed(old, request)
+	if err != nil {
+		refuse(w, http.StatusBadRequest, "the request could not be read")
 		return
 	}
-	refused := s.checkPlan(&in, old, classes)
+	// This looks at folders, which may be slow, so it comes before the transaction.
+	refused := s.checkPlan(settings, old, classes)
 	if len(refused.Errors) == 0 && refused.Missing == "" {
-		saved, field, problem, err := s.db.savePlan(id, in)
+		saved, field, problem, err := s.db.savePlan(id, request)
 		if err != nil {
 			s.fail(w, err)
 			return
@@ -380,9 +410,9 @@ func readPlans(q querier) ([]plan, error) {
 	return plans, rows.Err()
 }
 
-// savePlan checks the settings against every other plan and saves them, as one step. It names
-// the field with a problem instead if they don't go together.
-func (s *store) savePlan(id int64, settings planSettings) (saved int64, field, problem string, err error) {
+// savePlan applies a request to a plan as it is now, checks the result against every other plan and
+// saves it, as one step. It names the field with a problem instead if they don't go together.
+func (s *store) savePlan(id int64, request json.RawMessage) (saved int64, field, problem string, err error) {
 	tx, err := s.Begin()
 	if err != nil {
 		return 0, "", "", err
@@ -392,6 +422,17 @@ func (s *store) savePlan(id int64, settings planSettings) (saved int64, field, p
 	if err != nil {
 		return 0, "", "", err
 	}
+	var old *plan
+	if n := slices.IndexFunc(plans, func(p plan) bool { return p.ID == id }); n >= 0 {
+		old = &plans[n]
+	} else if id != 0 {
+		return 0, "", "", errors.New(noPlan)
+	}
+	settings, err := changed(old, request)
+	if err != nil {
+		return 0, "", "", err
+	}
+	settings.tidy()
 	for _, p := range plans {
 		switch {
 		case p.ID == id && p.StorageClass != settings.StorageClass:

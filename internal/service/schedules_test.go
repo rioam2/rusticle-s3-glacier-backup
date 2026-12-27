@@ -2,9 +2,12 @@ package service_test
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,7 +29,7 @@ func TestPlansFromBeforeSchedulesBecomeNightly(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	edit(t, filepath.Join(dir, "rusticle.db"), `DROP TRIGGER keep_running_plans; DROP TABLE queue;
+	edit(t, filepath.Join(dir, "rusticle.db"), `DROP TRIGGER keep_running_plans; DROP TRIGGER deleted_plans_leave_queue; DROP TABLE queue;
 		ALTER TABLE plans DROP COLUMN schedule_day; ALTER TABLE plans DROP COLUMN schedule_time; ALTER TABLE plans DROP COLUMN enabled;
 		PRAGMA user_version = 5`)
 	i = start(t, o)
@@ -214,6 +217,10 @@ func TestSchedulesFollowTheContainersClock(t *testing.T) {
 			[]string{"2030-03-30T02:30:00+01:00", "2030-03-31T03:30:00+02:00", "2030-04-01T02:30:00+02:00"}},
 		"clocks skip midnight on the day": {"America/Santiago", "2030-09-01T12:00:00-04:00", schedule{new(0), "00:00"},
 			[]string{"2030-09-08T01:00:00-03:00", "2030-09-15T00:00:00-03:00"}},
+		"clocks skip the time into the next day": {"America/Nuuk", "2030-03-29T12:00:00-02:00", schedule{nil, "23:30"},
+			[]string{"2030-03-29T23:30:00-02:00", "2030-03-31T00:30:00-01:00", "2030-03-31T23:30:00-01:00"}},
+		"clocks skip the weekly time into the next day": {"America/Scoresbysund", "2030-03-29T12:00:00-02:00", schedule{new(6), "23:30"},
+			[]string{"2030-03-31T00:30:00-01:00", "2030-04-06T23:30:00-01:00"}},
 		"clocks go back": {"Europe/Berlin", "2030-10-25T12:00:00+02:00", schedule{nil, "04:00"},
 			[]string{"2030-10-26T04:00:00+02:00", "2030-10-27T04:00:00+01:00", "2030-10-28T04:00:00+01:00"}},
 		"the time comes twice, west": {"America/New_York", "2030-11-02T12:00:00-04:00", schedule{nil, "01:30"},
@@ -301,19 +308,126 @@ func TestDuePlansRunOneByOneAndAreNotQueuedTwice(t *testing.T) {
 	waitFor(t, "the enabled plan", func() bool { return len(i.plans(t)[3].Runs) == 1 })
 }
 
-// A NAS without a battery for its clock may start years ahead or behind, until it hears the time.
 func TestSchedulesSurviveAClockThatIsCorrected(t *testing.T) {
 	t.Parallel()
-	c := newClock()
-	_, _, i, s := installed(t, t.TempDir(), c, "", "A")
-	defer s.Close()
-	i.advance(t, c, 5*365*24*time.Hour)
-	waitFor(t, "a run", func() bool { runs := i.plans(t)[0].Runs; return len(runs) == 1 && runs[0].Result != "running" })
-	i.advance(t, c, -5*365*24*time.Hour)
-	time.Sleep(1500 * time.Millisecond)
-	if n := len(i.plans(t)[0].Runs); n != 1 {
-		t.Errorf("%d runs after the clock went back, want 1", n)
+	const night = 23 * time.Hour // from 03:04 to 02:04 the next day
+	ran := func(t *testing.T, i *instance, want int) {
+		t.Helper()
+		time.Sleep(1500 * time.Millisecond)
+		waitFor(t, "the runs", func() bool {
+			runs := i.plans(t)[0].Runs
+			return len(runs) >= want && (want == 0 || runs[0].Result != "running")
+		})
+		if n := len(i.plans(t)[0].Runs); n != want {
+			t.Fatalf("%d runs, want %d", n, want)
+		}
 	}
-	i.advance(t, c, 24*time.Hour)
-	waitFor(t, "the next night", func() bool { return len(i.plans(t)[0].Runs) == 2 })
+	// Clocks are often a bit off. The same night must not count twice.
+	t.Run("a little", func(t *testing.T) {
+		t.Parallel()
+		c := newClock()
+		_, _, i, s := installed(t, t.TempDir(), c, "", "A")
+		defer s.Close()
+		i.advance(t, c, night-4*time.Minute)
+		ran(t, i, 1)
+		i.advance(t, c, -90*time.Second)
+		ran(t, i, 1)
+		i.advance(t, c, 90*time.Second)
+		ran(t, i, 1)
+		i.advance(t, c, 24*time.Hour)
+		ran(t, i, 2)
+	})
+	t.Run("a little, right after the start", func(t *testing.T) {
+		t.Parallel()
+		c := &clock{now: time.Date(2030, 1, 2, 2, 0, 30, 0, time.UTC)}
+		_, _, i, s := installed(t, t.TempDir(), c, "", "A")
+		defer s.Close()
+		i.advance(t, c, -90*time.Second)
+		ran(t, i, 0)
+		i.advance(t, c, 90*time.Second)
+		ran(t, i, 1)
+	})
+	// A NAS without a battery for its clock may start far off, until it hears the time.
+	for name, off := range map[string]time.Duration{"most of a day": 20 * time.Hour, "years": 5 * 365 * 24 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newClock()
+			_, _, i, s := installed(t, t.TempDir(), c, "", "A")
+			defer s.Close()
+			i.advance(t, c, night+off-20*time.Hour)
+			ran(t, i, 1)
+			i.advance(t, c, -off)
+			ran(t, i, 1)
+			i.advance(t, c, 24*time.Hour)
+			ran(t, i, 2)
+		})
+	}
+}
+
+// An edit that is on its way while another page disables the plan must not enable it again.
+func TestAnEditKeepsWhatItLeavesOutAsItIsWhenItIsSaved(t *testing.T) {
+	t.Parallel()
+	_, _, i, s := installed(t, t.TempDir(), newClock(), "", "A")
+	defer s.Close()
+	body, send := io.Pipe()
+	req, err := http.NewRequest("PUT", i.url+"/api/plans/1", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := make(chan error)
+	go func() {
+		res, err := i.Do(req)
+		if err == nil {
+			res.Body.Close()
+			if res.StatusCode != 204 {
+				err = fmt.Errorf("edit = %d", res.StatusCode)
+			}
+		}
+		saved <- err
+	}()
+	fmt.Fprint(send, `{"name": "Slow`)
+	time.Sleep(200 * time.Millisecond)
+	i.edit(t, 1, map[string]bool{"enabled": false})
+	fmt.Fprint(send, `"}`)
+	send.Close()
+	if err := <-saved; err != nil {
+		t.Fatal(err)
+	}
+	if p := i.plans(t)[0]; p.Name != "Slow" || *p.Enabled {
+		t.Errorf("plan = %s, enabled = %v, want the new name and still disabled", p.Name, *p.Enabled)
+	}
+	// The same with both at once, which has no fixed order.
+	for n := range 200 {
+		i.edit(t, 1, map[string]bool{"enabled": true})
+		var wg sync.WaitGroup
+		wg.Go(func() { i.edit(t, 1, map[string]bool{"enabled": false}) })
+		wg.Go(func() { i.edit(t, 1, map[string]string{"name": fmt.Sprint("Name ", n)}) })
+		wg.Wait()
+		if p := i.plans(t)[0]; *p.Enabled || p.Name != fmt.Sprint("Name ", n) {
+			t.Fatalf("round %d: plan = %s, enabled = %v", n, p.Name, *p.Enabled)
+		}
+	}
+}
+
+// Plan numbers are used again, so a new plan must not find a place in the queue.
+func TestADeletedPlanLeavesTheQueue(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	o, l, i, s := installed(t, dir, newClock(), wait, "AB")
+	defer s.Close()
+	release := l.hold(t)
+	defer release()
+	i.startRun(t, 1)
+	i.queue(t, 2)
+	db := openDB(t, filepath.Join(dir, "rusticle.db")+"?_busy_timeout=5000")
+	defer db.Close()
+	if _, err := db.Exec("DELETE FROM plans WHERE id = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if id := i.createPlan(t, plan{Name: "New", Folders: []string{filepath.Join(o.SourceDir, "B")}, StorageClass: "GLACIER"}); id != 2 {
+		t.Fatalf("new plan = %d, and this test needs 2", id)
+	}
+	if p := i.plans(t)[1]; p.QueuedAt != nil {
+		t.Error("the new plan waits in the place of the deleted one")
+	}
 }

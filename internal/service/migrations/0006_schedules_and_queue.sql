@@ -9,6 +9,12 @@ CREATE TABLE queue (
   queued_at INTEGER NOT NULL -- Unix seconds
 ) STRICT;
 
+-- A later plan may get the same ID.
+CREATE TRIGGER deleted_plans_leave_queue AFTER DELETE ON plans
+BEGIN
+  DELETE FROM queue WHERE plan = OLD.id;
+END;
+
 CREATE TRIGGER keep_running_plans BEFORE DELETE ON plans
 WHEN EXISTS (SELECT * FROM runs WHERE plan = OLD.id AND result = 'running')
 BEGIN

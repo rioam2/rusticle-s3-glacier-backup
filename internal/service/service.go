@@ -54,6 +54,7 @@ type Service struct {
 	sessions      sessions
 	db            *store
 	vault         *vault
+	scanning      chan struct{} // holds one scan of folder sizes
 	ln            net.Listener
 	http          *http.Server
 
@@ -97,6 +98,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 		rustic:   rustic{program, configDir, o.AWSEndpoint},
 		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
 		sessions: sessions{now: o.Now, lastUsed: map[string]time.Time{}},
+		scanning: make(chan struct{}, 1),
 	}
 	if s.db, err = openStore(o.ConfigDir); err != nil {
 		return nil, err

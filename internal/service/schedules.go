@@ -29,7 +29,7 @@ func (s schedule) problem() string {
 // back, the hour that repeats counts once.
 func (s schedule) next(t time.Time) time.Time {
 	at, _ := time.Parse(clockTime, s.Time)
-	for n := 0; ; n++ {
+	for n := -1; ; n++ { // yesterday's time may have moved into today, when clocks went forward around midnight
 		in := func(zone *time.Location) time.Time {
 			return time.Date(t.Year(), t.Month(), t.Day()+n, at.Hour(), at.Minute(), 0, 0, zone)
 		}
@@ -52,7 +52,8 @@ func (s schedule) next(t time.Time) time.Time {
 // passed while Rusticle was stopped are not made up for.
 func (s *Service) followSchedules() {
 	last := s.now()
-	_, _, err := s.startNext() // what waited when Rusticle stopped
+	ran := map[int64]time.Time{} // when each plan last joined the queue
+	_, _, err := s.startNext()   // what waited when Rusticle stopped
 	for {
 		pause := time.Second
 		if err != nil && err != errStopping {
@@ -69,18 +70,25 @@ func (s *Service) followSchedules() {
 		if now.Truncate(time.Minute).Equal(last.Truncate(time.Minute)) && err == nil {
 			continue
 		}
+		if last.Sub(now) > time.Hour {
+			clear(ran) // the clock was far off, so what it said means nothing
+		}
 		var plans []plan
 		if plans, err = s.db.plans(); err != nil {
 			continue
 		}
 		var due []int64
 		for _, p := range plans {
-			if p.Enabled && !p.Schedule.next(last).After(now) {
+			// After a small correction, the clock passes the same time again.
+			if next := p.Schedule.next(last); p.Enabled && !next.After(now) && next.After(ran[p.ID]) {
 				due = append(due, p.ID)
 			}
 		}
 		if _, _, err = s.startNext(due...); err == nil {
 			last = now
+			for _, id := range due {
+				ran[id] = now
+			}
 		}
 	}
 }

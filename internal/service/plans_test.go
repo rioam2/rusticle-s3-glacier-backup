@@ -3,12 +3,14 @@ package service_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -364,4 +366,49 @@ func TestTheSizeOfAFirstUpload(t *testing.T) {
 			t.Errorf("size of %s = %d, want a refusal", folder, status)
 		}
 	}
+}
+
+// Each scan reads every folder, which keeps the disks of a NAS busy.
+func TestOneScanAtATime(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /proc")
+	}
+	paths := []string{"small/file"}
+	for n := range 5000 {
+		paths = append(paths, fmt.Sprintf("large/%d/file", n))
+	}
+	o := withSources(t, awsOptions(t.TempDir(), startStandIn(t)), paths...)
+	i := ready(t, o)
+	size := func(name string) {
+		if status := i.api(t, "GET", "/api/sources/size?folder="+url.QueryEscape(filepath.Join(o.SourceDir, name)), nil, nil); status != 200 {
+			t.Errorf("size of %s = %d", name, status)
+		}
+	}
+	// The service runs in this process, so the folders that it reads show here.
+	reading := func() bool {
+		fds, _ := os.ReadDir("/proc/self/fd")
+		return slices.ContainsFunc(fds, func(fd os.DirEntry) bool {
+			to, _ := os.Readlink("/proc/self/fd/" + fd.Name())
+			return strings.HasPrefix(to, filepath.Join(o.SourceDir, "large"))
+		})
+	}
+	large := make(chan struct{}, 1)
+	scan := func() { size("large"); large <- struct{}{} }
+	go scan()
+	for !reading() { // a folder is open only briefly, so this may miss a whole scan
+		select {
+		case <-large:
+			go scan()
+		default:
+		}
+	}
+	size("small")
+	for range 200 {
+		if reading() {
+			t.Error("the small scan did not wait for the large one")
+			break
+		}
+	}
+	<-large
 }
