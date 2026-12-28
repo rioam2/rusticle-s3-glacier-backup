@@ -1,24 +1,33 @@
 import { useState } from 'preact/hooks'
-import { Actions, Button, FolderPicker, StorageClassChoice, TextField } from './controls'
+import { Actions, Button, FolderPicker, Select, StorageClassChoice, TextField } from './controls'
 import { Details, Panel } from './data'
 import { Banner, ErrorSummary } from './feedback'
-import { sentence } from './format'
-import { classFacts, classOf, type ApiClass, type Plan, type PlanSettings, type Sources } from './plan-data'
-import { Columns, Crumbs, HowToMount, NotFound, NotRead, Section, type PageProps } from './plans'
-import { usePlans, useSavePlan, useSources } from './queries'
+import { sentence, size } from './format'
+import {
+  beforeFirstUpload,
+  classFacts,
+  classOf,
+  type ApiClass,
+  type Plan,
+  type PlanSettings,
+  type Sources,
+} from './plan-data'
+import { Columns, Crumbs, HowToMount, LargeFirstUpload, NotFound, NotRead, Section, type PageProps } from './plans'
+import { usePlans, useSavePlan, useSources, useSourceSize } from './queries'
+import { chosenTime, days, firstRun, nightly, zoneNote } from './schedule'
 import { NoAnswer } from './sign-in'
 import { storageClasses, StorageClassName, type StorageClass } from './status'
 
 const apiClasses = Object.entries(classOf) as [ApiClass, StorageClass][]
 
 /** Creates a plan, or edits the one with this id. */
-export function PlanForm({ id, onSessionEnd }: PageProps & { id?: number }) {
+export function PlanForm({ id, now, onSessionEnd }: PageProps & { id?: number }) {
   const plans = usePlans()
   const sources = useSources()
   const plan = plans.data?.find((p) => p.id === id)
   if (id !== undefined && plans.data && !plan) return <NotFound what="plan" />
   if (plans.data && sources.data)
-    return <Form plan={plan} plans={plans.data} sources={sources.data} onSessionEnd={onSessionEnd} />
+    return <Form plan={plan} plans={plans.data} sources={sources.data} now={now} onSessionEnd={onSessionEnd} />
   return (
     <>
       <h1>{id === undefined ? 'Create a plan' : 'Edit plan'}</h1>
@@ -39,17 +48,27 @@ export function PlanForm({ id, onSessionEnd }: PageProps & { id?: number }) {
 
 const list = (words: string[]) => words.join(', ').replace(/, ([^,]*)$/, ' and $1')
 
-function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan; plans: Plan[]; sources: Sources }) {
+function Form({
+  plan,
+  plans,
+  sources,
+  now,
+  onSessionEnd,
+}: PageProps & { plan?: Plan; plans: Plan[]; sources: Sources }) {
   const [name, setName] = useState(plan?.name ?? '')
   const [chosen, setChosen] = useState(plan?.folders ?? [])
   const [exclusions, setExclusions] = useState(plan?.exclusions.join('\n') ?? '')
   const [storageClass, setStorageClass] = useState(plan && classOf[plan.storageClass])
+  const [schedule, setSchedule] = useState(plan?.schedule ?? nightly)
+  const measured = !plan || beforeFirstUpload(plan)
+  const { data: firstUpload, isError: notMeasured } = useSourceSize(measured ? chosen : [])
   const [helpOpen, setHelpOpen] = useState(false)
   const settings: Partial<PlanSettings> = {
     name,
     folders: chosen,
     exclusions: exclusions.split('\n'),
     storageClass: apiClasses.find(([, c]) => c === storageClass)?.[0],
+    schedule,
   }
 
   const save = useSavePlan(settings, onSessionEnd, plan?.id)
@@ -79,11 +98,14 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
     !name.trim() && 'enter a plan name',
     !chosen.length && 'pick a folder',
     !storageClass && 'choose a storage class',
+    !schedule.time && 'enter a time',
   ].filter((t) => typeof t === 'string')
   const unchanged =
     plan &&
     name === plan.name &&
     exclusions === plan.exclusions.join('\n') &&
+    schedule.day === plan.schedule.day &&
+    schedule.time === plan.schedule.time &&
     chosen.length === plan.folders.length &&
     chosen.every((f) => plan.folders.includes(f))
   const reason = todo.length
@@ -115,6 +137,7 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
     ['folders', 'plan-folders'],
     ['exclusions', 'plan-exclusions'],
     ['storageClass', 'plan-class'],
+    ['schedule', 'plan-time'],
   ]
   const refused = fields.flatMap(([field, fieldId]) => (errors[field] ? [{ fieldId, message: errors[field] }] : []))
   const submit = (run: boolean) => save.mutate(run)
@@ -131,8 +154,21 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
             rows={[
               ['Back up', chosen.length ? chosen.join(', ') : 'Nothing yet'],
               ['To', storageClass ? <StorageClassName of={storageClass} /> : 'Not chosen yet'],
+              ['When', chosenTime(schedule)],
               ...(facts
                 ? (['Storage', 'Restore wait', 'Minimum charge'].map((f) => [f, facts[f]]) as [string, string][])
+                : []),
+              ...(measured && chosen.length
+                ? ([
+                    [
+                      'First upload',
+                      firstUpload !== undefined
+                        ? `Up to ${size(firstUpload)}. Other plans wait while it runs.`
+                        : notMeasured
+                          ? 'The folders could not be measured'
+                          : 'Measuring the folders…',
+                    ],
+                  ] as [string, string][])
                 : []),
             ]}
           />
@@ -147,7 +183,7 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
       <p class="type-lead text-muted">
         {plan
           ? 'Changes apply from the next run. A run in progress keeps the settings it started with.'
-          : 'A plan backs up some folders to one storage class. You can add more plans later.'}
+          : 'A plan backs up some folders on a schedule to one storage class. You can add more plans later.'}
       </p>
       {refused.length > 0 && <ErrorSummary title="Nothing has been saved" errors={refused} />}
       <form
@@ -234,7 +270,41 @@ function Form({ plan, plans, sources, onSessionEnd }: PageProps & { plan?: Plan;
             />
           </Section>
         )}
+        <Section title="Schedule">
+          <div class="grid items-start gap-3 desktop:grid-cols-3">
+            <Select
+              label="Repeats"
+              value={schedule.day === null ? 'nightly' : 'weekly'}
+              options={[
+                { value: 'nightly', label: 'Nightly' },
+                { value: 'weekly', label: 'Weekly' },
+              ]}
+              onChange={(repeats) => setSchedule({ ...schedule, day: repeats === 'weekly' ? 0 : null })}
+            />
+            {schedule.day !== null && (
+              <Select
+                label="Day"
+                value={String(schedule.day)}
+                options={days.map((label, day) => ({ value: String(day), label }))}
+                onChange={(day) => setSchedule({ ...schedule, day: Number(day) })}
+              />
+            )}
+            <TextField
+              label="Time"
+              id="plan-time"
+              type="time"
+              value={schedule.time}
+              onInput={(time) => setSchedule({ ...schedule, time })}
+              error={errors.schedule}
+            />
+          </div>
+          <p class="text-muted">
+            {zoneNote(now)}
+            {now && schedule.time && ` Next backup: ${firstRun(schedule, now)}.`}
+          </p>
+        </Section>
         <div class="flex flex-col gap-4 border-t border-line pt-5">
+          <LargeFirstUpload bytes={firstUpload} />
           {save.isError && <NoAnswer />}
           {error && !save.isPending && (
             <Banner tone="danger" title={`Could not ${plan ? 'save' : 'create'} the plan`} takeFocus>

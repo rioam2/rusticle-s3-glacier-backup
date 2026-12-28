@@ -1,5 +1,6 @@
-export const when = (time: string | number) =>
+export const when = (time: string | number | Date, timeZone?: string) =>
   new Date(time).toLocaleString([], {
+    timeZone,
     weekday: 'short',
     day: 'numeric',
     month: 'short',
@@ -17,6 +18,7 @@ export function size(bytes: number) {
 
 export function duration(seconds: number) {
   if (seconds < 60) return `${Math.max(0, Math.round(seconds))} s`
+  if (seconds >= 2 * 86_400) return `${(seconds / 86_400).toFixed(1)} days`
   const minutes = Math.round(seconds / 60)
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }

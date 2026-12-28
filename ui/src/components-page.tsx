@@ -147,6 +147,7 @@ function Fields() {
           hint="One pattern per line. Rusticle’s own cache is excluded for you."
         />
         <Select label="Schedule" value={schedule} options={schedules} onChange={setSchedule} />
+        <TextField label="Time" type="time" value="02:00" />
       </div>
     </Part>
   )

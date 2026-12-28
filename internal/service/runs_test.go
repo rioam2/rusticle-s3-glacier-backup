@@ -22,6 +22,10 @@ type run struct {
 	Plan     int64
 	Settings plan
 	Result   string
+
+	QueuedAt, StartedAt int64
+	QueuedBehind        string
+
 	EndedAt  *int64
 	Problem  *struct{ Title, Text string }
 	Snapshot string
@@ -362,7 +366,7 @@ func (l local) hold(t *testing.T) (release func()) {
 
 func TestOneBackupAtATimeWithTheSettingsItStartedWith(t *testing.T) {
 	t.Parallel()
-	i, l, in, password := planned(t, wait, "b/file", "c/file")
+	i, l, in, password := planned(t, wait, "b/file", "c/file", "d/file")
 	i.createPlan(t, plan{Name: "Plan C", Folders: []string{in("c")}, StorageClass: "GLACIER_IR"})
 	release := l.hold(t)
 	defer release()
@@ -381,38 +385,52 @@ func TestOneBackupAtATimeWithTheSettingsItStartedWith(t *testing.T) {
 			statuses[status]++
 			if status == 201 {
 				started = a
-			} else if !strings.Contains(a.Error, "is running") {
+			} else if status == 409 && !strings.Contains(a.Error, "already running") && !regexp.MustCompile(`already queued behind the Plan [AC] backup`).MatchString(a.Error) {
 				t.Errorf("refusal = %+v", a)
 			}
 		})
 	}
 	wg.Wait()
-	if statuses[201] != 1 || statuses[409] != 19 {
-		t.Fatalf("statuses = %v, want one run", statuses)
+	if statuses[201] != 1 || statuses[202] != 1 || statuses[409] != 18 {
+		t.Fatalf("statuses = %v, want one run and one plan in the queue", statuses)
 	}
 	r := i.run(t, started.ID)
 	if r.Result != "running" || r.EndedAt != nil {
 		t.Errorf("run = %+v", r)
 	}
-	if u, _ := i.follow(t)(); len(u.Running) != 1 || u.Running[0].ID != r.ID || u.Running[0].Name != r.Settings.Name {
-		t.Errorf("live update = %+v, want the run", u.Running)
+	other := 3 - r.Plan
+	if u, _ := i.follow(t)(); len(u.Running) != 1 || u.Running[0].ID != r.ID || u.Running[0].Name != r.Settings.Name || !slices.Equal(u.Queued, []int64{other}) {
+		t.Errorf("live update = %+v, %v, want the run and the plan that waits", u.Running, u.Queued)
 	}
-	// Edits apply from the next run.
+	for _, p := range i.plans(t) {
+		if (p.QueuedAt != nil) != (p.ID == other) {
+			t.Errorf("plan %d waits since %v", p.ID, p.QueuedAt)
+		}
+	}
+	// Edits apply from the next run, also to a plan that waits.
 	folders := r.Settings.Folders
-	edited := plan{Name: "Edited", Folders: []string{in("b")}, StorageClass: "GLACIER_IR"}
-	if status := i.api(t, "PUT", fmt.Sprintf("/api/plans/%d", r.Plan), edited, nil); status != 204 {
-		t.Fatalf("edit during a run = %d", status)
+	for id, p := range map[int64]plan{r.Plan: {Name: "Edited", Folders: []string{in("b")}}, other: {Name: "Waited", Folders: []string{in("d")}}} {
+		p.StorageClass = "GLACIER_IR"
+		if status := i.api(t, "PUT", fmt.Sprintf("/api/plans/%d", id), p, nil); status != 204 {
+			t.Fatalf("edit during a run = %d", status)
+		}
 	}
 	release()
 	r = i.finish(t, r.ID)
 	if r.Result != "succeeded" || !slices.Equal(r.Settings.Folders, folders) || r.Settings.Name == "Edited" {
 		t.Errorf("run = %+v, want the settings from its start", r)
 	}
-	if all := l.snapshots(t, password); len(all) != 1 || !slices.Equal(all[0].Paths, folders) {
-		t.Errorf("snapshots = %+v", all)
+	// The other one follows by itself.
+	waitFor(t, "the queue to empty", func() bool { return i.plans(t)[other-1].QueuedAt == nil })
+	next := i.finish(t, r.ID+1)
+	if next.Plan != other || next.Result != "succeeded" || next.Settings.Name != "Waited" || next.StartedAt < *r.EndedAt {
+		t.Errorf("next run = %+v, want the plan that waited, with its settings from now", next)
 	}
-	if u, _ := i.follow(t)(); len(u.Running) != 0 {
-		t.Errorf("live update after the run = %+v", u.Running)
+	if all := l.snapshots(t, password); len(all) != 2 {
+		t.Errorf("snapshots = %+v, want one for each plan", all)
+	}
+	if u, _ := i.follow(t)(); len(u.Running) != 0 || len(u.Queued) != 0 {
+		t.Errorf("live update after the runs = %+v, %v", u.Running, u.Queued)
 	}
 }
 

@@ -76,6 +76,7 @@ type update struct {
 		ID   int64
 		Name string
 	}
+	Queued []int64
 }
 
 // follow opens a stream of live updates. next reports false once the stream has ended.

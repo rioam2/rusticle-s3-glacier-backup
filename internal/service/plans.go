@@ -14,23 +14,59 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
-// planSettings is what the user chooses. A run keeps a copy of the ones it started with.
-type planSettings struct {
+// runSettings is what a run keeps a copy of when it starts.
+type runSettings struct {
 	Name         string `json:"name"`
 	Folders      list   `json:"folders"`
 	Exclusions   list   `json:"exclusions"` // gitignore patterns, as typed
 	StorageClass string `json:"storageClass"`
 }
 
-// settingsColumns are in the order of planSettings.columns, for plans and for runs.
-const settingsColumns = "name, folders, exclusions, storage_class"
+// runSettingsColumns are in the order of runSettings.columns, for plans and for runs.
+const runSettingsColumns = "name, folders, exclusions, storage_class"
+
+func (p *runSettings) columns() []any {
+	return []any{&p.Name, &p.Folders, &p.Exclusions, &p.StorageClass}
+}
+
+// planSettings is everything the user chooses for a plan.
+type planSettings struct {
+	runSettings
+	Schedule schedule `json:"schedule"`
+	Enabled  bool     `json:"enabled"`
+}
+
+const planSettingsColumns = runSettingsColumns + ", schedule_day, schedule_time, enabled"
 
 func (p *planSettings) columns() []any {
-	return []any{&p.Name, &p.Folders, &p.Exclusions, &p.StorageClass}
+	return append(p.runSettings.columns(), &p.Schedule.Day, &p.Schedule.Time, &p.Enabled)
+}
+
+// changed applies a request to the settings of a plan, or to the defaults without one. What the
+// request leaves out keeps its value.
+func changed(old *plan, request json.RawMessage) (planSettings, error) {
+	p := planSettings{Schedule: nightly, Enabled: true}
+	if old != nil {
+		p = old.planSettings
+		p.Folders, p.Exclusions = slices.Clone(p.Folders), slices.Clone(p.Exclusions) // reading JSON writes into them
+	}
+	return p, json.Unmarshal(request, &p)
+}
+
+func (p *planSettings) tidy() {
+	p.Name = strings.TrimSpace(p.Name)
+	patterns := list{}
+	for _, line := range p.Exclusions {
+		if line = strings.TrimSpace(line); line != "" {
+			patterns = append(patterns, line)
+		}
+	}
+	p.Exclusions = patterns
 }
 
 // list is stored as a JSON array.
@@ -52,8 +88,10 @@ func (l *list) Scan(value any) error {
 type plan struct {
 	ID int64 `json:"id"`
 	planSettings
-	LastSnapshotAt *int64 `json:"lastSnapshotAt"` // Unix seconds, NULL without a snapshot
-	Runs           []run  `json:"runs"`           // the latest ones, newest first
+	LastSnapshotAt *int64     `json:"lastSnapshotAt"` // Unix seconds, NULL without a snapshot
+	NextRunAt      *time.Time `json:"nextRunAt"`      // in the container's time zone, NULL if disabled
+	QueuedAt       *int64     `json:"queuedAt"`       // Unix seconds, NULL unless it waits for its turn
+	Runs           []run      `json:"runs"`           // the latest ones, newest first
 }
 
 // maxPlanSize limits what the form sends: long lists of folders and patterns.
@@ -71,6 +109,9 @@ func (s *Service) plans(w http.ResponseWriter, r *http.Request) {
 		if plans[n].Runs, err = s.db.runs("plan = ? ORDER BY id DESC LIMIT 10", plans[n].ID); err != nil {
 			s.fail(w, err)
 			return
+		}
+		if plans[n].Enabled {
+			plans[n].NextRunAt = new(plans[n].Schedule.next(s.now()))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"plans": plans})
@@ -113,6 +154,43 @@ func (s *Service) sources(w http.ResponseWriter, r *http.Request) {
 		folders = append(folders, f)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"folders": folders, "classes": classes})
+}
+
+// sourceSize adds up the files in some folders. It is what a first backup uploads at most, because
+// exclusions and compression make it less. It stops when the page no longer waits for it. Only one
+// runs at a time, because it reads every folder.
+func (s *Service) sourceSize(w http.ResponseWriter, r *http.Request) {
+	select {
+	case s.scanning <- struct{}{}:
+		defer func() { <-s.scanning }()
+	case <-r.Context().Done():
+		return
+	}
+	var bytes int64
+	for _, folder := range r.URL.Query()["folder"] {
+		if err := s.checkFolder(folder); err != nil {
+			refuse(w, http.StatusBadRequest, folder+" can't be measured")
+			return
+		}
+		filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
+			if r.Context().Err() != nil {
+				return fs.SkipAll
+			}
+			if err != nil {
+				return nil // it can't be backed up either
+			}
+			if entry.Name() == ownMarker {
+				return fs.SkipDir
+			}
+			if entry.Type().IsRegular() {
+				if info, err := entry.Info(); err == nil {
+					bytes += info.Size()
+				}
+			}
+			return nil
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"bytes": bytes})
 }
 
 func (s *Service) storageClasses() (classes []string, err error) {
@@ -187,14 +265,14 @@ type refusal struct {
 	Missing string            `json:"missing,omitempty"`
 }
 
-// checkPlan tidies the settings and checks what doesn't depend on other plans. old is the plan before an edit.
-func (s *Service) checkPlan(p *planSettings, old *plan, classes []string) refusal {
+// checkPlan checks what doesn't depend on other plans. old is the plan before an edit.
+func (s *Service) checkPlan(p planSettings, old *plan, classes []string) refusal {
 	refused := refusal{Errors: map[string]string{}}
-	p.Name = strings.TrimSpace(p.Name)
+	name := strings.TrimSpace(p.Name)
 	switch {
-	case p.Name == "":
+	case name == "":
 		refused.Errors["name"] = "Enter a plan name."
-	case utf8.RuneCountInString(p.Name) > 100 || strings.ContainsFunc(p.Name, func(r rune) bool { return !unicode.IsPrint(r) }):
+	case utf8.RuneCountInString(name) > 100 || strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }):
 		refused.Errors["name"] = "Use at most 100 letters, on one line."
 	}
 	if len(p.Folders) == 0 {
@@ -215,7 +293,6 @@ func (s *Service) checkPlan(p *planSettings, old *plan, classes []string) refusa
 			refused.Errors["folders"] = err.Error()
 		}
 	}
-	patterns := []string{}
 	for n, line := range p.Exclusions {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -224,11 +301,12 @@ func (s *Service) checkPlan(p *planSettings, old *plan, classes []string) refusa
 		if problem := patternProblem(line, s.sourceDir); problem != "" && refused.Errors["exclusions"] == "" {
 			refused.Errors["exclusions"] = fmt.Sprintf("Line %d is not a valid pattern: %s. %s", n+1, line, problem)
 		}
-		patterns = append(patterns, line)
 	}
-	p.Exclusions = patterns
 	if !slices.Contains(classes, p.StorageClass) {
 		refused.Errors["storageClass"] = "Choose a storage class."
+	}
+	if problem := p.Schedule.problem(); problem != "" {
+		refused.Errors["schedule"] = problem
 	}
 	return refused
 }
@@ -251,8 +329,8 @@ const (
 
 // savePlan creates a plan if id is 0.
 func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
-	var in planSettings
-	if !readJSONUpTo(w, r, &in, maxPlanSize) {
+	var request json.RawMessage
+	if !readJSONUpTo(w, r, &request, maxPlanSize) {
 		return
 	}
 	confirmed, err := s.db.kitConfirmed()
@@ -283,9 +361,15 @@ func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
 		}
 		old = &plans[n]
 	}
-	refused := s.checkPlan(&in, old, classes)
+	settings, err := changed(old, request)
+	if err != nil {
+		refuse(w, http.StatusBadRequest, "the request could not be read")
+		return
+	}
+	// This looks at folders, which may be slow, so it comes before the transaction.
+	refused := s.checkPlan(settings, old, classes)
 	if len(refused.Errors) == 0 && refused.Missing == "" {
-		saved, field, problem, err := s.db.savePlan(id, in)
+		saved, field, problem, err := s.db.savePlan(id, request)
 		if err != nil {
 			s.fail(w, err)
 			return
@@ -310,7 +394,7 @@ type querier interface {
 func (s *store) plans() ([]plan, error) { return readPlans(s) }
 
 func readPlans(q querier) ([]plan, error) {
-	rows, err := q.Query("SELECT id, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL), " + settingsColumns + " FROM plans ORDER BY id")
+	rows, err := q.Query("SELECT id, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL), (SELECT queued_at FROM queue WHERE plan = plans.id), " + planSettingsColumns + " FROM plans ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +402,7 @@ func readPlans(q querier) ([]plan, error) {
 	plans := []plan{}
 	for rows.Next() {
 		var p plan
-		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt}, p.columns()...)...); err != nil {
+		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt, &p.QueuedAt}, p.columns()...)...); err != nil {
 			return nil, err
 		}
 		plans = append(plans, p)
@@ -326,9 +410,9 @@ func readPlans(q querier) ([]plan, error) {
 	return plans, rows.Err()
 }
 
-// savePlan checks the settings against every other plan and saves them, as one step. It names
-// the field with a problem instead if they don't go together.
-func (s *store) savePlan(id int64, settings planSettings) (saved int64, field, problem string, err error) {
+// savePlan applies a request to a plan as it is now, checks the result against every other plan and
+// saves it, as one step. It names the field with a problem instead if they don't go together.
+func (s *store) savePlan(id int64, request json.RawMessage) (saved int64, field, problem string, err error) {
 	tx, err := s.Begin()
 	if err != nil {
 		return 0, "", "", err
@@ -338,6 +422,17 @@ func (s *store) savePlan(id int64, settings planSettings) (saved int64, field, p
 	if err != nil {
 		return 0, "", "", err
 	}
+	var old *plan
+	if n := slices.IndexFunc(plans, func(p plan) bool { return p.ID == id }); n >= 0 {
+		old = &plans[n]
+	} else if id != 0 {
+		return 0, "", "", errors.New(noPlan)
+	}
+	settings, err := changed(old, request)
+	if err != nil {
+		return 0, "", "", err
+	}
+	settings.tidy()
 	for _, p := range plans {
 		switch {
 		case p.ID == id && p.StorageClass != settings.StorageClass:
@@ -356,13 +451,18 @@ func (s *store) savePlan(id int64, settings planSettings) (saved int64, field, p
 	}
 	if id == 0 {
 		// Random, so that a plan never picks up the snapshots of an earlier install.
-		err = tx.QueryRow("INSERT INTO plans (label, "+settingsColumns+") VALUES (?, ?, ?, ?, ?) RETURNING id",
+		err = tx.QueryRow("INSERT INTO plans (label, "+planSettingsColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
 			append([]any{"plan-" + rand.Text()}, settings.columns()...)...).Scan(&saved)
 	} else {
-		_, err = tx.Exec("UPDATE plans SET ("+settingsColumns+") = (?, ?, ?, ?) WHERE id = ?", append(settings.columns(), id)...)
+		_, err = tx.Exec("UPDATE plans SET ("+planSettingsColumns+") = (?, ?, ?, ?, ?, ?, ?) WHERE id = ?", append(settings.columns(), id)...)
 	}
 	if err != nil {
 		return 0, "", "", err
+	}
+	if !settings.Enabled {
+		if _, err := tx.Exec("DELETE FROM queue WHERE plan = ?", id); err != nil {
+			return 0, "", "", err
+		}
 	}
 	return saved, "", "", tx.Commit()
 }

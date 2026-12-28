@@ -2,13 +2,22 @@ import type { Status, StorageClass } from './status'
 
 /** The names that AWS and the service use. */
 export type ApiClass = 'GLACIER_IR' | 'GLACIER' | 'DEEP_ARCHIVE'
-export type PlanSettings = { name: string; folders: string[]; exclusions: string[]; storageClass: ApiClass }
+/** What a run keeps a copy of. */
+export type RunSettings = { name: string; folders: string[]; exclusions: string[]; storageClass: ApiClass }
+/** In the container's time zone. day 0 is Sunday, and null is every day. */
+export type Schedule = { day: number | null; time: string }
+/** Everything the user chooses for a plan. */
+export type PlanSettings = RunSettings & { schedule: Schedule; enabled: boolean }
 /** One backup. Times are in Unix seconds. */
 export type Run = {
   id: number
   plan: number
   /** The plan's when the run started. */
-  settings: PlanSettings
+  settings: RunSettings
+  /** When its plan joined the queue. Null for runs from before the queue. */
+  queuedAt: number | null
+  /** The one backup that it waited for. Empty if it didn't wait, or for several. */
+  queuedBehind: string
   startedAt: number
   /** Also null if Rusticle stopped during the run. */
   endedAt: number | null
@@ -22,8 +31,16 @@ export type Run = {
   output: string
   unreadFiles?: { path: string; reason: string }[]
 }
-/** runs holds the latest ones, newest first. */
-export type Plan = PlanSettings & { id: number; lastSnapshotAt: number | null; runs: Run[] }
+export type Plan = PlanSettings & {
+  id: number
+  lastSnapshotAt: number | null
+  /** With the offset of the container's time zone, or null if the plan is disabled. */
+  nextRunAt: string | null
+  /** Since when it waits for its turn, or null. */
+  queuedAt: number | null
+  /** The latest ones, newest first. */
+  runs: Run[]
+}
 /** plan is the one that the folder belongs to, or 0. reason is why it can't be chosen. */
 export type Sources = { folders: { path: string; plan: number; reason: string }[]; classes: ApiClass[] }
 
@@ -63,6 +80,20 @@ export const classFacts: Record<StorageClass, [string, string][]> = {
     ['Suits', 'Photos and old archives'],
   ],
 }
+
+/** What a plan does now, or else how its last run ended. */
+export const planStatus = (plan: Plan): Status =>
+  plan.runs[0]?.result === 'running'
+    ? 'running'
+    : plan.queuedAt
+      ? 'queued'
+      : plan.enabled
+        ? (plan.runs[0]?.result ?? 'noBackupYet')
+        : 'disabled'
+
+/** Whether a plan still has everything to upload, and has not begun. */
+export const beforeFirstUpload = (plan: Plan) =>
+  !plan.lastSnapshotAt && !['running', 'queued'].includes(planStatus(plan))
 
 /** A run that has not ended. The service allows one. */
 export const runningRun = (plans: Plan[]) => plans.map((p) => p.runs[0]).find((r) => r?.result === 'running')
