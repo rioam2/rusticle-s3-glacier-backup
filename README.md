@@ -131,7 +131,9 @@ The backup key can add and hide data, read the hot buckets and the settings copy
 Paste the settings block and the backup key into Rusticle during setup. It tests them and saves them only if every check passes. The key is stored [encrypted](#the-encryption-key).
 
 - **The test never writes to AWS**, because an object in a locked bucket can't be removed for 90 to 180 days. A missing write permission may therefore only show at the first backup.
-- It refuses a key that can list every bucket in the account, permanently delete a version, thaw or read archived data, or change a lock. It finds out by asking for objects that don't exist, so nothing is touched. It can't tell whether a key may change bucket settings, because trying would risk changing them; the script below checks that.
+- It refuses a key that can list every bucket in the account, permanently delete a version, or thaw archived data. It finds out by asking for objects that don't exist, so nothing is touched.
+- Whether the key can read archived data only shows once there is some, so test the connection again in Settings after the first backup.
+- It can't tell whether a key may change bucket settings, because trying would risk changing them, or change a lock, because AWS's answer doesn't show it. The script below checks both, and reading archived data too.
 - It refuses storage that already holds a repository or a settings copy. This version can't recover an earlier install or connect an existing repository.
 
 To prove these limits in your account, run this with your admin credentials and [jq](https://jqlang.org) after applying:

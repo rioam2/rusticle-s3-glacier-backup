@@ -29,13 +29,13 @@ test('mistakes are named where they are, and nothing is saved until the test pas
 
   service.aws.waiting = true
   await button(page, 'Test connection').click()
-  await expect(checks(page)).toContainText(['Passed', 'Checking…', 'Waiting', 'Waiting', 'Waiting'])
+  await expect(checks(page)).toContainText(['Passed', 'Checking…', 'Waiting', 'Waiting'])
   await expect(button(page, 'Testing…')).toHaveAttribute('aria-busy', 'true')
   await expect(secret(page)).toBeDisabled()
   service.aws.tooPowerful = true
   service.aws.waiting = false
-  await expect(checks(page)).toContainText(['Passed', 'Passed', 'Passed', 'Failed', 'Not run'])
-  await expect(checks(page).nth(3)).toContainText('This key can read archived data')
+  await expect(checks(page)).toContainText(['Passed', 'Passed', 'Failed', 'Not run'])
+  await expect(checks(page).nth(2)).toContainText('This key can thaw archived data')
   await expect(page.getByRole('alert')).toBeFocused()
   await expect(page.getByRole('alert')).toContainText(/This is not the backup key.*Nothing was saved/)
   await expect(button(page, 'Continue')).toHaveAccessibleDescription('The test has to pass to continue.')
@@ -105,6 +105,8 @@ test('settings show the connection, and test it again', async ({ page, service }
   await button(page, 'Test the connection').click()
   await expect(section).toContainText('Connected.')
   await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(checks(page)).toContainText(['Passed', 'Passed', 'Passed', 'Not run'])
+  await expect(checks(page).nth(3)).toContainText('Test again after the first backup')
 })
 
 test('settings that cannot be read say so, and keep what was read before', async ({ page, service }) => {

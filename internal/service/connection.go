@@ -136,6 +136,10 @@ func (s *Service) test(w http.ResponseWriter, r *http.Request, c *connection, t 
 			states[n].State = "passed"
 			continue
 		}
+		if f.title == "" {
+			states[n].State, states[n].Detail = "notRun", f.detail
+			continue
+		}
 		states[n].State, states[n].Detail = "failed", f.detail
 		for later := n + 1; later < len(states); later++ {
 			states[later].State = "notRun"

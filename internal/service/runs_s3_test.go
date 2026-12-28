@@ -37,4 +37,7 @@ func TestBackupWithRealPolicies(t *testing.T) {
 		}
 		files(t, o.SourceDir, "documents/b")
 	}
+	if u := i.connect(t, "/api/connection/test", nil); u[len(u)-1].states() != "passed passed passed passed" {
+		t.Errorf("test with archived data = %+v", u[len(u)-1])
+	}
 }

@@ -232,7 +232,7 @@ export function Checklist({ label, items }: { label: string; items: CheckItem[] 
             <Icon name={icon} size={18} class={`mt-px ${look}`} />
             <div class="min-w-0 flex-1 wrap-anywhere">
               {name}
-              {detail && <p class="text-danger">{detail}</p>}
+              {detail && <p class={state === 'failed' ? 'text-danger' : 'text-muted'}>{detail}</p>}
             </div>
             <span class={state === 'failed' ? 'font-semibold text-danger' : 'text-muted'}>{word}</span>
           </li>

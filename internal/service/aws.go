@@ -57,8 +57,8 @@ func errorCode(err error) string {
 	return ""
 }
 
-// allowed interprets the answer to a request about an object that doesn't exist. AWS checks
-// the key first, so it says "not found" only to a key that may do this.
+// allowed interprets the answer to a request about an object that doesn't exist. It only suits
+// requests for which AWS checks the key first, so that it says "not found" only to a key that may do this.
 func allowed(err error) (bool, error) {
 	var res *awshttp.ResponseError
 	switch {
@@ -75,12 +75,20 @@ func allowed(err error) (bool, error) {
 // nowhere names an object that doesn't exist. It is never "config", which the backup key may read.
 func nowhere() *string { return aws.String("rusticle-key-check-" + rand.Text()) }
 
-func (c awsClient) mayRead(ctx context.Context, bucket string) (bool, error) {
-	out, err := c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucket, Key: nowhere()})
-	if err == nil {
+// mayRead tries one byte of an object that exists, because AWS tells a key that may list the
+// bucket that an object doesn't exist, even if the key may not read it.
+func (c awsClient) mayRead(ctx context.Context, bucket, key string) (bool, error) {
+	out, err := c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucket, Key: &key, Range: aws.String("bytes=0-0")})
+	switch {
+	case err == nil:
 		out.Body.Close()
+		return true, nil
+	case errorCode(err) == "InvalidObjectState": // it may, but the object needs a thaw first
+		return true, nil
+	case errorCode(err) == "AccessDenied":
+		return false, nil
 	}
-	return allowed(err)
+	return false, err
 }
 
 // mayDeleteVersions names a version, so even an allowed request adds no delete marker.
@@ -96,19 +104,13 @@ func (c awsClient) mayThaw(ctx context.Context, bucket string) (bool, error) {
 	return allowed(err)
 }
 
-func (c awsClient) mayUnlock(ctx context.Context, bucket string) (bool, error) {
-	_, err := c.s3.PutObjectRetention(ctx, &s3.PutObjectRetentionInput{Bucket: &bucket, Key: nowhere(), Retention: &types.ObjectLockRetention{
-		Mode: types.ObjectLockRetentionModeGovernance, RetainUntilDate: aws.Time(time.Now().Add(24 * time.Hour)),
-	}})
-	return allowed(err)
-}
-
 func (c awsClient) mayListBuckets(ctx context.Context) (bool, error) {
 	_, err := c.s3.ListBuckets(ctx, &s3.ListBucketsInput{})
 	return allowed(err)
 }
 
-// fault is why a check failed: detail belongs to the check, the rest to the whole page.
+// fault is why a check failed: detail belongs to the check, the rest to the whole page. Without
+// a title, the check couldn't be tried yet, which is no problem.
 type fault struct{ detail, title, advice string }
 
 // connectionTest runs checks in order. None of them writes: a test object in a locked bucket
@@ -126,14 +128,14 @@ type check struct {
 }
 
 var (
-	storedChecks = []check{
+	commonChecks = []check{
 		{"Read the settings block", func(*connectionTest, context.Context) *fault { return nil }}, // parsed before the test starts
 		{"Reach the repositories on AWS", (*connectionTest).reach},
 		{"Check the backup key is limited", (*connectionTest).limited},
-		{"Confirm it cannot read archived data", (*connectionTest).archived},
 	}
-	// Once Rusticle is in use, its own repositories hold data.
-	setupChecks = append(slices.Clone(storedChecks), check{"Confirm the repositories are new and empty", (*connectionTest).empty})
+	// New repositories hold no archived data to try. Once Rusticle is in use, they aren't empty.
+	setupChecks  = append(slices.Clone(commonChecks), check{"Confirm the repositories are new and empty", (*connectionTest).empty})
+	storedChecks = append(slices.Clone(commonChecks), check{"Confirm it cannot read archived data", (*connectionTest).archived})
 )
 
 func (t *connectionTest) reach(ctx context.Context) *fault {
@@ -147,16 +149,6 @@ func (t *connectionTest) reach(ctx context.Context) *fault {
 		}
 		return nil
 	}
-	read := func(bucket string) *fault {
-		may, err := t.aws.mayRead(ctx, bucket)
-		if err != nil {
-			return t.fault(err, bucket)
-		}
-		if !may {
-			return t.wrongKey("AWS does not let this key read " + bucket + ".")
-		}
-		return nil
-	}
 	for _, r := range t.block.Repositories {
 		content := "a repository in " + classNames[r.Class]
 		for _, bucket := range []string{r.Hot, r.Cold} {
@@ -164,18 +156,13 @@ func (t *connectionTest) reach(ctx context.Context) *fault {
 				return f
 			}
 		}
-		if f := read(r.Hot); f != nil {
-			return f
-		}
 	}
-	if f := list(t.block.SettingsBucket, "a settings copy"); f != nil {
-		return f
-	}
-	return read(t.block.SettingsBucket)
+	return list(t.block.SettingsBucket, "a settings copy")
 }
 
 // limited tries what the backup key's policy forbids, on objects that don't exist. Changes to
-// a bucket's own settings can't be tried without risk, so they aren't.
+// a bucket's own settings can't be tried without risk, so they aren't. Nor are changes to an
+// object's lock or reads: AWS looks for the object first, so it says "not found" to every key.
 func (t *connectionTest) limited(ctx context.Context) *fault {
 	refuse := func(what, bucket string, may bool, err error) *fault {
 		if err != nil {
@@ -201,23 +188,33 @@ func (t *connectionTest) limited(ctx context.Context) *fault {
 		if f := refuse("thaw archived data", r.Cold, may, err); f != nil {
 			return f
 		}
-		may, err = t.aws.mayUnlock(ctx, r.Cold)
-		if f := refuse("change how long data stays locked", r.Cold, may, err); f != nil {
-			return f
-		}
 	}
 	return nil
 }
 
 func (t *connectionTest) archived(ctx context.Context) *fault {
+	tried := false
 	for _, r := range t.block.Repositories {
-		may, err := t.aws.mayRead(ctx, r.Cold)
+		page, err := t.aws.s3.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &r.Cold, Prefix: aws.String("data/")})
+		if err != nil {
+			return t.fault(err, r.Cold)
+		}
+		// Empty objects stand for folders.
+		n := slices.IndexFunc(page.Contents, func(o types.Object) bool { return aws.ToInt64(o.Size) > 0 })
+		if n < 0 {
+			continue
+		}
+		may, err := t.aws.mayRead(ctx, r.Cold, *page.Contents[n].Key)
 		if err != nil {
 			return t.fault(err, r.Cold)
 		}
 		if may {
 			return t.tooPowerful("read archived data")
 		}
+		tried = true
+	}
+	if !tried {
+		return &fault{detail: "There is no archived data to try yet. Test again after the first backup."}
 	}
 	return nil
 }
