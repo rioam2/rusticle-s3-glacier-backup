@@ -89,6 +89,10 @@ func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 		fail(404, "NoSuchBucket")
 		return
 	}
+	if action == "Unlock" { // AWS looks for the object before it checks the key, so even a denied key gets this
+		fail(404, "NoSuchKey")
+		return
+	}
 	may := action == "List" || action == "ReadLifecycle" || action == "ReadLock" && strings.HasSuffix(bucket, "cold") ||
 		action == "Read" && !strings.HasSuffix(bucket, "cold")
 	if slices.Contains(a.refused, request) || !may && !slices.Contains(a.extra, request) {

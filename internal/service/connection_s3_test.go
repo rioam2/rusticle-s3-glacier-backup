@@ -29,7 +29,6 @@ func TestConnectionWithRealPolicies(t *testing.T) {
 		// Like the backup key, but each may do one thing more in the cold buckets.
 		"deletes": {limited, "This is not the backup key"},
 		"thaws":   {limited, "This is not the backup key"},
-		"unlocks": {limited, "This is not the backup key"},
 		"reads":   {"passed passed passed failed notRun", "This is not the backup key"},
 	} {
 		t.Run(identity, func(t *testing.T) {

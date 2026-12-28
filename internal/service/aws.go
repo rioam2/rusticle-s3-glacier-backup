@@ -57,8 +57,8 @@ func errorCode(err error) string {
 	return ""
 }
 
-// allowed interprets the answer to a request about an object that doesn't exist. AWS checks
-// the key first, so it says "not found" only to a key that may do this.
+// allowed interprets the answer to a request about an object that doesn't exist. For the
+// requests used here, AWS checks the key first, so it says "not found" only to a key that may do this.
 func allowed(err error) (bool, error) {
 	var res *awshttp.ResponseError
 	switch {
@@ -92,13 +92,6 @@ func (c awsClient) mayDeleteVersions(ctx context.Context, bucket string) (bool, 
 func (c awsClient) mayThaw(ctx context.Context, bucket string) (bool, error) {
 	_, err := c.s3.RestoreObject(ctx, &s3.RestoreObjectInput{Bucket: &bucket, Key: nowhere(), RestoreRequest: &types.RestoreRequest{
 		Days: aws.Int32(1), GlacierJobParameters: &types.GlacierJobParameters{Tier: types.TierBulk},
-	}})
-	return allowed(err)
-}
-
-func (c awsClient) mayUnlock(ctx context.Context, bucket string) (bool, error) {
-	_, err := c.s3.PutObjectRetention(ctx, &s3.PutObjectRetentionInput{Bucket: &bucket, Key: nowhere(), Retention: &types.ObjectLockRetention{
-		Mode: types.ObjectLockRetentionModeGovernance, RetainUntilDate: aws.Time(time.Now().Add(24 * time.Hour)),
 	}})
 	return allowed(err)
 }
@@ -175,7 +168,8 @@ func (t *connectionTest) reach(ctx context.Context) *fault {
 }
 
 // limited tries what the backup key's policy forbids, on objects that don't exist. Changes to
-// a bucket's own settings can't be tried without risk, so they aren't.
+// a bucket's own settings can't be tried without risk, so they aren't. Nor are changes to an
+// object's lock: AWS looks for the object first, so it says "not found" to every key.
 func (t *connectionTest) limited(ctx context.Context) *fault {
 	refuse := func(what, bucket string, may bool, err error) *fault {
 		if err != nil {
@@ -199,10 +193,6 @@ func (t *connectionTest) limited(ctx context.Context) *fault {
 	for _, r := range t.block.Repositories {
 		may, err := t.aws.mayThaw(ctx, r.Cold)
 		if f := refuse("thaw archived data", r.Cold, may, err); f != nil {
-			return f
-		}
-		may, err = t.aws.mayUnlock(ctx, r.Cold)
-		if f := refuse("change how long data stays locked", r.Cold, may, err); f != nil {
 			return f
 		}
 	}

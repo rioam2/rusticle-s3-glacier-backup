@@ -177,7 +177,7 @@ func TestAFailedConnectionNamesTheCheckAndTheFixAndSavesNothing(t *testing.T) {
 	i := start(t, awsOptions(dir, aws)).claim(t)
 	all := []string{"ListBuckets"}
 	for _, b := range []string{"example-ir-hot", "example-ir-cold", "example-fr-hot", "example-fr-cold", "example-da-hot", "example-da-cold", "example-settings"} {
-		all = append(all, "Read "+b, "DeleteVersion "+b, "Thaw "+b, "Unlock "+b)
+		all = append(all, "Read "+b, "DeleteVersion "+b, "Thaw "+b)
 	}
 	const reach, limited, archived, empty = "passed failed notRun notRun notRun", "passed passed failed notRun notRun", "passed passed passed failed notRun", "passed passed passed passed failed"
 	for name, c := range map[string]struct {
@@ -196,7 +196,6 @@ func TestAFailedConnectionNamesTheCheckAndTheFixAndSavesNothing(t *testing.T) {
 		"admin key":            {func() { aws.extra = all }, limited, "see every bucket", "This is not the backup key", "never paste an AWS admin key"},
 		"deletes for good":     {func() { aws.extra = []string{"DeleteVersion example-settings"} }, limited, "permanently delete", "This is not the backup key", "too powerful"},
 		"thaws":                {func() { aws.extra = []string{"Thaw example-da-cold"} }, limited, "thaw archived data", "This is not the backup key", "too powerful"},
-		"unlocks":              {func() { aws.extra = []string{"Unlock example-ir-cold"} }, limited, "stays locked", "This is not the backup key", "too powerful"},
 		"reads archived data":  {func() { aws.extra = []string{"Read example-da-cold"} }, archived, "This key can read archived data, so it is not the backup key.", "This is not the backup key", "too powerful"},
 		"repository in hot":    {func() { aws.holds["example-fr-hot"] = "config" }, empty, "a repository in Flexible Retrieval", "This storage is already in use", "can’t recover an earlier install or connect"},
 		"repository in cold":   {func() { aws.holds["example-da-cold"] = "data/00/x" }, empty, "a repository in Deep Archive", "This storage is already in use", "new, empty"},
