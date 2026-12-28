@@ -19,6 +19,7 @@ import (
 const (
 	webhookTimeout = 10 * time.Second
 	repeatAfter    = 3 * 24 * time.Hour // for a problem that goes on
+	alertPause     = 10 * time.Second   // after an alert that could not be handled
 )
 
 // alert is the JSON body that the webhook gets. README.md documents it.
@@ -52,54 +53,76 @@ func (a alert) email() (subject, text string) {
 // a slow alert delays no backup.
 func (s *Service) followAlerts() {
 	for {
+		var again <-chan time.Time
 		if err := s.sendDueAlerts(); err != nil {
-			s.log.Printf("alerts wait until the next run ends: %v", err)
+			s.log.Printf("some alerts can't be handled yet: %v", err)
+			again = time.After(alertPause)
 		}
 		select {
 		case <-s.alertDue:
+		case <-again:
 		case <-s.runsContext.Done():
 			return
 		}
 	}
 }
 
+// sendDueAlerts goes on after an alert that can't be handled, and leaves that one due.
 func (s *Service) sendDueAlerts() error {
-	for {
-		due, err := s.db.runs("id = (SELECT min(id) FROM runs WHERE alert_due = 1)")
-		if err != nil || len(due) == 0 {
-			return err
-		}
-		r := due[0]
-		_, err = s.sendAlert(s.runsContext, alert{"run", s.install, time.Unix(*r.Ended, 0).UTC(), r.Settings.Name, r.ID, r.Result, r.Problem.Title, r.Problem.Text})
-		if err != nil {
-			return err
-		}
+	due, err := s.db.dueAlerts()
+	for _, run := range due {
 		if s.runsContext.Err() != nil {
-			return nil // the next start sends what was cut off
+			return nil // the next start sends the rest
 		}
-		if _, err := s.db.Exec("UPDATE runs SET alert_due = 0 WHERE id = ?", r.ID); err != nil {
-			return err
+		if e := s.sendDueAlert(run); e != nil {
+			err = errors.Join(err, fmt.Errorf("run %d: %w", run, e))
 		}
 	}
+	return err
 }
 
-// sendAlert tries both paths at once. problems says why each did not accept the alert, and is empty for one that did.
+func (s *Service) sendDueAlert(run int64) error {
+	// This changes nothing. But if nothing can be saved, the alert would go out again after each pause.
+	if _, err := s.db.Exec("UPDATE runs SET alert_due = 1 WHERE id = ?", run); err != nil {
+		return err
+	}
+	runs, err := s.db.runs("id = ?", run)
+	if err != nil || len(runs) == 0 {
+		return err
+	}
+	r := runs[0]
+	a := alert{Event: "run", Install: s.install, Time: time.Unix(*r.Ended, 0).UTC(), Plan: r.Settings.Name, Run: r.ID, Result: r.Result}
+	if r.Problem != nil {
+		a.Title, a.Text = r.Problem.Title, r.Problem.Text
+	}
+	if _, err := s.sendAlert(s.runsContext, a); err != nil {
+		return err
+	}
+	if s.runsContext.Err() != nil {
+		return nil // the next start sends what was cut off
+	}
+	_, err = s.db.Exec("UPDATE runs SET alert_due = 0 WHERE id = ?", run)
+	return err
+}
+
+// sendAlert tries both channels at once. problems says why each did not accept the alert and what to do, and is
+// empty for one that did.
 func (s *Service) sendAlert(ctx context.Context, a alert) (problems map[string]string, err error) {
-	address, err := s.db.webhook(s.vault)
+	webhook, err := s.db.webhook()
 	if err != nil {
 		return nil, err
 	}
-	paths := map[string]func() string{"email": func() string { return s.sendEmail(ctx, a) }}
-	if address != "" {
-		paths["webhook"] = func() string { return s.sendWebhook(ctx, address, a) }
+	channels := map[string]func() string{"email": func() string { return s.sendEmail(ctx, a) }}
+	if webhook != nil {
+		channels["webhook"] = func() string { return s.sendWebhook(ctx, webhook, a) }
 	}
 	problems = map[string]string{}
 	at := s.now().Unix()
 	var mu sync.Mutex
 	var sending sync.WaitGroup
-	for path, send := range paths {
+	for channel, send := range channels {
 		sending.Go(func() {
-			if known, e := s.db.alerted(path, a.Run); known || e != nil {
+			if known, e := s.db.alerted(channel, a.Run, at); known || e != nil {
 				mu.Lock()
 				defer mu.Unlock()
 				err = errors.Join(err, e)
@@ -107,15 +130,15 @@ func (s *Service) sendAlert(ctx context.Context, a alert) (problems map[string]s
 			}
 			problem := send()
 			if problem != "" && ctx.Err() != nil {
-				return // cut off, which says nothing about the path
+				return // cut off, which says nothing about the channel
 			}
 			if problem != "" {
-				s.log.Printf("alert by %s was not accepted: %s", path, problem)
+				s.log.Printf("alert by %s was not accepted: %s", channel, problem)
 			}
-			saved := s.db.recordAlert(path, a.Run, at, problem)
+			saved := s.db.recordAlert(channel, webhook, a.Run, at, problem)
 			mu.Lock()
 			defer mu.Unlock()
-			problems[path], err = problem, errors.Join(err, saved)
+			problems[channel], err = problem, errors.Join(err, saved)
 		})
 	}
 	sending.Wait()
@@ -129,18 +152,19 @@ func (s *Service) sendEmail(ctx context.Context, a alert) (problem string) {
 	if err == nil && c == nil {
 		err = errors.New(notConnected)
 	}
+	var block settingsBlock
+	if err == nil {
+		block, _, err = parseSettingsBlock(c.settingsBlock)
+	}
 	if err != nil {
 		s.log.Printf("alert by email: %v", err)
-		return "Rusticle could not read its connection to AWS"
+		return "Rusticle could not read its connection to AWS. Read the container log, which says why."
 	}
-	block, _, err := parseSettingsBlock(c.settingsBlock)
-	if err != nil {
-		return "the stored settings block can't be used"
-	}
-	topic, err := newAWS(block.Region, s.awsEndpoint, c.key).alertTopic(ctx)
+	client := newAWS(block.Region, s.awsEndpoint, c.key)
+	topic, err := client.alertTopic(ctx)
 	if err == nil {
 		subject, text := a.email()
-		err = publish(ctx, block.Region, s.awsEndpoint, c.key, topic, subject, text)
+		err = client.publish(ctx, topic, subject, text)
 	}
 	switch code := errorCode(err); {
 	case err == nil:
@@ -148,22 +172,27 @@ func (s *Service) sendEmail(ctx context.Context, a alert) (problem string) {
 	case err == errNoTopic:
 		return err.Error()
 	case code != "":
-		return "AWS answered with the error " + code
+		return "AWS answered with the error " + code + ". Test the connection to AWS in Settings. If it works, run “terraform apply” again, which restores what the backup key may do."
 	}
-	return "AWS could not be reached"
+	return "AWS could not be reached. Check this NAS's internet connection."
 }
 
 // sendWebhook never passes on an error's own text, because that holds the address, which is a secret.
-func (s *Service) sendWebhook(ctx context.Context, address string, a alert) (problem string) {
+func (s *Service) sendWebhook(ctx context.Context, sealed []byte, a alert) (problem string) {
+	address, err := s.vault.open(webhookSecret, sealed)
+	if err != nil {
+		return "Rusticle could not read the stored address. Enter the address again."
+	}
 	ctx, cancel := context.WithTimeout(ctx, webhookTimeout)
 	defer cancel()
+	const check = " Check the address and that this NAS can reach it."
 	body, err := json.Marshal(a)
 	if err != nil {
-		return "the alert could not be written"
+		return "the alert could not be written. Report this as a bug."
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", address, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", string(address), bytes.NewReader(body))
 	if err != nil {
-		return "the address can't be used"
+		return "the address can't be used. Enter the address again."
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := direct.Do(req)
@@ -171,29 +200,28 @@ func (s *Service) sendWebhook(ctx context.Context, address string, a alert) (pro
 	var certificate *tls.CertificateVerificationError
 	switch {
 	case ctx.Err() != nil:
-		return fmt.Sprintf("it did not answer within %.0f seconds", webhookTimeout.Seconds())
+		return fmt.Sprintf("it did not answer within %.0f seconds.", webhookTimeout.Seconds()) + check
 	case errors.As(err, &name):
-		return "the name in its address was not found"
+		return "the name in its address was not found." + check
 	case errors.As(err, &certificate):
-		return "its certificate is not valid, or this container doesn't trust it"
+		return "its certificate is not valid, or this container doesn't trust it. Give the service a certificate that public authorities trust. On your home network, an http:// address works too."
 	case err != nil:
-		return "it could not be reached"
+		return "it could not be reached." + check
 	}
 	res.Body.Close() // unread, so its size and speed don't matter
-	if res.StatusCode/100 == 3 {
-		return fmt.Sprintf("it answered %d and points to another address, which Rusticle doesn't follow", res.StatusCode)
+	switch res.StatusCode / 100 {
+	case 2:
+		return ""
+	case 3:
+		return fmt.Sprintf("it answered %d and points to another address, which Rusticle doesn't follow. Enter the address it points to.", res.StatusCode)
+	case 5:
+		return fmt.Sprintf("it answered %d. Check the service that gets the webhook.", res.StatusCode)
 	}
-	if res.StatusCode/100 != 2 {
-		return fmt.Sprintf("it answered %d", res.StatusCode)
-	}
-	return ""
+	return fmt.Sprintf("it answered %d. Check the address, and that the service accepts Rusticle's JSON body.", res.StatusCode)
 }
 
-// direct doesn't follow redirects, so alerts reach only AWS and the address that the user entered.
-var direct = http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-
-// alertPath is what a path answered to the latest alerts. Failures count from the last one it accepted.
-type alertPath struct {
+// alertChannel is what a channel answered to the latest alerts. Failures count from the last one it accepted.
+type alertChannel struct {
 	Accepted *int64        `json:"acceptedAt"` // Unix seconds, also for a test alert
 	Failures int           `json:"failures"`
 	Last     *alertFailure `json:"lastFailure"`
@@ -209,15 +237,15 @@ type alertFailure struct {
 
 // alerts is what the settings page shows. It never holds the webhook's address.
 func (s *Service) alerts(w http.ResponseWriter, r *http.Request) {
-	email, err := s.db.alertPath("email")
+	email, err := s.db.alertChannel("email")
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	var webhook *alertPath
-	address, err := s.db.webhook(s.vault)
-	if err == nil && address != "" {
-		webhook, err = s.db.alertPath("webhook")
+	var webhook *alertChannel
+	address, err := s.db.webhook()
+	if err == nil && address != nil {
+		webhook, err = s.db.alertChannel("webhook")
 	}
 	if err != nil {
 		s.fail(w, err)
@@ -228,15 +256,16 @@ func (s *Service) alerts(w http.ResponseWriter, r *http.Request) {
 
 // alertFailures is for the bell, because an alert that doesn't arrive can't tell anyone.
 func (s *Service) alertFailures() (items []attentionItem) {
-	for _, path := range []string{"email", "webhook"} {
-		if p, err := s.db.alertPath(path); err == nil && p.Last != nil {
-			items = append(items, attentionItem{"Alerts by " + path + " fail", fmt.Sprintf("The latest alert, about plan %s, was not accepted: %s. Your backups are not affected. Open Alerts in Settings to correct it, then send a test alert.", p.Last.Plan, p.Last.Problem)})
+	for _, channel := range []string{"email", "webhook"} {
+		if p, err := s.db.alertChannel(channel); err == nil && p.Last != nil {
+			items = append(items, attentionItem{"Alerts by " + channel + " fail", fmt.Sprintf("Your backups are not affected. The latest alert, about plan %s, was not accepted: %s Then send a test alert under Alerts in Settings.", p.Last.Plan, p.Last.Problem)})
 		}
 	}
 	return items
 }
 
-// testAlert answers with why each path did not accept a test alert. A path that did has an empty text.
+// testAlert answers with why each channel did not accept a test alert, and what to do. A channel that did has
+// an empty text.
 func (s *Service) testAlert(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -284,18 +313,13 @@ func (s *Service) removeWebhook(w http.ResponseWriter, r *http.Request) {
 
 const webhookSecret = "webhook"
 
-// webhook returns the address, or "" if there is none.
-func (s *store) webhook(v *vault) (address string, err error) {
-	var sealed []byte
+// webhook returns the sealed address, or nil if there is none. Sealing the same address again gives another value.
+func (s *store) webhook() (sealed []byte, err error) {
 	err = s.QueryRow("SELECT value FROM secrets WHERE name = ?", webhookSecret).Scan(&sealed)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return nil, nil
 	}
-	if err != nil {
-		return "", err
-	}
-	plain, err := v.open(webhookSecret, sealed)
-	return string(plain), err
+	return sealed, err
 }
 
 // saveWebhook removes the webhook if address is empty. It also forgets what the old one accepted or refused.
@@ -305,7 +329,7 @@ func (s *store) saveWebhook(v *vault, address string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec("DELETE FROM alert_deliveries WHERE path = 'webhook'"); err != nil {
+	if _, err := tx.Exec("DELETE FROM alert_deliveries WHERE channel = 'webhook'"); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM secrets WHERE name = ?", webhookSecret); err != nil {
@@ -319,19 +343,37 @@ func (s *store) saveWebhook(v *vault, address string) error {
 	return tx.Commit()
 }
 
-// alerted says whether a path already accepted an alert about the problem of this run in the last
+// dueAlerts returns the runs that still need an alert, first to last.
+func (s *store) dueAlerts() (runs []int64, err error) {
+	rows, err := s.Query("SELECT id FROM runs WHERE alert_due = 1 ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var run int64
+		if err := rows.Scan(&run); err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
+}
+
+// alerted says whether a channel already accepted an alert about the problem of this run in the last
 // days, and the problem went on since then. A failure is over once a backup has a new snapshot, and
 // warnings are over after a backup without any. Files that were not skipped before are a new problem.
-func (s *store) alerted(path string, run int64) (bool, error) {
+// Alerts from after now don't count: the clock was wrong then.
+func (s *store) alerted(channel string, run, now int64) (bool, error) {
 	rows, err := s.Query(`SELECT earlier.output, latest.output FROM runs AS latest JOIN runs AS earlier USING (plan, result)
 		JOIN alert_deliveries ON alert_deliveries.run = earlier.id
-		WHERE latest.id = ? AND earlier.id <= latest.id AND path = ? AND alert_deliveries.problem IS NULL AND at > latest.ended_at - ?
+		WHERE latest.id = ? AND earlier.id <= latest.id AND channel = ? AND alert_deliveries.problem IS NULL AND at > latest.ended_at - ? AND at <= ?
 		AND NOT EXISTS (SELECT * FROM runs AS good WHERE good.plan = latest.plan AND good.id BETWEEN earlier.id AND latest.id
 			AND (good.result = 'succeeded' OR good.result = 'succeededWithWarnings' AND latest.result = 'failed'))
 		AND iif(latest.result = 'failed', earlier.problem_title = latest.problem_title AND earlier.problem_text = latest.problem_text,
 			earlier.unread >= latest.unread AND NOT EXISTS (
 				SELECT path FROM unread_files WHERE run = latest.id EXCEPT SELECT path FROM unread_files WHERE run = earlier.id))`,
-		run, path, int64(repeatAfter.Seconds()))
+		run, channel, int64(repeatAfter.Seconds()), now)
 	if err != nil {
 		return false, err
 	}
@@ -348,35 +390,42 @@ func (s *store) alerted(path string, run int64) (bool, error) {
 	return false, rows.Err()
 }
 
-// recordAlert keeps what a path answered. run is 0 for a test alert, which counts only if it was accepted.
-func (s *store) recordAlert(path string, run, at int64, problem string) error {
+// recordAlert keeps what a channel answered. run is 0 for a test alert, which counts only if it was accepted.
+// An answer from a webhook that was replaced or removed in the meantime doesn't count.
+func (s *store) recordAlert(channel string, webhook []byte, run, at int64, problem string) error {
 	tx, err := s.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if problem == "" { // the path works again, and only the latest test matters
-		if _, err := tx.Exec("DELETE FROM alert_deliveries WHERE path = ? AND (problem IS NOT NULL OR run IS NULL)", path); err != nil {
+	if channel == "webhook" {
+		var current bool
+		if err := tx.QueryRow("SELECT EXISTS (SELECT * FROM secrets WHERE name = ? AND value = ?)", webhookSecret, webhook).Scan(&current); err != nil || !current {
+			return err
+		}
+	}
+	if problem == "" { // the channel works again, and only the latest test matters
+		if _, err := tx.Exec("DELETE FROM alert_deliveries WHERE channel = ? AND (problem IS NOT NULL OR run IS NULL)", channel); err != nil {
 			return err
 		}
 	} else if run == 0 {
 		return nil
 	}
-	_, err = tx.Exec("INSERT OR REPLACE INTO alert_deliveries (path, run, at, problem) VALUES (?, nullif(?, 0), ?, nullif(?, ''))", path, run, at, problem)
+	_, err = tx.Exec("INSERT OR REPLACE INTO alert_deliveries (channel, run, at, problem) VALUES (?, nullif(?, 0), ?, nullif(?, ''))", channel, run, at, problem)
 	if err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func (s *store) alertPath(path string) (*alertPath, error) {
-	p := &alertPath{}
-	if err := s.QueryRow("SELECT max(at) FROM alert_deliveries WHERE path = ? AND problem IS NULL", path).Scan(&p.Accepted); err != nil {
+func (s *store) alertChannel(channel string) (*alertChannel, error) {
+	p := &alertChannel{}
+	if err := s.QueryRow("SELECT max(at) FROM alert_deliveries WHERE channel = ? AND problem IS NULL", channel).Scan(&p.Accepted); err != nil {
 		return nil, err
 	}
 	f := &alertFailure{}
 	err := s.QueryRow(`SELECT count(*) OVER (), runs.id, name, result, at, problem FROM alert_deliveries JOIN runs ON runs.id = run
-		WHERE path = ? AND problem IS NOT NULL ORDER BY runs.id DESC LIMIT 1`, path).Scan(&p.Failures, &f.Run, &f.Plan, &f.Result, &f.At, &f.Problem)
+		WHERE channel = ? AND problem IS NOT NULL ORDER BY runs.id DESC LIMIT 1`, channel).Scan(&p.Failures, &f.Run, &f.Plan, &f.Result, &f.At, &f.Problem)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, nil
 	}

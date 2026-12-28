@@ -1,0 +1,24 @@
+[INFO] using config /config/rustic-DEEP_ARCHIVE.toml
+[WARN] service=s3 name=rusticle-123456789012-deep-hot path=config: stat failed PermissionDenied (persistent) at stat, context: { service_operation: HeadObject, uri: https://s3.eu-north-1.amazonaws.com/rusticle-123456789012-deep-hot/config, response: Parts { status: 403, version: HTTP/1.1, headers: {"x-amz-request-id": "NLNTSQL9A28R2ZGC", "x-amz-id-2": "+25ykWNAjQ/ysT/qScFPJqNosMUKuto1ndSbwUiKuGE/Y+J2gYrkLEvSTencZSM9ZvSORSJDJNq=", "content-type": "application/xml", "date": "Sun, 27 Dec 2026 01:02:03 GMT", "server": "AmazonS3", "content-length": "302"} }, service: s3, path: config }
+[0m[0m[1m[31merror:[0m `rustic_core` experienced an error related to `the backend`.
+
+Message:
+Checking for the presence of `config` in the backend failed.
+
+We believe this is a bug, please report it by opening an issue at:
+https://github.com/rustic-rs/rustic_core/issues/new
+
+If you can, please attach an anonymized debug log to the issue.
+
+Thank you for helping us improve rustic!
+
+
+Some additional details ...
+
+Caused by:
+PermissionDenied (persistent) at stat, context: { service_operation: HeadObject, uri: https://s3.eu-north-1.amazonaws.com/rusticle-123456789012-deep-hot/config, response: Parts { status: 403, version: HTTP/1.1, headers: {"x-amz-request-id": "NLNTSQL9A28R2ZGC", "x-amz-id-2": "+25ykWNAjQ/ysT/qScFPJqNosMUKuto1ndSbwUiKuGE/Y+J2gYrkLEvSTencZSM9ZvSORSJDJNq=", "content-type": "application/xml", "date": "Sun, 27 Dec 2026 01:02:03 GMT", "server": "AmazonS3", "content-length": "302"} }, service: s3, path: config }
+
+
+Backtrace:
+disabled backtrace (set 'RUST_BACKTRACE="1"' environment variable to enable)
+

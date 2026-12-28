@@ -74,9 +74,8 @@ func (a *standIn) sent() []email {
 
 func (i *instance) setWebhook(t *testing.T, address string) {
 	t.Helper()
-	var a answer
 	if status := i.api(t, "PUT", "/api/alerts/webhook", body{"address": address}, nil); status != 204 {
-		t.Fatalf("set the webhook = %d %+v", status, a)
+		t.Fatalf("set the webhook = %d", status)
 	}
 }
 
@@ -109,13 +108,39 @@ func TestAFailedRunAlertsByEmailAndWebhook(t *testing.T) {
 // alerting is a finished install with a plan of each name. script stands in for rustic.
 func alerting(t *testing.T, aws *standIn, c *clock, script string, names ...string) (*instance, local) {
 	t.Helper()
+	i, _, _, l := launchAlerting(t, aws, c, script, names...)
+	return i, l
+}
+
+// launchAlerting is alerting for tests that stop the service themselves, or start it again.
+func launchAlerting(t *testing.T, aws *standIn, c *clock, script string, names ...string) (*instance, *service.Service, service.Options, local) {
+	t.Helper()
 	o, l := alertingOptions(t, aws, c, script, names...)
-	i := ready(t, o)
+	i, s := launch(t, o)
+	t.Cleanup(func() { s.Close() })
+	i.setUp(t)
 	for _, name := range names {
 		// The clock starts on a Wednesday, so no test gets to this time.
 		i.createPlan(t, plan{Name: name, Folders: []string{o.SourceDir + "/" + name}, StorageClass: "GLACIER", Schedule: &schedule{new(2), "02:00"}})
 	}
-	return i, l
+	return i, s, o, l
+}
+
+// setUp finishes setup.
+func (i *instance) setUp(t *testing.T) {
+	t.Helper()
+	i.claim(t)
+	i.connect(t, "/api/connection", connection())
+	_, res := i.download(t, "")
+	i.confirmKit(t, res)
+}
+
+// again starts a stopped service, signed in.
+func again(t *testing.T, o service.Options) *instance {
+	t.Helper()
+	i := start(t, o)
+	i.send(t, "POST", "/api/session", body{"password": password})
+	return i
 }
 
 func alertingOptions(t *testing.T, aws *standIn, c *clock, script string, names ...string) (service.Options, local) {
@@ -126,14 +151,24 @@ func alertingOptions(t *testing.T, aws *standIn, c *clock, script string, names 
 	}
 	o := withSources(t, awsOptions(t.TempDir(), aws), paths...)
 	o.Now = c.Now
-	return withRepository(t, o, script)
+	o, l := withRepository(t, o, script)
+	testdata, err := filepath.Abs("testdata/rustic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(l.dir, "testdata"), []byte(testdata), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return o, l
 }
 
 // script makes rustic do what the file "do" next to it says: work, fail, or skip the files it names.
+// A failure is named after a file in testdata/rustic, which holds what rustic 0.12.0 really printed for an
+// answer from an S3 server. The paths and the server's address were replaced.
 const script = `if [ $backup ]; then
 	read -r do rest <"$(dirname "$0")/do"
 	case $do in
-		fail) printf 'request 1234 failed\n[ERROR] attempt 1\nerror: the backend\n\nMessage: %s, request_id: "%s7A"\n' "$rest" $$ >&2; exit 1;;
+		fail) cat "$(cat "$(dirname "$0")/testdata")/$rest.txt" >&2; exit 1;;
 		skip) real "$@"; for f in $rest; do echo "[WARN] error: archival /source/$f: Error: Failed" >&2; done; exit 3;;
 	esac
 fi`
@@ -156,13 +191,15 @@ func TestAContinuingProblemIsNotRepeatedEachTime(t *testing.T) {
 		want  bool
 	}
 	for name, steps := range map[string][]step{
-		"the same failure comes again after three days":  {{0, 1, "fail offline", true}, {day, 1, "fail offline", false}, {day, 1, "fail offline", false}, {day + time.Hour, 1, "fail offline", true}, {day, 1, "fail offline", false}},
-		"another failure gets through":                   {{0, 1, "fail offline", true}, {day, 1, "fail wrong key", true}, {0, 1, "fail offline", false}},
-		"a failure after a good backup is new":           {{0, 1, "fail offline", true}, {day, 1, "work", false}, {day, 1, "fail offline", true}},
-		"a failure after one with warnings is new":       {{0, 1, "fail offline", true}, {0, 1, "skip a", true}, {0, 1, "fail offline", true}, {0, 1, "skip a", false}},
+		"the same failure comes again after three days":  {{0, 1, "fail upload-denied", true}, {day, 1, "fail upload-denied-later", false}, {day, 1, "fail upload-denied", false}, {day + time.Hour, 1, "fail upload-denied-later", true}, {day, 1, "fail upload-denied", false}},
+		"the same failure before any upload":             {{0, 1, "fail open-denied", true}, {day, 1, "fail open-denied-later", false}},
+		"another bucket or error gets through":           {{0, 1, "fail upload-denied", true}, {0, 1, "fail upload-to-hot-denied", true}, {0, 1, "fail upload-wrong-key", true}, {day, 1, "fail open-denied", true}, {0, 1, "fail upload-denied-later", false}},
+		"an alert from the future suppresses nothing":    {{0, 1, "fail upload-denied", true}, {-365 * day, 1, "fail upload-denied-later", true}, {day, 1, "fail upload-denied", false}},
+		"a failure after a good backup is new":           {{0, 1, "fail upload-denied", true}, {day, 1, "work", false}, {day, 1, "fail upload-denied", true}},
+		"a failure after one with warnings is new":       {{0, 1, "fail upload-denied", true}, {0, 1, "skip a", true}, {0, 1, "fail upload-denied", true}, {0, 1, "skip a", false}},
 		"only a file that was not skipped before is new": {{0, 1, "skip a b", true}, {day, 1, "skip a b", false}, {0, 1, "skip b", false}, {0, 1, "skip b c", true}},
 		"warnings after a good backup are new":           {{0, 1, "skip a", true}, {0, 1, "work", false}, {0, 1, "skip a", true}},
-		"each plan counts on its own":                    {{0, 1, "fail offline", true}, {0, 2, "fail offline", true}, {0, 2, "work", false}, {0, 1, "fail offline", false}},
+		"each plan counts on its own":                    {{0, 1, "fail upload-denied", true}, {0, 2, "fail upload-denied", true}, {0, 2, "work", false}, {0, 1, "fail upload-denied", false}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -171,7 +208,7 @@ func TestAContinuingProblemIsNotRepeatedEachTime(t *testing.T) {
 			i, l := alerting(t, aws, c, script, "A", "B", "C")
 			var want, got []int64
 			for _, s := range steps {
-				if s.after > 0 {
+				if s.after != 0 {
 					c.Advance(s.after)
 					i.send(t, "POST", "/api/session", body{"password": password}) // the old session has ended
 				}
@@ -183,7 +220,7 @@ func TestAContinuingProblemIsNotRepeatedEachTime(t *testing.T) {
 				}
 			}
 			// Alerts go out in the order of the runs, so after this one, none is left that shouldn't be.
-			l.next(t, "fail differently")
+			l.next(t, "fail open-denied")
 			want = append(want, i.backUp(t, 3).ID)
 			waitFor(t, "the last alert", func() bool { return len(aws.sent()) >= len(want) })
 			for _, e := range aws.sent() {
@@ -197,7 +234,7 @@ func TestAContinuingProblemIsNotRepeatedEachTime(t *testing.T) {
 	}
 }
 
-type alertPath struct {
+type alertChannel struct {
 	AcceptedAt  *int64
 	Failures    int
 	LastFailure *struct {
@@ -208,8 +245,8 @@ type alertPath struct {
 
 type alertState struct {
 	Install string
-	Email   alertPath
-	Webhook *alertPath
+	Email   alertChannel
+	Webhook *alertChannel
 }
 
 func (i *instance) alerts(t *testing.T) (a alertState) {
@@ -220,9 +257,16 @@ func (i *instance) alerts(t *testing.T) (a alertState) {
 	return a
 }
 
+// attention is what is under the bell.
+func (i *instance) attention(t *testing.T) string {
+	t.Helper()
+	u, _ := i.follow(t)()
+	return fmt.Sprint(u.Attention)
+}
+
 type testAnswer struct{ Email, Webhook *string }
 
-// testAlert returns what each path answered: "" if it accepted the alert, "not set" if there is no webhook.
+// testAlert returns what each channel answered: "" if it accepted the alert, "not set" if there is no webhook.
 func (i *instance) testAlert(t *testing.T) (email, webhook string) {
 	t.Helper()
 	var a testAnswer
@@ -235,7 +279,7 @@ func (i *instance) testAlert(t *testing.T) (email, webhook string) {
 	return *a.Email, *a.Webhook
 }
 
-func TestATestAlertSaysWhichPathAcceptedIt(t *testing.T) {
+func TestATestAlertSaysWhichChannelAcceptedIt(t *testing.T) {
 	t.Parallel()
 	c, hook, aws := newClock(), startReceiver(t), startStandIn(t)
 	i, _ := alerting(t, aws, c, "")
@@ -262,15 +306,15 @@ func TestATestAlertSaysWhichPathAcceptedIt(t *testing.T) {
 	// A failed test shows at once and is not kept.
 	hook.answer(404)
 	aws.set(func() { aws.refused = []string{"Publish"} })
-	if e, w := i.testAlert(t); e != "AWS answered with the error AuthorizationError" || w != "it answered 404" {
+	if e, w := i.testAlert(t); !strings.HasPrefix(e, "AWS answered with the error AuthorizationError. Test the connection") || w != "it answered 404. Check the address, and that the service accepts Rusticle's JSON body." {
 		t.Errorf("refused = %q, %q", e, w)
 	}
 	aws.set(func() { aws.refused = []string{"DescribeAlarms"} })
-	if e, _ := i.testAlert(t); e != "AWS answered with the error AccessDenied" {
+	if e, _ := i.testAlert(t); !strings.HasPrefix(e, "AWS answered with the error AccessDenied. ") {
 		t.Errorf("no access to the alarms = %q", e)
 	}
 	aws.set(func() { aws.refused, aws.topic = nil, "arn:aws:sns:eu-north-1:123456789012:other" })
-	if e, _ := i.testAlert(t); !strings.Contains(e, "no alarm that names the alert topic") {
+	if e, _ := i.testAlert(t); !strings.Contains(e, "no alarm that names the alert topic. Run “terraform apply” again.") {
 		t.Errorf("no topic = %q", e)
 	}
 	if a := i.alerts(t); a.Email.Failures != 0 || a.Webhook.Failures != 0 {
@@ -284,31 +328,27 @@ func TestAlertsThatAreNotAcceptedShowUntilOneIs(t *testing.T) {
 	i, l := alerting(t, aws, c, script, "A")
 	i.setWebhook(t, hook.address)
 	hook.answer(500)
-	for n, problem := range []string{"fail offline", "fail offline", "fail wrong key"} {
+	for n, problem := range []string{"fail upload-denied", "fail upload-denied-later", "fail upload-wrong-key"} {
 		l.next(t, problem)
 		i.backUp(t, 1)
 		// It was never accepted, so the same problem is tried again.
 		waitFor(t, "the webhook to refuse it", func() bool { return i.alerts(t).Webhook.Failures == n+1 })
 	}
 	a := i.alerts(t)
-	if f := a.Webhook.LastFailure; f == nil || f.Run != 3 || f.Plan != "A" || f.Result != "failed" || f.At != c.Now().Unix() || f.Problem != "it answered 500" || a.Webhook.AcceptedAt != nil {
+	if f := a.Webhook.LastFailure; f == nil || f.Run != 3 || f.Plan != "A" || f.Result != "failed" || f.At != c.Now().Unix() || f.Problem != "it answered 500. Check the service that gets the webhook." || a.Webhook.AcceptedAt != nil {
 		t.Errorf("webhook = %+v with %+v", a.Webhook, f)
 	}
 	if a.Email.Failures != 0 || a.Email.AcceptedAt == nil || len(aws.sent()) != 2 {
 		t.Errorf("email = %+v, want it unaffected by the webhook", a.Email)
 	}
-	attention := func() bool {
-		u, _ := i.follow(t)()
-		return strings.Contains(fmt.Sprint(u.Attention), "was not accepted: it answered 500")
-	}
-	if !attention() {
-		t.Error("nothing under the bell")
+	if got := i.attention(t); !strings.Contains(got, "was not accepted: it answered 500") {
+		t.Errorf("under the bell = %q", got)
 	}
 	hook.answer(200)
 	if _, w := i.testAlert(t); w != "" {
 		t.Errorf("test = %q", w)
 	}
-	if a := i.alerts(t); a.Webhook.Failures != 0 || a.Webhook.LastFailure != nil || attention() {
+	if a := i.alerts(t); a.Webhook.Failures != 0 || a.Webhook.LastFailure != nil || i.attention(t) != "[]" {
 		t.Errorf("after the webhook works again = %+v", a.Webhook)
 	}
 }
@@ -363,13 +403,14 @@ func TestAWebhookThatDoesNotWorkSaysWhy(t *testing.T) {
 	secure := httptest.NewTLSServer(nil)
 	t.Cleanup(secure.Close)
 	secure.Config.ErrorLog = log.New(io.Discard, "", 0)
+	const check = " Check the address and that this NAS can reach it."
 	cases := map[string]string{
-		serve(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, elsewhere.address, 307) }): "it answered 307 and points to another address, which Rusticle doesn't follow",
-		serve(func(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) }):                 "it could not be reached",
+		serve(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, elsewhere.address, 307) }): "it answered 307 and points to another address, which Rusticle doesn't follow. Enter the address it points to.",
+		serve(func(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) }):                 "it could not be reached." + check,
 		serve(func(w http.ResponseWriter, r *http.Request) {
 			io.Copy(io.Discard, r.Body) // otherwise it doesn't notice that the service hung up
 			<-r.Context().Done()
-		}): "it did not answer within 10 seconds",
+		}): "it did not answer within 10 seconds." + check,
 		// Only the status counts, so neither the size nor the speed of the rest matters.
 		serve(func(w http.ResponseWriter, r *http.Request) {
 			for http.NewResponseController(w).Flush() == nil {
@@ -378,11 +419,11 @@ func TestAWebhookThatDoesNotWorkSaysWhy(t *testing.T) {
 				}
 			}
 		}): "",
-		closed.URL + webhookSecret: "it could not be reached",
-		secure.URL + webhookSecret: "its certificate is not valid, or this container doesn't trust it",
+		closed.URL + webhookSecret: "it could not be reached." + check,
+		secure.URL + webhookSecret: "its certificate is not valid, or this container doesn't trust it. Give the service a certificate that public authorities trust. On your home network, an http:// address works too.",
 	}
 	if os.Getenv("HTTP_PROXY")+os.Getenv("http_proxy") == "" { // a proxy looks up the name itself
-		cases["http://rusticle-test.invalid"+webhookSecret] = "the name in its address was not found"
+		cases["http://rusticle-test.invalid"+webhookSecret] = "the name in its address was not found." + check
 	}
 	for address, want := range cases {
 		i.setWebhook(t, address)
@@ -406,15 +447,7 @@ func TestAWebhookThatDoesNotWorkSaysWhy(t *testing.T) {
 func TestASlowWebhookHoldsUpNothing(t *testing.T) {
 	t.Parallel()
 	aws := startStandIn(t)
-	o, l := alertingOptions(t, aws, newClock(), script, "A", "B")
-	i, s := launch(t, o)
-	i.claim(t)
-	i.connect(t, "/api/connection", connection())
-	_, res := i.download(t, "")
-	i.confirmKit(t, res)
-	for _, name := range []string{"A", "B"} {
-		i.createPlan(t, plan{Name: name, Folders: []string{o.SourceDir + "/" + name}, StorageClass: "GLACIER"})
-	}
+	i, s, o, l := launchAlerting(t, aws, newClock(), script, "A", "B")
 	reached := make(chan struct{}, 10)
 	hanging := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
@@ -424,7 +457,7 @@ func TestASlowWebhookHoldsUpNothing(t *testing.T) {
 	t.Cleanup(hanging.Close)
 	i.setWebhook(t, hanging.URL)
 	began := time.Now()
-	l.next(t, "fail offline")
+	l.next(t, "fail upload-denied")
 	i.backUp(t, 1)
 	<-reached
 	l.next(t, "work")
@@ -441,8 +474,7 @@ func TestASlowWebhookHoldsUpNothing(t *testing.T) {
 	if took := time.Since(began); took > 4*time.Second {
 		t.Errorf("stopping took %v", took)
 	}
-	i = start(t, o)
-	i.send(t, "POST", "/api/session", body{"password": password})
+	i = again(t, o)
 	<-reached
 	if a := i.alerts(t); a.Webhook.Failures != 0 {
 		t.Errorf("being cut off counts as a failure: %+v", a.Webhook.LastFailure)
@@ -455,21 +487,14 @@ func TestASlowWebhookHoldsUpNothing(t *testing.T) {
 func TestRunsFromBeforeAlertsStayQuiet(t *testing.T) {
 	t.Parallel()
 	aws := startStandIn(t)
-	o, _ := alertingOptions(t, aws, newClock(), failing, "A")
-	i, s := launch(t, o)
-	i.claim(t)
-	i.connect(t, "/api/connection", connection())
-	_, res := i.download(t, "")
-	i.confirmKit(t, res)
-	i.createPlan(t, plan{Name: "A", Folders: []string{o.SourceDir + "/A"}, StorageClass: "GLACIER"})
+	i, s, o, _ := launchAlerting(t, aws, newClock(), failing, "A")
 	i.backUp(t, 1)
 	waitFor(t, "the alert", func() bool { return len(aws.sent()) == 1 })
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	edit(t, filepath.Join(o.ConfigDir, "rusticle.db"), undoAlerts+"PRAGMA user_version = 6")
-	i = start(t, o)
-	i.send(t, "POST", "/api/session", body{"password": password})
+	i = again(t, o)
 	i.backUp(t, 1)
 	waitFor(t, "the alert about the new run", func() bool { return len(aws.sent()) == 2 })
 	if text := aws.sent()[1].text; !strings.Contains(text, "Run: 2") {
@@ -489,7 +514,7 @@ func TestTheWebhookAddressStaysPrivate(t *testing.T) {
 		w.testAlert(t)
 	}
 	hook.Close()
-	if _, got := w.testAlert(t); got != "it could not be reached" {
+	if _, got := w.testAlert(t); !strings.HasPrefix(got, "it could not be reached.") {
 		t.Errorf("closed webhook = %q", got)
 	}
 	w.alerts(t)
@@ -525,10 +550,7 @@ func TestOnlyAWSAndTheWebhookAreContacted(t *testing.T) {
 	}
 	env := []string{"HTTP_PROXY=" + proxy.URL, "HTTPS_PROXY=" + proxy.URL, "http_proxy=" + proxy.URL, "https_proxy=" + proxy.URL, "ALL_PROXY=" + proxy.URL, "NO_PROXY=", "no_proxy="}
 	w := startWatchedWith(t, env, "-aws-endpoint", "http://aws.example", "-source", source)
-	w.claim(t)
-	w.connect(t, "/api/connection", connection())
-	_, res := w.download(t, "")
-	w.confirmKit(t, res)
+	w.setUp(t)
 	w.setWebhook(t, "http://hook.example"+webhookSecret)
 	w.createPlan(t, plan{Name: "A", Folders: []string{filepath.Join(source, "a")}, StorageClass: "GLACIER"})
 	if r := w.backUp(t, 1); r.Result != "succeeded" {
@@ -545,4 +567,93 @@ func TestOnlyAWSAndTheWebhookAreContacted(t *testing.T) {
 	if len(contacted) != 2 || contacted["aws.example"] == 0 || contacted["hook.example"] != 2 {
 		t.Errorf("contacted %v, want only AWS and the webhook", contacted)
 	}
+}
+
+// An answer that comes after the webhook was replaced or removed says nothing about the new one.
+func TestAnAnswerCountsOnlyForTheSavedWebhook(t *testing.T) {
+	t.Parallel()
+	for name, status := range map[string]int{"replaced": 200, "removed": 500} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			aws, second := startStandIn(t), startReceiver(t)
+			i, l := alerting(t, aws, newClock(), script, "A", "B")
+			reached, release := make(chan struct{}, 2), make(chan struct{})
+			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reached <- struct{}{}
+				<-release
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(first.Close)
+			i.setWebhook(t, first.URL)
+			l.next(t, "fail upload-denied")
+			i.backUp(t, 1)
+			<-reached
+			if name == "replaced" {
+				i.setWebhook(t, second.address)
+			} else if status := i.api(t, "DELETE", "/api/alerts/webhook", nil, nil); status != 204 {
+				t.Fatalf("remove = %d", status)
+			}
+			close(release)
+			i.backUp(t, 2) // its alert goes out after the answer to the first one was handled
+			waitFor(t, "the second alert", func() bool { return len(aws.sent()) == 2 })
+			if name == "removed" {
+				if a := i.alerts(t); a.Webhook != nil || i.attention(t) != "[]" {
+					t.Errorf("webhook = %+v, under the bell = %s", a.Webhook, i.attention(t))
+				}
+				return
+			}
+			waitFor(t, "the new webhook", func() bool { return len(second.alerts()) == 1 })
+			i.backUp(t, 1)
+			waitFor(t, "the first plan's problem at the new webhook", func() bool { return len(second.alerts()) == 2 })
+		})
+	}
+}
+
+func TestAnUnreadableWebhookAddressDoesNotStopEmail(t *testing.T) {
+	t.Parallel()
+	aws := startStandIn(t)
+	i, _, o, _ := launchAlerting(t, aws, newClock(), failing, "A")
+	i.setWebhook(t, startReceiver(t).address)
+	edit(t, filepath.Join(o.ConfigDir, "rusticle.db"), "UPDATE secrets SET value = randomblob(60) WHERE name = 'webhook'")
+	i.backUp(t, 1)
+	waitFor(t, "the email", func() bool { return len(aws.sent()) == 1 })
+	waitFor(t, "the webhook's failure", func() bool { a := i.alerts(t); return a.Webhook != nil && a.Webhook.Failures == 1 })
+	if got := i.attention(t); !strings.Contains(got, "Alerts by webhook fail") || !strings.Contains(got, "Enter the address again") {
+		t.Errorf("under the bell = %q", got)
+	}
+	i.setWebhook(t, startReceiver(t).address)
+	if got := i.attention(t); got != "[]" {
+		t.Errorf("under the bell with a new address = %q", got)
+	}
+}
+
+func TestAnAlertThatCannotBeHandledIsTriedAgainAndHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	aws := startStandIn(t)
+	i, _, o, _ := launchAlerting(t, aws, newClock(), failing, "A", "B")
+	db := filepath.Join(o.ConfigDir, "rusticle.db")
+	edit(t, db, "CREATE TRIGGER broken BEFORE UPDATE OF alert_due ON runs WHEN old.alert_due = 1 AND old.id = 1 BEGIN SELECT RAISE(ABORT, 'broken'); END")
+	i.backUp(t, 1)
+	i.backUp(t, 2)
+	waitFor(t, "the second alert", func() bool {
+		return slices.ContainsFunc(aws.sent(), func(e email) bool { return strings.Contains(e.text, "Run: 2") })
+	})
+	if n := len(aws.sent()); n != 1 {
+		t.Errorf("%d emails, want none about a run that can't be marked as done", n)
+	}
+	edit(t, db, "DROP TRIGGER broken")
+	waitFor(t, "the first alert, without another run", func() bool { return len(aws.sent()) == 2 })
+}
+
+func TestADueAlertWithoutAProblemDoesNotStopTheService(t *testing.T) {
+	t.Parallel()
+	aws := startStandIn(t)
+	i, s, o, _ := launchAlerting(t, aws, newClock(), "", "A")
+	i.backUp(t, 1)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	edit(t, filepath.Join(o.ConfigDir, "rusticle.db"), "UPDATE runs SET result = 'failed', snapshot = NULL, alert_due = 1")
+	again(t, o)
+	waitFor(t, "the alert", func() bool { return len(aws.sent()) == 1 })
 }

@@ -348,7 +348,7 @@ var alarmNames = []string{"rusticle-missed-backup", "rusticle-mass-deletion"}
 
 const alertTopicName = "rusticle-alerts"
 
-var errNoTopic = errors.New("AWS has no alarm that names the alert topic, so run “terraform apply” again")
+var errNoTopic = errors.New("AWS has no alarm that names the alert topic. Run “terraform apply” again.")
 
 // alertTopic asks AWS where its own alarms send their alerts, because settings blocks don't name the topic.
 func (c awsClient) alertTopic(ctx context.Context) (arn string, err error) {
@@ -366,16 +366,33 @@ func (c awsClient) alertTopic(ctx context.Context) (arn string, err error) {
 	return "", errNoTopic
 }
 
+// snsAddress derives the server from CloudWatch's, because no installed package knows it. Some regions
+// have another domain.
+func (c awsClient) snsAddress(ctx context.Context) (string, error) {
+	o := c.cloudwatch.Options()
+	server, err := o.EndpointResolverV2.ResolveEndpoint(ctx, cloudwatch.EndpointParameters{Region: &o.Region, Endpoint: o.BaseEndpoint}.WithDefaults())
+	return strings.Replace(server.URI.String(), "//monitoring.", "//sns.", 1), err
+}
+
 // publish sends an email through a topic. This is the only SNS request, so it does without AWS's SNS package.
-func publish(ctx context.Context, region, endpoint string, key backupKey, topic, subject, text string) error {
+func (c awsClient) publish(ctx context.Context, topic, subject, text string) error {
+	o := c.cloudwatch.Options()
+	address, err := c.snsAddress(ctx)
+	if err != nil {
+		return err
+	}
+	key, err := o.Credentials.Retrieve(ctx)
+	if err != nil {
+		return err
+	}
 	form := url.Values{"Action": {"Publish"}, "Version": {"2010-03-31"}, "TopicArn": {topic}, "Subject": {subject}, "Message": {text}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, "POST", cmp.Or(endpoint, "https://sns."+region+".amazonaws.com")+"/", strings.NewReader(form))
+	req, err := http.NewRequestWithContext(ctx, "POST", address+"/", strings.NewReader(form))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	hash := sha256.Sum256([]byte(form))
-	if err := v4.NewSigner().SignHTTP(ctx, aws.Credentials{AccessKeyID: key.ID, SecretAccessKey: key.Secret}, req, hex.EncodeToString(hash[:]), "sns", region, time.Now()); err != nil {
+	if err := v4.NewSigner().SignHTTP(ctx, key, req, hex.EncodeToString(hash[:]), "sns", o.Region, time.Now()); err != nil {
 		return err
 	}
 	res, err := direct.Do(req)
