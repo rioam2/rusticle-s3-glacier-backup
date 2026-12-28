@@ -1,2 +1,5 @@
 /bin/
 /config/
+
+# Worktrees for Claude
+.claude/worktrees/
