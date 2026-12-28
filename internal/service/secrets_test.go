@@ -50,6 +50,12 @@ var buildRusticle = sync.OnceValues(func() (string, error) {
 
 func startWatched(t *testing.T, args ...string) *watched {
 	t.Helper()
+	return startWatchedWith(t, nil, args...)
+}
+
+// startWatchedWith also sets environment variables, such as HTTP_PROXY=http://localhost:1.
+func startWatchedWith(t *testing.T, env []string, args ...string) *watched {
+	t.Helper()
 	program, err := buildRusticle()
 	if err != nil {
 		t.Fatalf("build: %v\n%s", err, program)
@@ -66,6 +72,7 @@ func startWatched(t *testing.T, args ...string) *watched {
 	w.Transport = recorder{w.responses}
 
 	cmd := exec.Command(program, append([]string{"-listen", "127.0.0.1:0", "-config", w.configDir, "-rustic", w.rustic}, args...)...)
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = w.log, w.log
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

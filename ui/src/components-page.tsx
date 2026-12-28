@@ -247,6 +247,11 @@ function Statuses() {
         <StatusChip status="noBackupYet" />
       </div>
       <div class="flex flex-wrap items-start gap-x-5 gap-y-4">
+        <StatusChip status="accepted" />
+        <StatusChip status="notAccepted" />
+        <StatusChip status="noAlertYet" />
+      </div>
+      <div class="flex flex-wrap items-start gap-x-5 gap-y-4">
         <StatusChip status="current" />
         <StatusChip status="stale" detail="from 16 Dec 06:00" />
         <StatusChip status="refreshing" />

@@ -1,16 +1,24 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
@@ -320,8 +328,7 @@ func (c awsClient) readLimits(ctx context.Context, block settingsBlock) (values 
 	if len(recovery) == len(block.Repositories) {
 		values["recoveryDays"] = recovery
 	}
-	// The names are in terraform/alerts.tf.
-	alarms, e := c.cloudwatch.DescribeAlarms(ctx, &cloudwatch.DescribeAlarmsInput{AlarmNames: []string{"rusticle-missed-backup", "rusticle-mass-deletion"}})
+	alarms, e := c.cloudwatch.DescribeAlarms(ctx, &cloudwatch.DescribeAlarmsInput{AlarmNames: alarmNames})
 	if e != nil {
 		return values, errors.Join(err, e)
 	}
@@ -334,4 +341,54 @@ func (c awsClient) readLimits(ctx context.Context, block settingsBlock) (values 
 		}
 	}
 	return values, err
+}
+
+// The names are in terraform/alerts.tf, and the topic's in terraform/keys.tf.
+var alarmNames = []string{"rusticle-missed-backup", "rusticle-mass-deletion"}
+
+const alertTopicName = "rusticle-alerts"
+
+var errNoTopic = errors.New("AWS has no alarm that names the alert topic, so run “terraform apply” again")
+
+// alertTopic asks AWS where its own alarms send their alerts, because settings blocks don't name the topic.
+func (c awsClient) alertTopic(ctx context.Context) (arn string, err error) {
+	alarms, err := c.cloudwatch.DescribeAlarms(ctx, &cloudwatch.DescribeAlarmsInput{AlarmNames: alarmNames})
+	if err != nil {
+		return "", err
+	}
+	for _, a := range alarms.MetricAlarms {
+		for _, arn := range a.AlarmActions {
+			if strings.HasSuffix(arn, ":"+alertTopicName) {
+				return arn, nil
+			}
+		}
+	}
+	return "", errNoTopic
+}
+
+// publish sends an email through a topic. This is the only SNS request, so it does without AWS's SNS package.
+func publish(ctx context.Context, region, endpoint string, key backupKey, topic, subject, text string) error {
+	form := url.Values{"Action": {"Publish"}, "Version": {"2010-03-31"}, "TopicArn": {topic}, "Subject": {subject}, "Message": {text}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, "POST", cmp.Or(endpoint, "https://sns."+region+".amazonaws.com")+"/", strings.NewReader(form))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	hash := sha256.Sum256([]byte(form))
+	if err := v4.NewSigner().SignHTTP(ctx, aws.Credentials{AccessKeyID: key.ID, SecretAccessKey: key.Secret}, req, hex.EncodeToString(hash[:]), "sns", region, time.Now()); err != nil {
+		return err
+	}
+	res, err := direct.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusOK {
+		return nil
+	}
+	var refusal struct {
+		Code string `xml:"Error>Code"`
+	}
+	xml.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&refusal)
+	return &smithy.GenericAPIError{Code: cmp.Or(refusal.Code, fmt.Sprintf("HTTP status %d", res.StatusCode))}
 }

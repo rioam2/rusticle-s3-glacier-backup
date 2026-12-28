@@ -54,8 +54,16 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
   const ended = useCallback(() => onSessionEnd({ state: 'signedOut', ended: 'unknown' }), [onSessionEnd])
   const { state, lostAt } = useLive(onSessionEnd)
   const queryClient = useQueryClient()
-  // Live updates say that a run started, ended or waits. The pages then read it again.
-  const runs = state && [state.lastEnded, ...state.running.map((r) => r.id), 'queued', ...state.queued].join()
+  // Live updates say that a run started, ended or waits, or that its alert failed. The pages then read it again.
+  const runs =
+    state &&
+    [
+      state.lastEnded,
+      ...state.running.map((r) => r.id),
+      'queued',
+      ...state.queued,
+      ...state.attention.map((a) => a.text),
+    ].join()
   useEffect(() => {
     if (runs) queryClient.invalidateQueries({ queryKey: runsKey })
   }, [queryClient, runs])
@@ -85,10 +93,7 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
       <div class="flex flex-col gap-4">
         {signOutError}
         {section === 'settings' ? (
-          <>
-            <h1>Settings</h1>
-            <Settings onSessionEnd={ended} />
-          </>
+          <Settings section={id} onSessionEnd={ended} />
         ) : section === 'runs' ? (
           <RunPage id={Number(id)} now={state?.time} onSessionEnd={ended} />
         ) : section === 'plans' && !id ? (

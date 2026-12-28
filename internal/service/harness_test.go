@@ -195,7 +195,7 @@ func (i *instance) send(t *testing.T, method, path string, b body, headers ...st
 }
 
 func options(configDir string, c *clock) service.Options {
-	return service.Options{Listen: "127.0.0.1:0", ConfigDir: configDir, SourceDir: "/source", Rustic: rusticPath, Now: c.Now}
+	return service.Options{Listen: "127.0.0.1:0", ConfigDir: configDir, SourceDir: "/source", Rustic: rusticPath, Install: "nas", Now: c.Now}
 }
 
 func newClock() *clock {

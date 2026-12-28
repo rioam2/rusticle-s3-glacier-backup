@@ -149,6 +149,10 @@ func (s *Service) backUp(ctx context.Context, r startedRun) {
 		}
 	}
 	s.log.Printf("backup of %q ended, run %d: %s", r.Settings.Name, r.ID, r.Result)
+	select {
+	case s.alertDue <- struct{}{}:
+	default: // it is already told
+	}
 }
 
 func (s *Service) makeBackup(ctx context.Context, r startedRun) (backupResult, error) {
@@ -258,8 +262,8 @@ func (s *store) endRun(id int64, result string, at int64, b backupResult) error 
 	if b.snapshot != "" {
 		snapshot = b.snapshot
 	}
-	_, err = tx.Exec("UPDATE runs SET result = ?, ended_at = ?, problem_title = ?, problem_text = ?, snapshot = ?, files = ?, changed = ?, added = ?, unread = ?, output = ? WHERE id = ?",
-		result, at, title, text, snapshot, b.files, b.changed, b.added, b.unread, b.output, id)
+	_, err = tx.Exec("UPDATE runs SET result = ?, ended_at = ?, problem_title = ?, problem_text = ?, snapshot = ?, files = ?, changed = ?, added = ?, unread = ?, output = ?, alert_due = ? WHERE id = ?",
+		result, at, title, text, snapshot, b.files, b.changed, b.added, b.unread, b.output, result != "succeeded", id)
 	if err != nil {
 		return err
 	}

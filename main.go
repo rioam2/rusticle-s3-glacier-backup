@@ -34,8 +34,12 @@ func main() {
 	}
 	switch flag.Arg(0) {
 	case "":
+		install, nameErr := os.Hostname()
+		if nameErr != nil {
+			log.Fatal(nameErr)
+		}
 		err = serve(service.Options{
-			Listen: *listen, ConfigDir: *configDir, SourceDir: filepath.Clean(*sourceDir), Rustic: *rustic, KeyFile: *keyFile, TrustedProxies: trusted, AWSEndpoint: *awsEndpoint,
+			Listen: *listen, ConfigDir: *configDir, SourceDir: filepath.Clean(*sourceDir), Rustic: *rustic, KeyFile: *keyFile, TrustedProxies: trusted, AWSEndpoint: *awsEndpoint, Install: install,
 			Now: time.Now, Log: log.Default(),
 		})
 	case "healthcheck":

@@ -158,7 +158,7 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 		return result, nil
 	default:
 		result.problem = &attentionItem{"The backup failed",
-			"rustic, which makes the backups, ended with an error. " + storedSafe + " Its last messages are below. Correct what they name, then run the plan again."}
+			"rustic, which makes the backups, ended with an error. " + storedSafe + " Its last messages are with the run. Correct what they name, then run the plan again."}
 		return result, nil
 	}
 
@@ -276,6 +276,17 @@ func (o *output) read(from io.Reader) {
 			o.last = o.last[max(0, len(o.last)-40):]
 		}
 	}
+}
+
+var withDigits = regexp.MustCompile(`\S*\d\S*`)
+
+// sameError compares the output of two runs from the last error on. Words with digits are left out,
+// because times and request IDs differ each time.
+func sameError(a, b string) bool {
+	last := func(output string) string {
+		return withDigits.ReplaceAllString(output[max(0, strings.LastIndex(output, "\nerror:")):], "")
+	}
+	return last(a) == last(b)
 }
 
 // tail is short enough to store with the run.

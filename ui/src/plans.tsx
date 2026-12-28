@@ -1,8 +1,9 @@
-import { Fragment, type ComponentChildren } from 'preact'
+import type { ComponentChildren } from 'preact'
 import { useState } from 'preact/hooks'
 import { Actions, Button, Switch } from './controls'
 import { Details, EmptyState, Panel, Progress, Row, Table } from './data'
 import { Banner } from './feedback'
+import { Crumbs } from './frame'
 import { count, duration, sentence, size, when } from './format'
 import { beforeFirstUpload, classFacts, classOf, planStatus, runningRun, type Plan, type Run } from './plan-data'
 import { useConnection, usePlans, useRun, useSetEnabled, useSourceSize, useSources, useStartRun } from './queries'
@@ -98,27 +99,7 @@ export function LargeFirstUpload({ bytes = 0 }: { bytes?: number }) {
   )
 }
 
-/** The way to this page from the plans. here is the page itself. */
-export const Crumbs = ({ plan, here }: { plan?: { id: number; name: string }; here: string }) => (
-  <nav aria-label="Breadcrumb" class="-mb-2 flex flex-wrap items-center gap-x-2">
-    {[{ name: 'Plans', href: '/plans' }, ...(plan ? [{ name: plan.name, href: `/plans/${plan.id}` }] : [])].map(
-      ({ name, href }) => (
-        <Fragment key={href}>
-          <a
-            class="inline-flex min-h-touch items-center wrap-anywhere text-muted underline underline-offset-3"
-            href={href}
-          >
-            {name}
-          </a>
-          <span class="text-muted" aria-hidden="true">
-            /
-          </span>
-        </Fragment>
-      ),
-    )}
-    <span class="wrap-anywhere">{here}</span>
-  </nav>
-)
+export const plansCrumb = { name: 'Plans', href: '/plans' }
 
 export const Section = ({ title, note, children }: { title: string; note?: string; children: ComponentChildren }) => (
   <section class="flex flex-col gap-3 border-t border-line pt-5 pb-1">
@@ -388,7 +369,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
         </aside>
       }
     >
-      <Crumbs here={plan.name} />
+      <Crumbs trail={[plansCrumb]} here={plan.name} />
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{plan.name}</h1>
         <StatusChip status={planStatus(plan)} />
@@ -572,7 +553,10 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
         )
       }
     >
-      <Crumbs plan={{ id: run.plan, name: plan?.name ?? settings.name }} here={`Backup · ${started}`} />
+      <Crumbs
+        trail={[plansCrumb, { name: plan?.name ?? settings.name, href: `/plans/${run.plan}` }]}
+        here={`Backup · ${started}`}
+      />
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{settings.name}</h1>
         <span role="status">
