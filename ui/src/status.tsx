@@ -35,7 +35,7 @@ const statuses = {
   waiting: { icon: 'hourglass', tone: 'muted', word: 'Waiting' },
   disabled: { icon: 'minus', tone: 'muted', word: 'Disabled' },
   noBackupYet: { icon: 'unknown', tone: 'muted', word: 'No backup yet' },
-  // Paths for alerts. One that accepts an alert may still not deliver it.
+  // Channels for alerts. One that accepts an alert may still not deliver it.
   accepted: { icon: 'check', tone: 'info', word: 'Last alert accepted' },
   notAccepted: { icon: 'cross', tone: 'danger', word: 'Last alert not accepted' },
   noAlertYet: { icon: 'unknown', tone: 'muted', word: 'Not tried yet' },

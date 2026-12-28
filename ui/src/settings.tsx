@@ -2,7 +2,7 @@ import { AlertSettings } from './alerts'
 import { ConnectionTest } from './connection'
 import { Button } from './controls'
 import { Details, Panel, Part } from './data'
-import { Banner } from './feedback'
+import { Unread } from './feedback'
 import { hours, when } from './format'
 import { Crumbs } from './frame'
 import { Icon } from './icons'
@@ -22,16 +22,7 @@ type SectionProps = { onSessionEnd: () => void }
 function ConnectionSettings({ onSessionEnd }: SectionProps) {
   const { data: connection, isError, refetch } = useConnection()
   const { test, run } = useConnectionTest('/api/connection/test', onSessionEnd)
-  const unread = isError && (
-    <Banner
-      tone="danger"
-      title="The settings could not be read"
-      takeFocus
-      actions={<Button onClick={() => refetch()}>Try again</Button>}
-    >
-      Your stored backups are not affected. Check that the container is running and read its log.
-    </Banner>
-  )
+  const unread = isError && <Unread title="The settings could not be read" onRetry={refetch} />
   if (!connection) return unread || <p role="status">Reading the settings…</p>
   const { problem } = connection
   return (

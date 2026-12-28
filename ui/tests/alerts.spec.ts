@@ -83,8 +83,10 @@ test('a webhook is added, tested, replaced and removed, and its address is never
   hook.status = 404
   service.aws.refusesAlerts = true
   await button(page, 'Send a test alert').click()
-  await expect(section(page)).toContainText('Test alert not accepted: it answered 404.')
-  await expect(section(page)).toContainText('Test alert not accepted: AWS answered with the error AuthorizationError.')
+  await expect(section(page)).toContainText('Test alert not accepted: it answered 404. Check the address')
+  await expect(section(page)).toContainText(
+    'Test alert not accepted: AWS answered with the error AuthorizationError. Test the connection',
+  )
 
   await button(page, 'Remove the webhook').click()
   const dialog = page.getByRole('dialog', { name: 'Remove the webhook?' })
@@ -108,7 +110,7 @@ test('an alert that is not accepted shows in the settings and under the bell unt
   const failed = section(page).getByRole('alert')
   await expect(failed).toContainText('1 alert could not be delivered', { timeout: 15_000 }) // with the next live update
   await expect(failed).toContainText(
-    /The latest alert, about the failed run of Photos, was not accepted on .*: it answered 500\. Your backups are not affected/,
+    /Your backups are not affected\. The latest alert, about the failed run of Photos, was not accepted on .*: it answered 500\. Check the service/,
   )
   await expect(failed.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/runs/1')
   await button(page, 'Needs attention: 1 item').click()
@@ -159,7 +161,13 @@ const works = { acceptedAt: at, failures: 0, lastFailure: null }
 const fails = {
   acceptedAt: null,
   failures: 2,
-  lastFailure: { run: 7, plan: 'Photos', result: 'succeededWithWarnings', at, problem: 'it answered 404' },
+  lastFailure: {
+    run: 7,
+    plan: 'Photos',
+    result: 'succeededWithWarnings',
+    at,
+    problem: 'it answered 404. Check the address, and that the service accepts Rusticle’s JSON body.',
+  },
 }
 
 for (const colorScheme of ['dark', 'light'] as const) {
@@ -185,7 +193,10 @@ for (const colorScheme of ['dark', 'light'] as const) {
         [
           'alerts-failing',
           { email: works, webhook: fails },
-          { email: '', webhook: 'it did not answer within 10 seconds' },
+          {
+            email: '',
+            webhook: 'it did not answer within 10 seconds. Check the address and that this NAS can reach it.',
+          },
         ],
       ] as const) {
         await page.route('**/api/alerts', (route) => route.fulfill({ json: { install: 'rusticle', ...alerts } }))

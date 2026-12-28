@@ -187,16 +187,16 @@ export function useConnectionTest(path: string, onSessionEnd: () => void) {
   return { test, run: mutate, clear: reset }
 }
 
-/** What a path answered to the latest alerts. Failures count from the last one it accepted. */
-export type AlertPath = {
+/** What a channel answered to the latest alerts. Failures count from the last one it accepted. */
+export type AlertChannel = {
   acceptedAt: number | null
   failures: number
   lastFailure: { run: number; plan: string; result: Run['result']; at: number; problem: string } | null
 }
 /** webhook is null without one. Its address is never sent here. */
-type Alerts = { install: string; email: AlertPath; webhook: AlertPath | null }
+type Alerts = { install: string; email: AlertChannel; webhook: AlertChannel | null }
 
-const alertsKey = [...runsKey, 'alerts']
+export const alertsKey = ['alerts']
 export const useAlerts = () =>
   useQuery({ queryKey: alertsKey, queryFn: () => read<Alerts>('/api/alerts').then((a) => a!) })
 
@@ -217,7 +217,7 @@ export function useSaveWebhook(onSessionEnd: () => void) {
   })
 }
 
-/** Sends a test alert. The answer says why each path did not accept it, with an empty text for one that did. */
+/** Sends a test alert. The answer says why each channel did not accept it and what to do, with an empty text for one that did. */
 export function useTestAlert(onSessionEnd: () => void) {
   const queryClient = useQueryClient()
   return useMutation({
