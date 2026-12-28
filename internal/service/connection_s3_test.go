@@ -21,15 +21,14 @@ func TestConnectionWithRealPolicies(t *testing.T) {
 		}
 		return string(data)
 	}
-	const pass, limited = "passed passed passed passed passed", "passed passed failed notRun notRun"
+	const pass, limited = "passed passed passed passed", "passed passed failed notRun"
 	for identity, want := range map[string]struct{ states, title string }{
 		"backup":  {pass, ""}, // it may read "config", which rustic needs to create a repository
-		"restore": {"passed failed notRun notRun notRun", "This key can’t use the repositories"},
+		"restore": {"passed failed notRun notRun", "This key can’t use the repositories"},
 		"admin":   {limited, "This is not the backup key"},
 		// Like the backup key, but each may do one thing more in the cold buckets.
 		"deletes": {limited, "This is not the backup key"},
 		"thaws":   {limited, "This is not the backup key"},
-		"reads":   {"passed passed passed failed notRun", "This is not the backup key"},
 	} {
 		t.Run(identity, func(t *testing.T) {
 			o := options(t.TempDir(), newClock())

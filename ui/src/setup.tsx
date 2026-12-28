@@ -24,7 +24,7 @@ const steps = [
   {
     name: 'Connect AWS',
     title: 'Connect to AWS',
-    text: 'Paste what Terraform printed and the backup key. Rusticle tests the connection and checks that the key cannot read archived data.',
+    text: 'Paste what Terraform printed and the backup key. Rusticle tests the connection and checks that the key cannot thaw archived data or delete permanently.',
   },
   {
     name: 'Recovery kit',
@@ -367,7 +367,7 @@ function ConnectForm({
       )}
       <ConnectionTest
         test={test}
-        passed="Rusticle can reach every repository in the settings block. The key cannot read archived data or permanently delete anything. The settings block and the key are saved."
+        passed="Rusticle can reach every repository in the settings block. The key cannot thaw archived data or permanently delete anything. The settings block and the key are saved. After the first backup, test the connection again in Settings to confirm that the key cannot read archived data."
       />
       <Buttons>
         {tested && (

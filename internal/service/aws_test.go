@@ -72,7 +72,7 @@ func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	case r.Method == "PUT" && q.Has("retention"):
 		action = "Unlock"
 	}
-	if key == "config" || strings.HasPrefix(key, "data/") || action == "" {
+	if key == "config" || strings.HasPrefix(key, "data/") && action != "Read" || action == "" {
 		t.Errorf("%s %s could touch stored data", r.Method, r.URL)
 		fail(400, "BadRequest")
 		return
@@ -89,7 +89,8 @@ func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 		fail(404, "NoSuchBucket")
 		return
 	}
-	if action == "Unlock" { // AWS looks for the object before it checks the key, so even a denied key gets this
+	// For these, AWS looks for the object before it checks the key, so even a denied key gets this.
+	if (action == "Unlock" || action == "Read") && (key == "" || a.holds[bucket] != key) {
 		fail(404, "NoSuchKey")
 		return
 	}
@@ -102,7 +103,7 @@ func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "List":
 		contents := ""
-		if object := a.holds[bucket]; object != "" {
+		if object := a.holds[bucket]; object != "" && strings.HasPrefix(object, q.Get("prefix")) {
 			contents = "<Contents><Key>" + object + "</Key><Size>1</Size></Contents>"
 		}
 		fmt.Fprintf(w, "<ListBucketResult><Name>%s</Name>%s</ListBucketResult>", bucket, contents)
@@ -110,6 +111,16 @@ func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>")
 	case "DeleteVersion":
 		w.WriteHeader(204)
+	case "Read":
+		if r.Header.Get("Range") != "bytes=0-0" {
+			t.Errorf("reads all of %s, want one byte", r.URL)
+		}
+		if strings.HasSuffix(bucket, "cold") && !strings.Contains(bucket, "-ir-") {
+			fail(403, "InvalidObjectState") // archived, so it needs a thaw first
+			return
+		}
+		w.WriteHeader(206)
+		fmt.Fprint(w, "x")
 	case "ReadLock":
 		days := 90
 		if strings.Contains(bucket, "-da-") {

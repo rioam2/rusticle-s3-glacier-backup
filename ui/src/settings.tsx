@@ -64,7 +64,7 @@ export function Settings({ onSessionEnd }: { onSessionEnd: () => void }) {
               <b>{problem ? 'The last test failed.' : 'Connected.'}</b>{' '}
               <span class="text-muted">
                 Tested {when(connection.testedAt)}.{' '}
-                {!problem && 'The backup key cannot read archived data or delete permanently.'}
+                {!problem && 'The backup key cannot thaw archived data or delete permanently.'}
               </span>
             </p>
           </div>

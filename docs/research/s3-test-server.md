@@ -66,6 +66,7 @@ Only moto was run here. The others are rated from their own documentation, so tr
 | SNS and CloudWatch permissions of each key (not checked) | Policy simulation |
 | Request signatures (not checked) | Real AWS run |
 | AWS's answers to the key check's requests for objects that don't exist: 403 if the key may not, otherwise 404, or 204 for deleting a version | Real AWS run. A different answer makes the check fail, so it never accepts a key by mistake |
+| Permission to read a cold object. **Observed** on real AWS on 2026-12-28: `GetObject` for a missing object answers `NoSuchKey` even to the backup key, which its policy denies, so the key check only tries objects that exist. moto answers `AccessDenied` instead. Expected but not yet observed: `AccessDenied` for an archived object that exists, or `InvalidObjectState` if the key may read it | Policy simulation, and a real AWS run |
 | Permission to change an object's lock (`s3:PutObjectRetention`), which the key check doesn't try. **Observed** on real AWS on 2026-12-28: `PutObjectRetention` for a missing object answers `NoSuchKey` even to the backup key, which its policy denies, so the answer says nothing about the key | Policy simulation |
 | Checksum values: moto stores them without checking | Real AWS run |
 | Thaw status in object listings: added by `s3-test-server.py`, because moto doesn't return `RestoreStatus` | Real AWS ([#9](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/9)) |
@@ -103,8 +104,10 @@ This settles "To verify early" item 1 on S3, apart from thaw status in real list
 The real service tests each key against empty buckets.
 
 - **Observed:** it accepts the backup key, although that key may read `config` in the cold buckets.
-- **Observed:** it refuses the admin and restore keys, and keys that differ from the backup key in one permission: deleting versions, thawing, changing locks or reading cold objects.
+- **Observed:** it refuses the admin and restore keys, and keys that differ from the backup key in one permission: deleting versions or thawing.
 - **Observed:** no bucket held an object, version or delete marker afterwards.
+
+The `plan` section tests the backup key again once a bucket holds archived data, which it must not be able to read.
 
 ## Checksums and pack sizes [checksums]
 

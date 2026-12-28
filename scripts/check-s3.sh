@@ -149,7 +149,6 @@ connection() {
 	}
 	altered deletes s3:DeleteObjectVersion "$cold"
 	altered thaws s3:RestoreObject "$cold"
-	altered reads s3:GetObject "$cold"
 	check "Rusticle's connection test accepts the backup key and refuses every other" 0 \
 		"$(exit_code env "RUSTICLE_S3_TEST=$work" go -C "$here/.." test -tags s3 -count=1 -run TestConnectionWithRealPolicies -v ./internal/service)"
 	grep -E '^ *(---|connection_s3)' output | sed 's/^/      /'

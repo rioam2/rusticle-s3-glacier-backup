@@ -144,8 +144,7 @@ func TestAWorkingConnectionIsTestedStepByStepAndSaved(t *testing.T) {
 		states = append(states, u.states())
 	}
 	want := []string{
-		"passed checking waiting waiting waiting", "passed passed checking waiting waiting", "passed passed passed checking waiting",
-		"passed passed passed passed checking", "passed passed passed passed passed",
+		"passed checking waiting waiting", "passed passed checking waiting", "passed passed passed checking", "passed passed passed passed",
 	}
 	if !slices.Equal(states, want) {
 		t.Errorf("states = %q, want %q", states, want)
@@ -179,7 +178,7 @@ func TestAFailedConnectionNamesTheCheckAndTheFixAndSavesNothing(t *testing.T) {
 	for _, b := range []string{"example-ir-hot", "example-ir-cold", "example-fr-hot", "example-fr-cold", "example-da-hot", "example-da-cold", "example-settings"} {
 		all = append(all, "Read "+b, "DeleteVersion "+b, "Thaw "+b)
 	}
-	const reach, limited, archived, empty = "passed failed notRun notRun notRun", "passed passed failed notRun notRun", "passed passed passed failed notRun", "passed passed passed passed failed"
+	const reach, limited, empty = "passed failed notRun notRun", "passed passed failed notRun", "passed passed passed failed"
 	for name, c := range map[string]struct {
 		change        func()
 		states        string
@@ -192,11 +191,9 @@ func TestAFailedConnectionNamesTheCheckAndTheFixAndSavesNothing(t *testing.T) {
 		"unknown error":        {func() { aws.errors = []string{"Surprise"} }, reach, "Surprise", "AWS could not answer", "Wait a few minutes"},
 		"missing bucket":       {func() { aws.missing = "example-fr-cold" }, reach, "example-fr-cold does not exist", "A bucket is missing", "terraform apply"},
 		"can't list":           {func() { aws.refused = []string{"List example-settings"} }, reach, "example-settings", "This key can’t use the repositories", "backup key"},
-		"can't read hot":       {func() { aws.refused = []string{"Read example-da-hot"} }, reach, "read example-da-hot", "This key can’t use the repositories", "backup key"},
 		"admin key":            {func() { aws.extra = all }, limited, "see every bucket", "This is not the backup key", "never paste an AWS admin key"},
 		"deletes for good":     {func() { aws.extra = []string{"DeleteVersion example-settings"} }, limited, "permanently delete", "This is not the backup key", "too powerful"},
 		"thaws":                {func() { aws.extra = []string{"Thaw example-da-cold"} }, limited, "thaw archived data", "This is not the backup key", "too powerful"},
-		"reads archived data":  {func() { aws.extra = []string{"Read example-da-cold"} }, archived, "This key can read archived data, so it is not the backup key.", "This is not the backup key", "too powerful"},
 		"repository in hot":    {func() { aws.holds["example-fr-hot"] = "config" }, empty, "a repository in Flexible Retrieval", "This storage is already in use", "can’t recover an earlier install or connect"},
 		"repository in cold":   {func() { aws.holds["example-da-cold"] = "data/00/x" }, empty, "a repository in Deep Archive", "This storage is already in use", "new, empty"},
 		"settings copy exists": {func() { aws.holds["example-settings"] = "settings" }, empty, "a settings copy", "This storage is already in use", "new, empty"},
@@ -221,6 +218,33 @@ func TestAFailedConnectionNamesTheCheckAndTheFixAndSavesNothing(t *testing.T) {
 	}
 	if a := i.send(t, "GET", "/api/connection", nil); a.status != 404 {
 		t.Errorf("connection = %+v after failures only", a)
+	}
+}
+
+func TestReadingArchivedDataIsTriedOnceThereIsSome(t *testing.T) {
+	t.Parallel()
+	aws := startStandIn(t)
+	i := start(t, awsOptions(t.TempDir(), aws)).claim(t)
+	i.connect(t, "/api/connection", connection())
+	const ir, da = "example-ir-cold", "example-da-cold"
+	for name, c := range map[string]struct {
+		holds  map[string]string
+		extra  []string
+		states string
+		detail string
+	}{
+		"nothing stored":      {nil, nil, "passed passed passed notRun", "first backup"},
+		"only config":         {map[string]string{ir: "config"}, nil, "passed passed passed notRun", "first backup"},
+		"backup key":          {map[string]string{ir: "data/00/x", da: "data/00/x"}, nil, "passed passed passed passed", ""},
+		"reads instant class": {map[string]string{ir: "data/00/x"}, []string{"Read " + ir}, "passed passed passed failed", "This key can read archived data"},
+		"reads deep archive":  {map[string]string{ir: "data/00/x", da: "data/00/x"}, []string{"Read " + da}, "passed passed passed failed", "This key can read archived data"},
+	} {
+		aws.set(func() { aws.holds, aws.extra = c.holds, c.extra })
+		updates := i.connect(t, "/api/connection/test", nil)
+		last := updates[len(updates)-1]
+		if last.states() != c.states || last.Passed != (c.extra == nil) || !strings.Contains(last.Checks[3].Detail, c.detail) {
+			t.Errorf("%s: %+v, want %q with detail %q", name, last, c.states, c.detail)
+		}
 	}
 }
 
@@ -256,7 +280,7 @@ func TestNoAnswerFromAWS(t *testing.T) {
 			i := start(t, o).claim(t)
 			u := i.connect(t, "/api/connection", connection())
 			last := u[len(u)-1]
-			if last.states() != "passed failed notRun notRun notRun" || last.Checks[1].Detail != c.detail || last.Problem.Title != "Could not reach AWS" {
+			if last.states() != "passed failed notRun notRun" || last.Checks[1].Detail != c.detail || last.Problem.Title != "Could not reach AWS" {
 				t.Errorf("result = %+v", last)
 			}
 		})
@@ -297,10 +321,10 @@ func TestLimitsKeepTheirLastKnownValues(t *testing.T) {
 
 	// A stored connection isn't tested for being empty, and a failure is remembered without losing the key.
 	aws.set(func() { aws.refused, aws.holds["example-fr-hot"] = nil, "config" })
-	if u := i.connect(t, "/api/connection/test", nil); u[len(u)-1].states() != "passed passed passed passed" {
+	if u := i.connect(t, "/api/connection/test", nil); u[len(u)-1].states() != "passed passed passed notRun" {
 		t.Errorf("test of a repository in use = %+v", u[len(u)-1])
 	}
-	aws.set(func() { aws.extra = []string{"Read example-ir-cold"} })
+	aws.set(func() { aws.extra = []string{"Thaw example-ir-cold"} })
 	i.connect(t, "/api/connection/test", nil)
 	a := i.send(t, "GET", "/api/connection", nil)
 	if a.Problem == nil || !strings.Contains(a.Problem.Text, "stored backups are not affected") || a.KeyID != backupKeyID || !a.Limits["lockDays"].Failed {

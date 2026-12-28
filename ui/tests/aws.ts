@@ -15,7 +15,7 @@ export const secretKey = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
 
 /** Answers like AWS does for the backup key and new, empty buckets. The Go tests cover the checks themselves. */
 export class StandInAWS {
-  /** Lets the key read archived data. */
+  /** Lets the key thaw archived data. */
   tooPowerful = false
   /** Puts an object in every bucket. */
   inUse = false
@@ -31,11 +31,11 @@ export class StandInAWS {
       const answer = (status: number, body: string) => {
         res.writeHead(status, { 'Content-Type': 'application/xml' }).end(body)
       }
-      const cold = bucket.endsWith('cold')
       if (req.method === 'GET' && bucket && !key && url.searchParams.has('list-type')) {
-        const contents = this.inUse ? '<Contents><Key>config</Key><Size>1</Size></Contents>' : ''
+        const contents =
+          this.inUse && !url.searchParams.get('prefix') ? '<Contents><Key>config</Key><Size>1</Size></Contents>' : ''
         answer(200, `<ListBucketResult>${contents}</ListBucketResult>`)
-      } else if (req.method === 'GET' && key && (!cold || this.tooPowerful))
+      } else if (req.method === 'POST' && url.searchParams.has('restore') && this.tooPowerful)
         answer(404, '<Error><Code>NoSuchKey</Code></Error>')
       else answer(403, '<Error><Code>AccessDenied</Code></Error>')
     }))
