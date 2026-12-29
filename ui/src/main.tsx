@@ -5,11 +5,13 @@ import './base.css'
 import { Actions, Button } from './controls'
 import { Banner } from './feedback'
 import { Frame, sections } from './frame'
-import { duration } from './format'
-import { useLive } from './live'
+import { duration, timeLeft } from './format'
+import { percentOf, useLive, type LiveRun } from './live'
+import { runSteps } from './plan-data'
 import { PlanForm } from './plan-form'
 import { PlanPage, Plans, RunPage } from './plans'
 import { alertsKey, runsKey } from './queries'
+import { Runs } from './runs'
 import { getSession, type Session } from './session'
 import { Settings } from './settings'
 import { Setup } from './setup'
@@ -50,13 +52,19 @@ function App() {
 function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }) {
   const { onSignOut, error: signOutError } = useSignOut(() => onSessionEnd({ state: 'signedOut' }))
   const [, section, id, action] = location.pathname.split('/')
-  const current = { settings: 'Settings', plans: 'Plans', runs: 'Plans' }[section] ?? 'Overview'
+  const current = { settings: 'Settings', plans: 'Plans', runs: 'Runs' }[section] ?? 'Overview'
   const ended = useCallback(() => onSessionEnd({ state: 'signedOut', ended: 'unknown' }), [onSessionEnd])
   const { state, lostAt } = useLive(onSessionEnd)
   const queryClient = useQueryClient()
-  // Live updates say that a run started, stalled, ended or waits, or that an alert failed. The pages then read it again.
+  // Live updates say that a run started, stalled, was cancelled, ended or waits, or that an alert failed. The pages then read it again.
   const runs =
-    state && [state.lastEnded, ...state.running.map((r) => `${r.id} ${r.stalled}`), 'queued', ...state.queued].join()
+    state &&
+    [
+      state.lastEnded,
+      ...state.running.map((r) => `${r.id} ${r.stalled} ${r.cancelled}`),
+      'queued',
+      ...state.queued,
+    ].join()
   const attention = state?.attention.map((a) => a.text).join()
   useEffect(() => {
     if (runs) queryClient.invalidateQueries({ queryKey: runsKey })
@@ -79,9 +87,11 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
       running={state?.running.map((r) => ({
         title: `Backup · ${r.name}`,
         status: r.stalled ? 'stalled' : 'running',
-        summary: `Backup · ${r.name} · ${r.stalled ? 'stalled' : 'running'}`,
-        progress: r.stalled ? 'No progress' : 'Backing up',
+        summary: `Backup · ${r.name} · ${doing(r)}`,
+        progress: r.cancelled ? 'Cancelling' : r.stalled ? 'No progress' : runSteps[r.progress.step],
+        percent: r.stalled || r.cancelled ? undefined : percentOf(r),
         elapsed: duration(Date.parse(state.time) / 1000 - r.startedAt),
+        estimate: timeLeft(r),
         href: `/runs/${r.id}`,
       }))}
       lostAt={lostAt}
@@ -90,9 +100,11 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
       <div class="flex flex-col gap-4">
         {signOutError}
         {section === 'settings' ? (
-          <Settings section={id} onSessionEnd={ended} />
+          <Settings section={id} now={state?.time} onSessionEnd={ended} />
+        ) : section === 'runs' && !id ? (
+          <Runs now={state?.time} />
         ) : section === 'runs' ? (
-          <RunPage id={Number(id)} now={state?.time} onSessionEnd={ended} />
+          <RunPage id={Number(id)} live={state} now={state?.time} onSessionEnd={ended} />
         ) : section === 'plans' && !id ? (
           <Plans now={state?.time} onSessionEnd={ended} />
         ) : section === 'plans' && id === 'new' ? (
@@ -100,13 +112,13 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
         ) : section === 'plans' && action === 'edit' ? (
           <PlanForm id={Number(id)} now={state?.time} onSessionEnd={ended} />
         ) : section === 'plans' ? (
-          <PlanPage id={Number(id)} now={state?.time} onSessionEnd={ended} />
+          <PlanPage id={Number(id)} live={state} now={state?.time} onSessionEnd={ended} />
         ) : (
           <>
             <h1>Overview</h1>
-            <p>This page only shows that the service runs. Your backups and their results are under Plans.</p>
+            <p>This page only shows that the service runs. Your backups and their results are under Runs.</p>
             <Actions>
-              <Button href="/plans">Open Plans</Button>
+              <Button href="/runs">Open Runs</Button>
             </Actions>
             {problem ? (
               <Banner tone="danger" title={problem.title} takeFocus>
@@ -124,6 +136,13 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
       </div>
     </Frame>
   )
+}
+
+function doing(run: LiveRun) {
+  if (run.cancelled) return 'cancelling'
+  if (run.stalled) return 'stalled'
+  const percent = percentOf(run)
+  return percent === undefined ? 'running' : `running ${percent}%`
 }
 
 const defaults = {

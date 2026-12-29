@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/preact-query'
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/preact-query'
 import { useState } from 'preact/hooks'
 import type { CheckItem } from './data'
 import { sentence } from './format'
@@ -48,6 +48,72 @@ async function startRun(plan: number, onSessionEnd: () => void): Promise<string 
 
 export const useRun = (id: number) =>
   useQuery({ queryKey: [...runsKey, id], queryFn: () => read<Run>(`/api/runs/${id}`) })
+
+/** Pages of runs, newest first. plan is a number as text. Empty filters match every run. */
+export const useHistory = (plan: string, result: string) =>
+  useInfiniteQuery({
+    queryKey: [...runsKey, 'history', plan, result],
+    queryFn: ({ pageParam }) =>
+      read<{ runs: Run[]; total: number }>(
+        `/api/runs?${new URLSearchParams({ plan, result, before: String(pageParam) })}`,
+      ).then((a) => a!),
+    initialPageParam: 0, // from the newest
+    getNextPageParam: (last, pages) =>
+      pages.reduce((n, p) => n + p.runs.length, 0) < last.total ? last.runs.at(-1)?.id : undefined,
+    placeholderData: keepPreviousData,
+  })
+
+/** The end of a run's log, read again when lines changes and when the run ends. Null if there is none. */
+export const useRunLog = (run: number, lines?: number) =>
+  useQuery({
+    queryKey: ['log', run, lines ?? 'ended'],
+    queryFn: () =>
+      read<{ lines: { time: number | null; level: '' | 'WARN' | 'ERROR'; text: string }[]; more: boolean }>(
+        `/api/runs/${run}/log`,
+      ),
+    placeholderData: keepPreviousData,
+  })
+
+/** Cancels a run, or one that waits. The answer is why the service refused, if it did. */
+export function useCancel(path: string, method: 'POST' | 'DELETE', onSessionEnd: () => void) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (): Promise<string | undefined> => {
+      const res = await fetch(path, { method, signal: AbortSignal.timeout(10_000) })
+      if (res.status === 401) return onSessionEnd() as undefined
+      if (res.status === 500) throw new Error(`cancel: ${res.status}`)
+      if (!res.ok) return (await res.json()).error
+    },
+    // Returned, so that the button stays busy until the page shows what became of the run.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: runsKey }),
+  })
+}
+
+const uploadLimitKey = ['upload-limit']
+/** In Mbit/s, or null if uploads are not limited. */
+export const useUploadLimit = () =>
+  useQuery({
+    queryKey: uploadLimitKey,
+    queryFn: () => read<{ mbit: number | null }>('/api/upload-limit').then((a) => a!.mbit),
+  })
+
+/** The answer is why the service refused, if it did. */
+export function useSaveUploadLimit(onSessionEnd: () => void) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (mbit: number | null): Promise<string | undefined> => {
+      const res = await fetch('/api/upload-limit', {
+        method: 'PUT',
+        body: JSON.stringify({ mbit }),
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (res.status === 401) return onSessionEnd() as undefined
+      if (res.status === 400) return sentence((await res.json()).error)
+      if (!res.ok) throw new Error(`save the upload limit: ${res.status}`)
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: uploadLimitKey }),
+  })
+}
 
 export function useStartRun(onSessionEnd: () => void) {
   const queryClient = useQueryClient()

@@ -8,6 +8,7 @@ import { Crumbs } from './frame'
 import { Icon } from './icons'
 import { useConnection, useConnectionTest, type Connection } from './queries'
 import { KitDownload } from './recovery-kit'
+import { BackupSettings } from './upload-limit'
 
 const days = (values: number[]) => `${(new Set(values).size > 1 ? values : values.slice(0, 1)).join(' / ')} days`
 const limits: [keyof Connection['limits'], string, (values: number[]) => string][] = [
@@ -17,7 +18,7 @@ const limits: [keyof Connection['limits'], string, (values: number[]) => string]
   ['massDeletion', 'Mass-deletion alarm', ([files, n]) => `${files} files in ${hours(n)}`],
 ]
 
-type SectionProps = { onSessionEnd: () => void }
+type SectionProps = { now?: string; onSessionEnd: () => void }
 
 function ConnectionSettings({ onSessionEnd }: SectionProps) {
   const { data: connection, isError, refetch } = useConnection()
@@ -116,11 +117,12 @@ const KitSettings = ({ onSessionEnd }: SectionProps) => (
 const sections = [
   { id: 'connection', title: 'Connection to AWS', Content: ConnectionSettings },
   { id: 'alerts', title: 'Alerts', Content: AlertSettings },
+  { id: 'backups', title: 'Backups', Content: BackupSettings },
   { id: 'recovery-kit', title: 'Recovery kit', Content: KitSettings },
 ]
 
 /** Every section, or only the one with this id. A phone starts with a list of them. */
-export function Settings({ section, onSessionEnd }: SectionProps & { section?: string }) {
+export function Settings({ section, now, onSessionEnd }: SectionProps & { section?: string }) {
   const only = sections.find((s) => s.id === section)
   if (only)
     return (
@@ -131,14 +133,14 @@ export function Settings({ section, onSessionEnd }: SectionProps & { section?: s
           <h2 id={only.id} class="type-display">
             {only.title}
           </h2>
-          <only.Content onSessionEnd={onSessionEnd} />
+          <only.Content now={now} onSessionEnd={onSessionEnd} />
         </section>
       </>
     )
   return (
     <>
       <h1>Settings</h1>
-      <p class="type-lead text-muted max-desktop:hidden">How Rusticle connects and alerts you.</p>
+      <p class="type-lead text-muted max-desktop:hidden">How Rusticle connects, alerts you and uploads.</p>
       <p class="type-lead text-muted desktop:hidden">Each section opens on its own page.</p>
       <ul class="border-b border-line desktop:hidden">
         {sections.map(({ id, title }) => (
@@ -154,7 +156,7 @@ export function Settings({ section, onSessionEnd }: SectionProps & { section?: s
         <section key={id} class="max-w-[900px] max-desktop:hidden" aria-labelledby={id}>
           <Panel>
             <h2 id={id}>{title}</h2>
-            <Content onSessionEnd={onSessionEnd} />
+            <Content now={now} onSessionEnd={onSessionEnd} />
           </Panel>
         </section>
       ))}

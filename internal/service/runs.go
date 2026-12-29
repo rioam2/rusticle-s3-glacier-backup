@@ -211,7 +211,7 @@ func (s *Service) backUp(uploading context.Context, r startedRun) {
 	case cancelled:
 		log.say("The backup was cancelled")
 	case r.Result == "failed":
-		log.say("ERROR The backup failed: %s", result.problem.Title)
+		log.say("ERROR %s", result.problem.Title)
 	default:
 		log.say("The backup made the snapshot %s", result.snapshot)
 	}
@@ -259,8 +259,8 @@ func cancelledText(uploaded int64) string {
 	if uploaded > 0 {
 		kept = fmt.Sprintf("It uploaded %.1f GB before that, which stays on AWS,", float64(uploaded)/1e9)
 	}
-	return "No new snapshot was confirmed. " + storedSafe + " " + kept + " and the next backup sends only about the last 5 minutes of it again. " +
-		"Rusticle doesn't try this backup again by itself. The plan runs at its next time."
+	return "No new snapshot was confirmed. " + storedSafe + " " + kept + " and the next backup uses it, except for up to about the last 5 minutes. " +
+		"Rusticle doesn't try this backup again before the plan's next time."
 }
 
 func (s *Service) makeBackup(uploading context.Context, r startedRun) (backupResult, error) {
@@ -419,7 +419,7 @@ func (s *store) leaveQueue(plan, at int64) (run int64, err error) {
 		return 0, err
 	}
 	_, err = tx.Exec("UPDATE runs SET problem_title = ?, problem_text = ? WHERE id = ?", "You cancelled this backup before it started",
-		"It was still waiting for its turn, so it uploaded nothing. "+storedSafe+" The plan runs at its next time.", r.ID)
+		"It was still waiting for its turn, so it uploaded nothing. "+storedSafe+" Rusticle doesn't try this backup again before the plan's next time.", r.ID)
 	if err != nil {
 		return 0, err
 	}

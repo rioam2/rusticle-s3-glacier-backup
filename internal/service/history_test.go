@@ -73,7 +73,7 @@ func TestTheLogOfARunCanBeReadWhileItRunsAndAfterwards(t *testing.T) {
 	release()
 	i.finish(t, id)
 	log, text = i.runLog(t, id)
-	if len(log.Lines) != 200 || !log.More || strings.Contains(text, "is odd") || !strings.HasSuffix(text, "message 300\nERROR it broke\nERROR The backup failed: The backup failed\n") {
+	if len(log.Lines) != 200 || !log.More || strings.Contains(text, "is odd") || !strings.HasSuffix(text, "message 300\nERROR it broke\nERROR The backup failed\n") {
 		t.Errorf("%d lines, more: %v, that end with\n%s", len(log.Lines), log.More, text[max(0, len(text)-200):])
 	}
 	status, all := i.fullLog(t, id)
@@ -121,7 +121,7 @@ func TestALogStopsGrowing(t *testing.T) {
 	i, _ := alerting(t, startStandIn(t), newClock(), `if [ $backup ]; then yes "$(head -c 1000 /dev/zero | tr '\0' x)" | head -n 15000 >&2; exit 1; fi`, "A")
 	r := i.backUp(t, 1)
 	_, all := i.fullLog(t, r.ID)
-	if len(all) > 11_000_000 || !strings.HasSuffix(all, "ERROR The backup failed: The backup failed\n") || !strings.Contains(all, "WARN The log is full") {
+	if len(all) > 11_000_000 || !strings.HasSuffix(all, "ERROR The backup failed\n") || !strings.Contains(all, "WARN The log is full") {
 		t.Errorf("%d bytes that end with %s", len(all), all[max(0, len(all)-300):])
 	}
 }

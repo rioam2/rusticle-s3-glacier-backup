@@ -2,6 +2,32 @@ import { useEffect, useState } from 'preact/hooks'
 import type { AttentionItem } from './frame'
 import { getSession, type Session } from './session'
 
+export type LiveRun = {
+  id: number
+  name: string
+  startedAt: number
+  stalled: boolean
+  /** The user cancelled it, and rustic has not stopped yet. */
+  cancelled: boolean
+  progress: {
+    /** A place in runSteps. */
+    step: number
+    /** Bytes that were read, or didn't change. */
+    done: number
+    /** Bytes, or null until the scan has ended. */
+    total: number | null
+    /** Bytes. */
+    uploaded: number
+    /** Seconds, or null unless the estimate is reliable. */
+    remaining: number | null
+    /** In its log. */
+    lines: number
+  }
+}
+/** Rounded down, so that it only says 100% when all is read. Undefined while the total is unknown. */
+export const percentOf = ({ progress: { done, total } }: LiveRun) =>
+  total ? Math.min(100, Math.floor((done / total) * 100)) : undefined
+
 /** What the service reports about itself on /api/events. */
 export type ServiceState = {
   status: 'ok' | 'unhealthy'
@@ -10,7 +36,7 @@ export type ServiceState = {
   attention: AttentionItem[]
   /** The service's clock, with the offset of its time zone. */
   time: string
-  running: { id: number; name: string; startedAt: number; stalled: boolean }[]
+  running: LiveRun[]
   /** The plans that wait for their turn, first to last. */
   queued: number[]
   /** The number of the latest run that ended. */

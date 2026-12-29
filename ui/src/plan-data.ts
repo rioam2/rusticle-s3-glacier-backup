@@ -21,7 +21,7 @@ export type Run = {
   startedAt: number
   /** Also null if Rusticle stopped during the run. */
   endedAt: number | null
-  result: Extract<Status, 'running' | 'succeeded' | 'succeededWithWarnings' | 'failed' | 'interrupted'>
+  result: Extract<Status, 'running' | 'succeeded' | 'succeededWithWarnings' | 'failed' | 'cancelled' | 'interrupted'>
   problem: { title: string; text: string } | null
   snapshot: string
   files: number
@@ -29,6 +29,10 @@ export type Run = {
   added: number
   unread: number
   output: string
+  /** When the user cancelled it, or null. It stays running until rustic has stopped. */
+  cancelledAt: number | null
+  /** The place in runSteps where it failed or was cancelled, or null if unknown. */
+  step: number | null
   /** How many failed runs right before it this one makes up for. */
   retry: number
   /** When it is tried again, or null. */
@@ -86,6 +90,12 @@ export const classFacts: Record<StorageClass, [string, string][]> = {
     ['Suits', 'Photos and old archives'],
   ],
 }
+
+export const runSteps = ['Starting', 'Scanning files', 'Uploading', 'Writing snapshot', 'Finished']
+
+/** Whether it was cancelled while it waited for its turn. The service then records no other times. */
+export const neverStarted = (run: Run) =>
+  run.result === 'cancelled' && run.step === null && run.endedAt === run.startedAt
 
 export const runStatus = (run: Run): Status => (run.stalledSince ? 'stalled' : run.result)
 
