@@ -215,8 +215,55 @@ func (i *instance) stalls(t *testing.T, run int64) *int64 {
 	return i.run(t, run).StalledSince
 }
 
-// rustic's own retries read and write, so this runs the real one against buckets that refuse its data. It
-// also notices when an upgrade of rustic changes the log lines that say so.
+// If an upgrade of rustic changes what its log says about uploads, a healthy backup could look stalled, or a stalled
+// one healthy. So this compares the counts from the real one with what the buckets got, for each kind of line.
+func TestUploadsAreCountedFromRusticsLog(t *testing.T) {
+	t.Parallel()
+	aws := startStandIn(t)
+	o := withSources(t, awsOptions(t.TempDir(), aws), "a/file")
+	i, s := launch(t, o)
+	t.Cleanup(func() { s.Close() })
+	i.setUp(t)
+	i.createPlan(t, plan{Name: "A", Folders: []string{o.SourceDir + "/a"}, StorageClass: "GLACIER", Schedule: &schedule{new(2), "02:00"}})
+	counted := func(what string) {
+		t.Helper()
+		var got, want [2]int64
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			want = [2]int64{0, int64(aws.dropped())}
+			aws.set(func() {
+				for _, data := range aws.stored {
+					if len(data) > 0 { // the rest are folders
+						want[0]++
+					}
+				}
+			})
+			got[0], got[1] = s.Uploads()
+			if got == want {
+				return
+			}
+		}
+		t.Fatalf("%s: rustic's log names %d uploads that arrived and %d that failed, but the buckets say %d and %d. If rustic was upgraded, correct uploadArrived and uploadFailed.",
+			what, got[0], got[1], want[0], want[1])
+	}
+
+	aws.set(func() { aws.stored, aws.drops = map[string][]byte{}, true })
+	id := i.startRun(t, 1)
+	waitFor(t, "an upload to fail", func() bool { return aws.dropped() > 0 })
+	counted("tries that rustic repeats")
+	aws.set(func() { aws.denies = true })
+	// That it is not tried again shows that rustic's error is still known as a rejected key.
+	if r := i.finish(t, id); r.Result != "failed" || r.RetryAt != nil {
+		t.Fatalf("run = %+v", r)
+	}
+	counted("a try that rustic gives up")
+	aws.set(func() { aws.drops = false })
+	if r := i.finish(t, i.startRun(t, 1)); r.Result != "succeeded" {
+		t.Fatalf("run = %+v", r)
+	}
+	counted("a backup that works")
+}
+
+// rustic's own retries read and write, so this runs the real one against buckets that refuse its data.
 func TestABackupWhoseUploadsNeverArriveIsStalled(t *testing.T) {
 	t.Parallel()
 	aws, c := startStandIn(t), newClock()

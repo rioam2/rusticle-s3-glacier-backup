@@ -30,7 +30,8 @@ type standIn struct {
 	emails   []email
 	stored   map[string][]byte // by path. Unless it is nil, the buckets really store what rustic sends
 	drops    bool              // new data gets an error after which rustic tries again
-	drop     int               // how often that happened
+	denies   bool              // the same data is refused for good instead
+	drop     int               // how often either happened
 }
 
 // email is what was published to the alert topic.
@@ -167,6 +168,10 @@ func (a *standIn) store(t *testing.T, w http.ResponseWriter, r *http.Request, fa
 	case r.Method == "PUT" && a.drops && strings.HasPrefix(key, "data/") && r.ContentLength > 0: // the rest are folders
 		a.drop++
 		io.Copy(io.Discard, r.Body)
+		if a.denies {
+			fail(403, "AccessDenied")
+			return
+		}
 		fail(503, "ServiceUnavailable")
 	case r.Method == "PUT":
 		data, err := io.ReadAll(r.Body)

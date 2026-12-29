@@ -54,6 +54,7 @@ func (r rustic) transferred() (string, error) { return transferred(r.pid.Load())
 // uploadLog makes rustic's log name each upload, and go to the first file that it is given besides the usual three.
 var uploadLog = []string{"--log-file", "/dev/fd/3", "--log-level-logfile", "debug", "--log-level-dependencies", "debug"}
 
+// These follow the wording of rustic 0.12.0. TestUploadsAreCountedFromRusticsLog notices when an upgrade changes it.
 var (
 	uploadArrived = regexp.MustCompile(`^\S+ \[DEBUG\] - service=s3 .*: write close succeeded$`)
 	uploadFailed  = regexp.MustCompile(`^\S+ \[(?:WARN|ERROR)\] - .*(?:retrying Write \(attempt|: write close failed)`)
@@ -169,9 +170,8 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 	if err != nil {
 		return backupResult{}, err
 	}
-	defer log.Close() // also ends the reader if another program still holds the other end
 	cmd.ExtraFiles = []*os.File{toLog}
-	go r.uploads.follow(log)
+	go func() { r.uploads.follow(log); log.Close() }()
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	pipe, stderr := io.Pipe()
