@@ -232,6 +232,7 @@ type rusticRepository struct {
 	region   string
 	key      backupKey
 	password string
+	limit    int64 // of uploads in Mbit/s, or 0 for none
 }
 
 type unreadFile struct {
@@ -262,6 +263,11 @@ func (r rustic) command(ctx context.Context, repo rusticRepository, args ...stri
 	if r.awsEndpoint != "" {
 		endpoint = fmt.Sprintf("endpoint = %q\n", r.awsEndpoint)
 	}
+	throttle := ""
+	if repo.limit > 0 {
+		// The second value is how much may go out at once. It has to be more than the largest pack.
+		throttle = fmt.Sprintf("throttle = \"%dB,64MiB\"\n", repo.limit*1_000_000/8)
+	}
 	profile := filepath.Join(r.configDir, "rustic-"+repo.Class)
 	text := fmt.Sprintf(`# Rusticle writes this file before each run. It holds no secrets.
 [repository]
@@ -279,7 +285,7 @@ bucket = %q
 bucket = %q
 default_storage_class = %q
 checksum_algorithm = "crc32c"
-`, repo.region, endpoint, repo.Hot, repo.Cold, repo.Class)
+%s`, repo.region, endpoint, repo.Hot, repo.Cold, repo.Class, throttle)
 	if err := os.WriteFile(profile+".toml", []byte(text), 0o600); err != nil {
 		return nil, err
 	}

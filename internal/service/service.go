@@ -167,6 +167,8 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	signedIn.HandleFunc("GET /api/runs/{id}/log", s.runLog)
 	signedIn.HandleFunc("GET /api/runs/{id}/log.txt", s.fullLog)
 	signedIn.HandleFunc("POST /api/runs/{id}/cancel", s.cancelRun)
+	signedIn.HandleFunc("GET /api/upload-limit", s.uploadLimit)
+	signedIn.HandleFunc("PUT /api/upload-limit", s.setUploadLimit)
 	signedIn.HandleFunc("GET /api/alerts", s.alerts)
 	signedIn.HandleFunc("POST /api/alerts/test", s.testAlert)
 	signedIn.HandleFunc("PUT /api/alerts/webhook", s.setWebhook)

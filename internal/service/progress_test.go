@@ -122,6 +122,7 @@ func TestRusticReportsItsProgress(t *testing.T) {
 		t.Errorf("run = %+v, want it to say how far it got", r)
 	}
 	aws.set(func() { aws.drops = false })
+	i.api(t, "PUT", "/api/upload-limit", uploadLimit{new(1)}, nil) // rustic has to accept how it is written
 	if r := i.finish(t, i.startRun(t, 1)); r.Result != "succeeded" || r.Files != 2 || r.Added == 0 {
 		t.Errorf("run = %+v", r)
 	}

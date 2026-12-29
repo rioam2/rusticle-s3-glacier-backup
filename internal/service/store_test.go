@@ -31,8 +31,8 @@ func edit(t *testing.T, path, query string) {
 	}
 }
 
-// undoCancelling takes back the migration for cancelled runs.
-const undoCancelling = "ALTER TABLE runs DROP COLUMN step; ALTER TABLE runs DROP COLUMN cancelled_at; "
+// undoCancelling takes back the migrations for cancelled runs and the upload limit.
+const undoCancelling = "DROP TABLE upload_limit; ALTER TABLE runs DROP COLUMN step; ALTER TABLE runs DROP COLUMN cancelled_at; "
 
 // undoRecovery takes back the migration for retries and missed backups, and later ones.
 const undoRecovery = undoCancelling + "DROP TRIGGER deleted_plans_are_not_retried; DROP INDEX due_alerts; DROP INDEX one_retry_at_a_time; " +
@@ -70,8 +70,8 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 
 	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 9 {
-		t.Errorf("database version = %d after start, want 9", v)
+	if v := schemaVersion(t, db); v != 10 {
+		t.Errorf("database version = %d after start, want 10", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)

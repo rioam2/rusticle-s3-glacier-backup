@@ -294,7 +294,14 @@ func (s *Service) makeBackup(uploading context.Context, r startedRun) (backupRes
 	if err != nil {
 		return backupResult{}, err
 	}
-	return s.rustic.backup(s.runsContext, uploading, rusticRepository{block.Repositories[n], block.Region, c.key, password}, r.label, r.Settings, r.first)
+	limit, err := s.db.uploadLimit()
+	if err != nil {
+		return backupResult{}, err
+	}
+	if limit > 0 {
+		s.rustic.progress.say("It uploads at most %d Mbit/s", limit)
+	}
+	return s.rustic.backup(s.runsContext, uploading, rusticRepository{block.Repositories[n], block.Region, c.key, password, limit}, r.label, r.Settings, r.first)
 }
 
 // startNext adds plans to the queue. If nothing is running, it then takes the first one out and
