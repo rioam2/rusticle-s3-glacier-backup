@@ -104,7 +104,7 @@ export function Runs({ now }: { now?: string }) {
           <Table label="Runs" columns={['Started', 'Plan', 'Kind', 'Took', 'Result', 'Added']}>
             {waiting.map((p) => (
               <Row key={`plan ${p.id}`} href={`/plans/${p.id}`} name="Not yet">
-                <td class="wrap-anywhere">{p.name}</td>
+                <td class="wrap-break-word">{p.name}</td>
                 <td>Backup</td>
                 <td class="type-data">waiting</td>
                 <td>
@@ -120,7 +120,7 @@ export function Runs({ now }: { now?: string }) {
               const note = rowNote(r)
               return (
                 <Row key={r.id} href={`/runs/${r.id}`} name={when(r.startedAt * 1000)}>
-                  <td class="wrap-anywhere">{r.settings.name}</td>
+                  <td class="wrap-break-word">{r.settings.name}</td>
                   <td>Backup</td>
                   <td class="type-data">
                     {neverStarted(r)

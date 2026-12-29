@@ -37,6 +37,7 @@ func TestOneUploadLimitAppliesFromTheNextRun(t *testing.T) {
 	}
 	release()
 	i.finish(t, id)
+	waitFor(t, "B to start", func() bool { return len(i.runsOf(t, 2)) == 1 })
 	// 20 megabits are 2.5 million bytes. The plan that waited is limited too, and so is each one after a restart.
 	const want = "\nchecksum_algorithm = \"crc32c\"\nthrottle = \"2500000B,64MiB\"\n"
 	if r := i.finish(t, id+1); r.Result != "succeeded" || !strings.Contains(l.profile(t), want) {

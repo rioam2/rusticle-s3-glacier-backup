@@ -437,7 +437,7 @@ func failureIsFinal(tx *sql.Tx, cancelled int64) error {
 }
 
 // endRun saves how a run ended. An alert is due unless it succeeded or is tried again at retryAt, which a
-// plan that was disabled meanwhile is not.
+// plan that was disabled meanwhile and a run that was cancelled are not.
 func (s *store) endRun(r run, at int64, retryAt *int64, b backupResult) error {
 	tx, err := s.begin()
 	if err != nil {
@@ -454,11 +454,11 @@ func (s *store) endRun(r run, at int64, retryAt *int64, b backupResult) error {
 	if b.snapshot != "" {
 		snapshot = b.snapshot
 	}
-	var enabled bool
-	if err := tx.QueryRow("SELECT enabled FROM plans WHERE id = ?", r.Plan).Scan(&enabled); err != nil {
+	var again bool // the user may have cancelled it just after it failed
+	if err := tx.QueryRow("SELECT enabled AND cancelled_at IS NULL FROM plans JOIN runs ON plans.id = plan WHERE runs.id = ?", r.ID).Scan(&again); err != nil {
 		return err
 	}
-	if !enabled {
+	if !again {
 		retryAt = nil
 	}
 	_, err = tx.Exec("UPDATE runs SET result = ?, ended_at = ?, problem_title = ?, problem_text = ?, snapshot = ?, files = ?, changed = ?, added = ?, unread = ?, output = ?, step = ?, retry_at = ?, alert_due = ? WHERE id = ?",

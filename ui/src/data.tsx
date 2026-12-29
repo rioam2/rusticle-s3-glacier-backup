@@ -287,7 +287,7 @@ export function Log({ label, lines }: { label: string; lines: LogLine[] }) {
     >
       {lines.map(({ time, text, level }, i) => (
         <div key={i} class={`flex gap-3 ${level ? logTones[level] : ''}`}>
-          <span class="text-muted">{time}</span>
+          <span class="flex-none text-muted">{time}</span>
           <span class="min-w-0 wrap-anywhere">
             {level && `${level.toUpperCase()} `}
             {text}
