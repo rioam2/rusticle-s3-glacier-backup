@@ -1,5 +1,9 @@
 /bin/
 /config/
+.pnpm-store/
 
 # Worktrees for Claude
 .claude/worktrees/
+
+# Any local docker compose overrides
+compose.override.yaml
