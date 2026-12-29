@@ -38,6 +38,7 @@ type run struct {
 	Retry        int
 	RetryAt      *int64
 	StalledSince *int64
+	CancelledAt  *int64
 	// Only when one run is read.
 	UnreadFiles []struct{ Path, Reason string }
 }

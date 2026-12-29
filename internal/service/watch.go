@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,6 +23,7 @@ const (
 type activeRun struct {
 	id         int64
 	plan       string
+	cancel     context.CancelFunc
 	unsaved    bool   // it ended, but that can't be saved yet
 	moved      string // what rustic had read and written when it was last looked at
 	arrived    int64  // how many uploads had arrived and failed by then
@@ -170,7 +172,7 @@ func (s *Service) checkProgress() {
 		}
 		s.notify(alert{Event: "stalled", Plan: r.plan, Run: r.id, Title: "A backup makes no progress",
 			Text: what + " Rusticle doesn't stop it, but other backups wait until it ends. " + storedSafe +
-				" Check that the folders of the plan can be opened and that this NAS reaches AWS. If the backup doesn't go on, restart the container. Rusticle then runs the plan again."})
+				" Check that the folders of the plan can be opened and that this NAS reaches AWS. If the backup doesn't go on, cancel it in Rusticle, so that the others can run."})
 	}
 }
 

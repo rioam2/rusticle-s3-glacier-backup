@@ -149,7 +149,8 @@ checksum_algorithm = "crc32c"
 
 // backup makes one snapshot of the folders. create is for a storage class that has no snapshot
 // yet: after that, a repository that is gone must fail instead of being replaced by an empty one.
-func (r rustic) backup(ctx context.Context, repo rusticRepository, label string, p runSettings, create bool) (backupResult, error) {
+// uploading may end before ctx, when the user cancels the backup. A snapshot that rustic made by then still counts.
+func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, label string, p runSettings, create bool) (backupResult, error) {
 	args := []string{
 		"backup", "--json", "--cache-dir", filepath.Join(r.configDir, "cache"), "--label", label, "--host", snapshotHost,
 		"--group-by", "label", // otherwise new folders would start a new history
@@ -162,7 +163,7 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 	for _, pattern := range p.Exclusions {
 		args = append(args, "--glob", "!"+pattern)
 	}
-	cmd, err := r.command(ctx, repo, append(append(args, "--"), p.Folders...)...)
+	cmd, err := r.command(uploading, repo, append(append(args, "--"), p.Folders...)...)
 	if err != nil {
 		return backupResult{}, err
 	}
@@ -184,11 +185,26 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 	stderr.Close()
 	<-read
 
+	// An exit code of 0 proves nothing: rustic also ends with it when it is stopped partway.
+	var made struct {
+		ID      string
+		Summary struct {
+			Files      int64 `json:"total_files_processed"`
+			New        int64 `json:"files_new"`
+			Changed    int64 `json:"files_changed"`
+			Added      int64 `json:"data_added_packed"`
+			ErrorCount int   `json:"error_count"`
+		}
+	}
+	json.Unmarshal(stdout.Bytes(), &made)
 	result := backupResult{unread: said.unread, unreadFiles: said.files, output: strings.NewReplacer(repo.password, "[hidden]", repo.key.Secret, "[hidden]").Replace(said.tail())}
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
 		return result, ctx.Err()
+	case uploading.Err() != nil && made.ID == "":
+		return result, uploading.Err()
+	case uploading.Err() != nil:
 	case err == nil || errors.As(err, &exit) && exit.ExitCode() == exitUnread:
 		if exit != nil {
 			result.unread = max(result.unread, 1)
@@ -206,19 +222,8 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 		return result, nil
 	}
 
-	// An exit code of 0 proves nothing: rustic also ends with it when it is stopped partway.
-	var made struct {
-		ID      string
-		Summary struct {
-			Files      int64 `json:"total_files_processed"`
-			New        int64 `json:"files_new"`
-			Changed    int64 `json:"files_changed"`
-			Added      int64 `json:"data_added_packed"`
-			ErrorCount int   `json:"error_count"`
-		}
-	}
 	found := false
-	if json.Unmarshal(stdout.Bytes(), &made) == nil && made.ID != "" {
+	if made.ID != "" {
 		if found, err = r.has(ctx, repo, label, made.ID); err != nil {
 			return result, err
 		}

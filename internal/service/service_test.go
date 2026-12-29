@@ -73,9 +73,10 @@ type update struct {
 	Time                  time.Time
 	Attention             []struct{ Title, Text string }
 	Running               []struct {
-		ID      int64
-		Name    string
-		Stalled bool
+		ID        int64
+		Name      string
+		Stalled   bool
+		Cancelled bool
 	}
 	Queued []int64
 }

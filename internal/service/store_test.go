@@ -31,8 +31,11 @@ func edit(t *testing.T, path, query string) {
 	}
 }
 
-// undoRecovery takes back the migration for retries and missed backups.
-const undoRecovery = "DROP TRIGGER deleted_plans_are_not_retried; DROP INDEX due_alerts; DROP INDEX one_retry_at_a_time; " +
+// undoCancelling takes back the migration for cancelled runs.
+const undoCancelling = "ALTER TABLE runs DROP COLUMN step; ALTER TABLE runs DROP COLUMN cancelled_at; "
+
+// undoRecovery takes back the migration for retries and missed backups, and later ones.
+const undoRecovery = undoCancelling + "DROP TRIGGER deleted_plans_are_not_retried; DROP INDEX due_alerts; DROP INDEX one_retry_at_a_time; " +
 	"ALTER TABLE runs DROP COLUMN retry_at; ALTER TABLE runs DROP COLUMN retry; ALTER TABLE plans DROP COLUMN saved_at; "
 
 // undoAlerts takes back the migration for alerts, and later ones.
@@ -67,8 +70,8 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 
 	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 8 {
-		t.Errorf("database version = %d after start, want 8", v)
+	if v := schemaVersion(t, db); v != 9 {
+		t.Errorf("database version = %d after start, want 9", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)
@@ -201,5 +204,60 @@ func TestUnusableDatabaseIsUnhealthy(t *testing.T) {
 				t.Errorf("the log gives the reason %d times, want once:\n%s", n, i.log)
 			}
 		})
+	}
+}
+
+// The table of runs is made again to allow cancelled ones, so nothing in it may get lost.
+func TestRunsFromBeforeCancellingAreKept(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "rusticle.db")
+	files, err := filepath.Glob("migrations/*.sql")
+	if err != nil || len(files) < 9 {
+		t.Fatalf("migrations = %v, %v", files, err)
+	}
+	for _, name := range files[:8] {
+		text, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(t, db, string(text))
+	}
+	edit(t, db, `INSERT INTO plans (id, label, name, folders, exclusions, storage_class, saved_at) VALUES (1, 'x', 'Now', '["/source/b"]', '[]', 'GLACIER', 1893553445);
+		INSERT INTO runs (id, plan, name, folders, exclusions, storage_class, started_at, ended_at, result, problem_title, problem_text, snapshot, files, changed, added, unread, output, queued_at, alert_due, retry, retry_at) VALUES
+			(3, 1, 'Then', '["/source/a"]', '["*.tmp"]', 'GLACIER', 100, 200, 'succeededWithWarnings', 'title', 'text', 'abc', 5, 4, 3, 1, 'said', 90, 0, 2, NULL),
+			(7, 1, 'Then', '["/source/a"]', '[]', 'GLACIER', 300, 400, 'failed', 'title', 'text', NULL, 0, 0, 0, 0, '', 300, 0, 1, 1893553500);
+		INSERT INTO unread_files VALUES (3, 0, '/source/a/x', 'why');
+		INSERT INTO alert_deliveries VALUES ('email', 3, 250, NULL);
+		PRAGMA user_version = 8`)
+	i := start(t, options(dir, newClock())).claim(t)
+	r := i.run(t, 3)
+	if r.Result != "succeededWithWarnings" || r.Plan != 1 || r.Settings.Name != "Then" || r.Settings.Folders[0] != "/source/a" || r.Settings.Exclusions[0] != "*.tmp" ||
+		r.QueuedAt != 90 || r.StartedAt != 100 || r.EndedAt == nil || *r.EndedAt != 200 || r.Problem == nil || r.Problem.Title != "title" || r.Snapshot != "abc" ||
+		r.Files != 5 || r.Changed != 4 || r.Added != 3 || r.Unread != 1 || r.Output != "said" || r.Retry != 2 || r.CancelledAt != nil ||
+		len(r.UnreadFiles) != 1 || r.UnreadFiles[0].Path != "/source/a/x" {
+		t.Errorf("run = %+v", r)
+	}
+	if r := i.run(t, 7); r.Result != "failed" || r.RetryAt == nil || *r.RetryAt != 1893553500 {
+		t.Errorf("run that waits for its retry = %+v", r)
+	}
+	if a := i.alerts(t); a.Email.AcceptedAt == nil || *a.Email.AcceptedAt != 250 {
+		t.Errorf("alerts = %+v", a)
+	}
+	// The rules around the table still hold.
+	conn := openDB(t, db)
+	defer conn.Close()
+	for query, want := range map[string]string{
+		"INSERT INTO runs (plan, name, folders, exclusions, storage_class, started_at, result) VALUES (1, '', '[]', '[]', 'GLACIER', 1, 'running'), (1, '', '[]', '[]', 'GLACIER', 1, 'running')": "UNIQUE",
+		"UPDATE runs SET result = 'failed' WHERE id = 3": "CHECK",
+	} {
+		if _, err := conn.Exec(query); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want a refusal by %s", query, err, want)
+		}
+	}
+	if _, err := conn.Exec("DELETE FROM plans"); err != nil {
+		t.Fatal(err)
+	}
+	if r := i.run(t, 7); r.RetryAt != nil {
+		t.Errorf("failed run of a deleted plan = %+v", r)
 	}
 }
