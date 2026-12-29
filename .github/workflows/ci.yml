@@ -151,3 +151,11 @@ jobs:
       - run: go test -tags container -count=1 -v .
         env:
           RUSTICLE_IMAGE: rusticle
+      # These set up the config folder outside the container first, which needs some page but not the real one.
+      - name: Check a full disk and a service that is killed
+        run: |
+          mkdir -p internal/service/web/dist
+          touch internal/service/web/dist/index.html
+          go test -tags container -count=1 -v -run TestContainer ./internal/service
+        env:
+          RUSTICLE_IMAGE: rusticle
