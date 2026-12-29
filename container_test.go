@@ -114,7 +114,29 @@ func TestImageContents(t *testing.T) {
 	if !regexp.MustCompile(`^rustic v?0\.12\.0$`).MatchString(out) {
 		t.Errorf("rustic --version = %q, want 0.12.0", out)
 	}
-	docker(t, "cp", create(t, image(t))+":/etc/ssl/certs/ca-certificates.crt", t.TempDir())
+	id := create(t, image(t))
+	docker(t, "cp", id+":/etc/ssl/certs/ca-certificates.crt", t.TempDir())
+
+	// scripts/licenses.sh fails the build when a part has none. This checks that they reach the image.
+	licenses := t.TempDir()
+	docker(t, "cp", id+":/licenses/.", licenses)
+	for _, file := range []string{
+		"LICENSE",
+		"go/LICENSE",
+		"go/github.com/aws/aws-sdk-go-v2/NOTICE.txt",
+		"go/github.com/aws/smithy-go/NOTICE",
+		"rustic/LICENSE-MIT",
+		"rustic/NO-LICENSE-FILE.txt",
+		"rustic/crates/serde-*/LICENSE-MIT",
+		"rustic/rust/COPYRIGHT",
+		"ui/javascript.md",
+		"ui/@fontsource/ibm-plex-sans/LICENSE",
+		"ui/tailwindcss/LICENSE",
+	} {
+		if found, err := filepath.Glob(filepath.Join(licenses, file)); err != nil || len(found) == 0 {
+			t.Errorf("the image has no /licenses/%s", file)
+		}
+	}
 }
 
 // claim sets the admin password with the code from the log and returns a signed-in client.

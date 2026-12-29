@@ -9,6 +9,7 @@ export default defineConfig({
     outDir: '../internal/service/web/dist',
     emptyOutDir: true,
     assetsInlineLimit: 0, // the service's content security policy blocks data: addresses
+    license: true, // scripts/licenses.sh needs it
     rollupOptions: { input: ['index.html', 'components.html'] },
   },
 })

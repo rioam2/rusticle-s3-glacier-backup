@@ -293,3 +293,11 @@ rustic's version and checksums are set in [scripts/fetch-rustic.sh](scripts/fetc
 ## License
 
 [Apache-2.0](LICENSE)
+
+The image also contains rustic, Go and JavaScript packages, and fonts, which have their own licenses. Their license texts and notices are in the image's `/licenses` folder, and those of its Debian packages in `/usr/share/doc`. To copy them out while Rusticle runs:
+
+```sh
+docker compose cp rusticle:/licenses .
+```
+
+[scripts/licenses.sh](scripts/licenses.sh) collects them during each build, for the versions that the image contains. For rustic's Rust crates it covers every crate in rustic's lock file, which is more than the program uses. Some were published without a license file. `rustic/NO-LICENSE-FILE.txt` lists those with the license that they declare.
