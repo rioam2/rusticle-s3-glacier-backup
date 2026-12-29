@@ -29,7 +29,7 @@ The next step connects Rusticle to AWS, which needs the [storage](#create-the-st
 
 To back something up, mount its folder read-only under `/source`, as the example in [compose.yaml](compose.yaml) shows, and start the container again. Then create a plan under Plans. A folder can be in only one plan, and for now all plans use the same storage class.
 
-Plans run every night at 02:00 unless you choose another time or a day of the week. Schedules use the container's time zone, which is UTC unless you put `TZ=Europe/Berlin`, or your own zone, before the command or in a `.env` file. Backups run one at a time, so a plan whose time comes during another backup waits for it. A backup that was due while Rusticle was stopped isn't made up for yet.
+Plans run every night at 02:00 unless you choose another time or a day of the week. Schedules use the container's time zone, which is UTC unless you put `TZ=Europe/Berlin`, or your own zone, before the command or in a `.env` file. Backups run one at a time, so a plan whose time comes during another backup waits for it. A backup that was due while Rusticle was stopped is made up for when it starts, [once for each plan](#when-a-backup-doesnt-finish).
 
 Rusticle never backs up its own config folder. It recognizes it by the file `.rusticle-config-folder`, so any folder that contains that file is skipped, including a copy of the config folder.
 
