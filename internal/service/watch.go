@@ -23,6 +23,7 @@ const (
 type activeRun struct {
 	id         int64
 	plan       string
+	uploading  context.Context // ends when the user cancels it
 	cancel     context.CancelFunc
 	unsaved    bool   // it ended, but that can't be saved yet
 	moved      string // what rustic had read and written when it was last looked at
@@ -114,7 +115,11 @@ func (s *Service) setActive(r *activeRun) {
 	if s.active != nil {
 		s.stallOver("ended")
 	}
-	s.rustic.progress.reset()
+	if r == nil {
+		s.rustic.progress.reset(nil)
+	} else {
+		s.rustic.progress.reset(s.createLog(r.id))
+	}
 	s.active = r
 }
 

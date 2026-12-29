@@ -98,10 +98,14 @@ const steadyFor = 5 * time.Minute
 
 // progress is what rustic says about the current backup.
 type progress struct {
+	clock          func() time.Time
 	mu             sync.Mutex
 	now            progressNow
-	at             time.Time // when rustic said it
-	earlier, later mark      // steadyFor apart, or more
+	at             time.Time         // when rustic said it
+	earlier, later mark              // steadyFor apart, or more
+	log            *os.File          // nil if it can't be written
+	logged         int               // bytes
+	secrets        *strings.Replacer // hides them in the log
 }
 
 type mark struct{ elapsed, done int64 }
@@ -112,6 +116,7 @@ type progressNow struct {
 	Total     *int64 `json:"total"`     // null until the scan has ended
 	Uploaded  int64  `json:"uploaded"`  // bytes
 	Remaining *int64 `json:"remaining"` // seconds, null unless the estimate is reliable
+	Lines     int    `json:"lines"`     // in the log
 }
 
 // message is a line of JSON from rustic.
@@ -135,10 +140,14 @@ type message struct {
 	} `json:"error"`
 }
 
-func (p *progress) reset() {
+// reset is for the start and the end of a backup.
+func (p *progress) reset(log *os.File) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.now, p.earlier, p.later = progressNow{}, mark{}, mark{}
+	if p.log != nil {
+		p.log.Close()
+	}
+	p.now, p.earlier, p.later, p.log, p.logged = progressNow{}, mark{}, mark{}, log, 0
 }
 
 func (p *progress) reach(step int) {
@@ -159,7 +168,7 @@ func (p *progress) status(m message) {
 	p.reach(step)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.now.Done, p.now.Total, p.now.Remaining, p.at = m.Done, m.Total, nil, time.Now()
+	p.now.Done, p.now.Total, p.now.Remaining, p.at = m.Done, m.Total, nil, p.clock()
 	if m.Elapsed-p.later.elapsed >= int64(steadyFor.Seconds()) {
 		p.earlier, p.later = p.later, mark{m.Elapsed, m.Done}
 	}
@@ -178,7 +187,7 @@ func (r rustic) progressNow() progressNow {
 	defer r.progress.mu.Unlock()
 	now := r.progress.now
 	now.Uploaded = r.uploads.bytes.Load()
-	if time.Since(r.progress.at) > steadyFor {
+	if r.progress.clock().Sub(r.progress.at) > steadyFor {
 		now.Remaining = nil // it is as old as the last progress
 	}
 	return now
@@ -314,6 +323,10 @@ func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, la
 	}
 	cmd.ExtraFiles = []*os.File{toLog}
 	r.uploads.bytes.Store(0)
+	secrets := strings.NewReplacer(repo.password, "[hidden]", repo.key.Secret, "[hidden]")
+	r.progress.mu.Lock()
+	r.progress.secrets = secrets
+	r.progress.mu.Unlock()
 	counted := make(chan struct{})
 	go func() { r.uploads.follow(log, repo.Cold); log.Close(); close(counted) }()
 	var made message
@@ -335,7 +348,7 @@ func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, la
 	}
 
 	now := r.progressNow()
-	result := backupResult{step: now.Step, added: now.Uploaded, unread: said.unread, unreadFiles: said.files, output: strings.NewReplacer(repo.password, "[hidden]", repo.key.Secret, "[hidden]").Replace(said.tail())}
+	result := backupResult{step: now.Step, added: now.Uploaded, unread: said.unread, unreadFiles: said.files, output: secrets.Replace(said.tail())}
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
@@ -435,13 +448,14 @@ func (o *output) read(from io.Reader, p *progress) {
 		if json.Unmarshal(data, &m) == nil {
 			if m.Type == "error" {
 				o.unread++
+				f := unreadFile{Path: m.Item}
+				if reason := osError.FindStringSubmatch(m.Error.Message); reason != nil {
+					f.Reason = strings.TrimSpace(reason[1])
+				}
 				if len(o.files) < maxUnread {
-					f := unreadFile{Path: m.Item}
-					if reason := osError.FindStringSubmatch(m.Error.Message); reason != nil {
-						f.Reason = strings.TrimSpace(reason[1])
-					}
 					o.files = append(o.files, f)
 				}
+				p.repeat(strings.TrimSuffix("WARN Could not read "+f.Path+": "+f.Reason, ": "))
 			}
 			return
 		}
@@ -452,6 +466,7 @@ func (o *output) read(from io.Reader, p *progress) {
 		if line != "" {
 			o.last = append(o.last, line)
 			o.last = o.last[max(0, len(o.last)-40):]
+			p.repeat(line)
 		}
 	})
 }

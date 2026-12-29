@@ -109,7 +109,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	version := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(out)), "rustic "), "v")
 	s := &Service{
 		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint, sourceDir: o.SourceDir, install: o.Install,
-		rustic:   rustic{program, configDir, o.AWSEndpoint, &atomic.Int64{}, &uploads{}, &progress{}},
+		rustic:   rustic{program, configDir, o.AWSEndpoint, &atomic.Int64{}, &uploads{}, &progress{clock: o.Now}},
 		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
 		sessions: sessions{now: o.Now, lastUsed: map[string]time.Time{}},
 		scanning: make(chan struct{}, 1),
@@ -162,7 +162,10 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	signedIn.HandleFunc("PUT /api/plans/{id}", s.editPlan)
 	signedIn.HandleFunc("POST /api/plans/{id}/runs", s.startRun)
 	signedIn.HandleFunc("DELETE /api/plans/{id}/queue", s.leaveQueue)
+	signedIn.HandleFunc("GET /api/runs", s.history)
 	signedIn.HandleFunc("GET /api/runs/{id}", s.run)
+	signedIn.HandleFunc("GET /api/runs/{id}/log", s.runLog)
+	signedIn.HandleFunc("GET /api/runs/{id}/log.txt", s.fullLog)
 	signedIn.HandleFunc("POST /api/runs/{id}/cancel", s.cancelRun)
 	signedIn.HandleFunc("GET /api/alerts", s.alerts)
 	signedIn.HandleFunc("POST /api/alerts/test", s.testAlert)
@@ -177,7 +180,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	mux.HandleFunc("POST /api/setup/code", s.checkCode)
 	mux.HandleFunc("POST /api/setup", s.setup)
 	mux.Handle("/", http.FileServerFS(web))
-	for _, page := range []string{"/settings", "/settings/{section}", "/plans", "/plans/{page...}", "/runs/{id}"} {
+	for _, page := range []string{"/settings", "/settings/{section}", "/plans", "/plans/{page...}", "/runs", "/runs/{id}"} {
 		mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, web, "index.html") })
 	}
 	mux.Handle("GET /assets/", cacheForever(http.FileServerFS(web)))

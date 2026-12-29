@@ -14,6 +14,7 @@ type progress struct {
 	Step             int
 	Done, Uploaded   int64
 	Total, Remaining *int64
+	Lines            int
 }
 
 func (i *instance) progress(t *testing.T) progress {

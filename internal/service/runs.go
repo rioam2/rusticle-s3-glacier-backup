@@ -112,7 +112,8 @@ func (s *Service) cancelRun(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.mu.Lock() // a run that starts is saved before it is active
 		s.watch.Lock()
-		if s.active != nil && s.active.id == id {
+		if s.active != nil && s.active.id == id && s.active.uploading.Err() == nil {
+			s.rustic.progress.say("You cancelled it")
 			s.active.cancel()
 		}
 		s.watch.Unlock()
@@ -162,7 +163,7 @@ func (s *Service) startNext(add ...int64) (started *startedRun, refused string, 
 	}
 	if started != nil {
 		ctx, cancel := context.WithCancel(s.runsContext)
-		s.setActive(&activeRun{id: started.ID, plan: started.Settings.Name, progressed: s.now(), cancel: cancel})
+		s.setActive(&activeRun{id: started.ID, plan: started.Settings.Name, progressed: s.now(), uploading: ctx, cancel: cancel})
 		s.runs.Go(func() {
 			defer cancel()
 			s.backUp(ctx, *started)
@@ -184,6 +185,8 @@ type startedRun struct {
 func (s *Service) backUp(uploading context.Context, r startedRun) {
 	ctx := s.runsContext
 	s.log.Printf("backup of %q started, run %d", r.Settings.Name, r.ID)
+	log := s.rustic.progress
+	log.say("The backup of %s started%s", r.Settings.Name, tries(r.Retry))
 	result, err := s.makeBackup(uploading, r)
 	if ctx.Err() != nil && result.snapshot == "" {
 		return // the next start marks it as interrupted, or as cancelled
@@ -203,6 +206,14 @@ func (s *Service) backUp(uploading context.Context, r startedRun) {
 		r.Result = "failed"
 	} else if result.problem != nil {
 		r.Result = "succeededWithWarnings"
+	}
+	switch {
+	case cancelled:
+		log.say("The backup was cancelled")
+	case r.Result == "failed":
+		log.say("ERROR The backup failed: %s", result.problem.Title)
+	default:
+		log.say("The backup made the snapshot %s", result.snapshot)
 	}
 	// Until it is saved, the run counts as running, and never as a success.
 	for {
@@ -229,6 +240,14 @@ func (s *Service) backUp(uploading context.Context, r startedRun) {
 	}
 	s.log.Printf("backup of %q ended, run %d: %s", r.Settings.Name, r.ID, r.Result)
 	s.wakeAlerts()
+	s.forgetOldRuns()
+}
+
+func tries(retry int) string {
+	if retry == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" as retry %d of %d", retry, len(retryDelays))
 }
 
 const cancelledTitle = "You cancelled this backup"
