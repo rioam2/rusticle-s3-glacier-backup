@@ -71,7 +71,7 @@ To download it again, open Settings and enter the admin password.
 
 - **A backup that fails is tried again** after 5 minutes, then 15 minutes, then an hour. The failure shows at once, and the alert is sent when no retry is left. If the plan runs for another reason meanwhile, that counts as the retry. Rusticle doesn't retry what that can't fix: a missing folder, or a key that AWS rejects.
 - **Backups that were missed or cut off while Rusticle was stopped** are made up for when it starts, once for each plan. You get an alert about one that was cut off.
-- **A backup that has read and sent nothing for an hour is stalled.** You get an alert, and Rusticle doesn't stop it. Restart the container if it doesn't go on.
+- **A backup that makes no progress for an hour is stalled:** it reads and sends nothing, or none of its uploads arrives. You get an alert, and Rusticle doesn't stop it. Restart the container if it doesn't go on.
 - **If Rusticle can't write to its database**, for example because the disk is full, it starts no backup, reports itself unhealthy and sends an alert. Once it can write again, it goes on by itself.
 
 ### Alerts from Rusticle
@@ -79,7 +79,7 @@ To download it again, open Settings and enter the admin password.
 Rusticle sends an alert when a backup fails, ends with warnings, is cut off or stalls, and when it can't write to its database. Alerts go to the same AWS email as [those from AWS](#alerts-from-aws), and to a webhook if you enter one under Settings, Alerts. Send a test alert there before you need one. It says whether AWS and the webhook accepted it, which doesn't prove that it arrived.
 
 - **An alert about the same problem of the same plan is sent again after 3 days at the earliest.** Another error, or a file that wasn't skipped before, is a new problem and is sent at once. So is a failure after a backup that worked, and warnings after a backup without any.
-- An alert that isn't accepted is sent again after 1, 5 and 15 minutes, and then every hour for 3 days. Until an alert is accepted, the failure shows under the bell and in the settings. Backups never wait for alerts.
+- An alert that isn't accepted is sent again after 1, 5 and 15 minutes, and then every hour for 3 days. If a backup goes on or the database can be written again before that, the alert says that the problem is over. Until an alert is accepted, the failure shows under the bell and in the settings. Backups never wait for alerts.
 - Alerts name the install by the container's host name, which is `hostname` in [compose.yaml](compose.yaml).
 - Besides AWS, Rusticle contacts only the webhook. It sends no telemetry.
 
