@@ -89,7 +89,7 @@ export const classFacts: Record<StorageClass, [string, string][]> = {
 
 export const runStatus = (run: Run): Status => (run.stalledSince ? 'stalled' : run.result)
 
-/** How often the service tries a failed backup again. */
+/** How often the service tries a failed backup again: the number of its retryDelays. */
 export const maxRetries = 3
 
 /** What a plan does now, or else how its last run ended. */

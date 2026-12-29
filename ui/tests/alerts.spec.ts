@@ -113,7 +113,7 @@ test('an alert that is not accepted shows in the settings and under the bell unt
   const failed = section(page).getByRole('alert')
   await expect(failed).toContainText('1 alert could not be delivered', { timeout: 15_000 }) // with the next live update
   await expect(failed).toContainText(
-    /Your backups are not affected\. The latest alert, about the failed run of Photos, was not accepted on .*: it answered 500\. Check the service/,
+    /Your stored backups are not affected\. The latest alert, about the failed run of Photos, was not accepted on .*: it answered 500\. Check the service/,
   )
   await expect(failed.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/runs/1')
   await button(page, 'Needs attention: 1 item').click()

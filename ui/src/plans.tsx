@@ -94,6 +94,10 @@ const startOf = ({ startedAt, queuedAt, queuedBehind }: Run) =>
     ? `, after ${duration(startedAt - queuedAt)} queued${queuedBehind && ` behind ${queuedBehind}`}`
     : '')
 
+/** For the chip. In whole hours, because a change on a run's page is read out. */
+const stalledFor = (now?: string, run?: Run) =>
+  now && run?.stalledSince ? `${Math.floor((Date.parse(now) / 1000 - run.stalledSince) / 3600)} h` : undefined
+
 /** From here on, a first upload is worth a warning: about 4 hours at 50 Mbit/s. */
 const largeUpload = 100e9
 
@@ -189,7 +193,7 @@ function statusLine(plan: Plan, running?: Run) {
       return { text: `Backing up now. Started ${when(run.startedAt * 1000)}.${last}` }
     case 'stalled':
       return {
-        text: `The backup has made no progress since ${when(run.stalledSince! * 1000)}. Other plans wait behind it. See the run.${last}`,
+        text: `The backup has made no progress since ${when(run.stalledSince! * 1000)}. Your stored backups are not affected. Other plans wait behind it. See the run.${last}`,
         look: 'font-semibold text-warn',
       }
     case 'succeeded':
@@ -261,7 +265,7 @@ export function Plans({ now, onSessionEnd }: PageProps) {
                         {plan.name}
                       </a>
                     </h2>
-                    <StatusChip status={status} />
+                    <StatusChip status={status} detail={stalledFor(now, plan.runs[0])} />
                   </div>
                   {plan.folders.map((f) => (
                     <p key={f} class="type-data wrap-anywhere text-muted">
@@ -395,7 +399,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
       <Crumbs trail={[plansCrumb]} here={plan.name} />
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{plan.name}</h1>
-        <StatusChip status={planStatus(plan)} />
+        <StatusChip status={planStatus(plan)} detail={stalledFor(now, latest)} />
       </div>
       <p class="type-lead wrap-anywhere text-muted">
         Backs up {plan.folders.join(', ')} {everyTime(plan.schedule)} to {storageClasses[storageClass].name}
@@ -456,7 +460,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
                   [
                     'Result',
                     <span key="result" class="flex flex-wrap items-center gap-2">
-                      <StatusChip status={runStatus(latest)} />
+                      <StatusChip status={runStatus(latest)} detail={stalledFor(now, latest)} />
                       {latest.endedAt && `in ${duration(latest.endedAt - latest.startedAt)}`}
                     </span>,
                   ],
@@ -527,7 +531,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
             {plan.runs.map((r) => (
               <Row key={r.id} href={`/runs/${r.id}`} name={when(r.startedAt * 1000)}>
                 <td>
-                  <StatusChip status={runStatus(r)} />
+                  <StatusChip status={runStatus(r)} detail={stalledFor(now, r)} />
                 </td>
                 <td class="type-data">{r.endedAt ? duration(r.endedAt - r.startedAt) : '–'}</td>
                 <td class="type-data">{r.snapshot ? size(r.added) : '–'}</td>
@@ -602,7 +606,7 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{settings.name}</h1>
         <span role="status">
-          <StatusChip status={runStatus(run)} />
+          <StatusChip status={runStatus(run)} detail={stalledFor(now, run)} />
         </span>
       </div>
       <div class="flex flex-wrap gap-2">
@@ -622,10 +626,10 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
           tone="warn"
           title={`No progress for ${now ? duration(Date.parse(now) / 1000 - run.stalledSince) : 'over an hour'}`}
         >
-          The run is still open, but it has read and sent nothing since {when(run.stalledSince * 1000)}. Other plans
-          wait behind it. Rusticle doesn’t stop it, and your stored backups are not affected. Check that the plan’s
-          folders can be opened and that this NAS reaches AWS. If the run doesn’t go on, restart the container. Rusticle
-          then runs the plan again.
+          The run is still open, but it has made no progress since {when(run.stalledSince * 1000)}. Other plans wait
+          behind it. Rusticle doesn’t stop it, and your stored backups are not affected. Check that the plan’s folders
+          can be opened and that this NAS reaches AWS. If the run doesn’t go on, restart the container. Rusticle then
+          runs the plan again.
         </Banner>
       )}
       {recovered && (

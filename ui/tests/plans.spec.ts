@@ -408,11 +408,14 @@ test('a stalled backup says since when, and what waits behind it', async ({ page
   await page.request.post(service.url + '/api/plans/2/runs')
   await stall(page)
   await page.goto(service.url + '/plans')
-  await expect(main(page).getByText(/The backup has made no progress since/)).toBeVisible()
+  await expect(
+    main(page).getByText(/The backup has made no progress since .*\. Your stored backups are not affected\./),
+  ).toBeVisible()
+  await expect(main(page).getByText('Stalled · 1 h', { exact: true })).toBeVisible()
   await expect(button(page, 'Run now').first()).toHaveAccessibleDescription('Already running.')
   await expect(button(page, 'Backup · Appdata · stalled')).toBeVisible()
   await page.goto(service.url + '/runs/1')
-  await expect(main(page).getByText('Stalled', { exact: true })).toBeVisible()
+  await expect(main(page).getByText('Stalled · 1 h', { exact: true })).toBeVisible()
   await expect(main(page).getByText('No progress for 1 h 5 min')).toBeVisible()
   await expect(main(page).getByRole('definition').filter({ hasText: 'Photos' }).first()).toBeVisible()
   await expect(button(page, 'Cancel run')).toHaveCount(0) // a later ticket

@@ -29,7 +29,7 @@ function ChannelStatus({ channel, children }: { channel: AlertChannel; children?
           title={`${count(failures, 'alert')} could not be delivered`}
           actions={<Button href={`/runs/${lastFailure.run}`}>Open the run</Button>}
         >
-          Your backups are not affected. The latest alert, about the{' '}
+          Your stored backups are not affected. The latest alert, about the{' '}
           {resultNames[lastFailure.result] ?? 'run with warnings'} of {lastFailure.plan}, was not accepted on{' '}
           {when(lastFailure.at * 1000)}: {lastFailure.problem} Then send a test alert. Rusticle also tries again by
           itself for 3 days.
