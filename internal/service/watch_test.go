@@ -208,6 +208,132 @@ func (l local) pipe(t *testing.T) (write func()) {
 	}
 }
 
+// stalls says since when a run is stalled, after the schedule has looked at it.
+func (i *instance) stalls(t *testing.T, run int64) *int64 {
+	t.Helper()
+	time.Sleep(1500 * time.Millisecond)
+	return i.run(t, run).StalledSince
+}
+
+// rustic's own retries read and write, so this runs the real one against buckets that refuse its data. It
+// also notices when an upgrade of rustic changes the log lines that say so.
+func TestABackupWhoseUploadsNeverArriveIsStalled(t *testing.T) {
+	t.Parallel()
+	aws, c := startStandIn(t), newClock()
+	o := withSources(t, awsOptions(t.TempDir(), aws), "a/file")
+	o.Now = c.Now
+	i := start(t, o)
+	i.setUp(t)
+	i.createPlan(t, plan{Name: "A", Folders: []string{o.SourceDir + "/a"}, StorageClass: "GLACIER", Schedule: &schedule{new(2), "02:00"}})
+	aws.set(func() { aws.stored, aws.drops = map[string][]byte{}, true })
+	id := i.startRun(t, 1)
+	waitFor(t, "an upload to fail", func() bool { return aws.dropped() > 1 })
+	i.advance(t, c, time.Minute)
+	if since := i.stalls(t, id); since != nil {
+		t.Errorf("stalled since %d after a minute", *since)
+	}
+	for range 3 {
+		tries := aws.dropped()
+		waitFor(t, "another try", func() bool { return aws.dropped() > tries })
+		time.Sleep(200 * time.Millisecond) // for rustic to log it
+		i.advance(t, c, 20*time.Minute)
+		time.Sleep(1500 * time.Millisecond)
+	}
+	if i.stalls(t, id) == nil {
+		t.Errorf("an hour without an upload doesn't count as stalled, after %d tries", aws.dropped())
+	}
+	waitFor(t, "the alert", func() bool { return len(aws.sent()) == 1 })
+	if e := aws.sent()[0]; e.subject != "Rusticle: a backup makes no progress" || !strings.Contains(e.text, "None of its uploads") {
+		t.Errorf("email = %+v", e)
+	}
+	aws.set(func() { aws.drops = false })
+	if r := i.finish(t, id); r.Result != "succeeded" {
+		t.Errorf("run = %+v", r)
+	}
+}
+
+// A long look at files that didn't change uploads nothing, also after an upload that failed.
+func TestAScanAfterAFailedUploadIsNotAStall(t *testing.T) {
+	t.Parallel()
+	aws, c := startStandIn(t), newClock()
+	i, l := alerting(t, aws, c, `if [ $backup ]; then echo '2030-01-02T03:04:05Z [WARN] - Error Unexpected (temporary) at write => x, retrying Write (attempt 1)' >&3; fi
+`+wait, "A")
+	release := l.hold(t)
+	id := i.startRun(t, 1)
+	waitFor(t, "rustic to start", func() bool { return strings.Contains(l.arguments(t), " backup ") })
+	for range 4 {
+		i.advance(t, c, 25*time.Minute)
+		if since := i.stalls(t, id); since != nil {
+			t.Fatalf("stalled since %d", *since)
+		}
+	}
+	release()
+	if r := i.finish(t, id); r.Result != "succeeded" || len(aws.sent()) != 0 {
+		t.Errorf("run = %+v, emails = %+v", r, aws.sent())
+	}
+}
+
+// What stops the database or a backup often stops the alerts too.
+func TestAnAlertThatNobodyGotIsStillSentOnceTheProblemIsOver(t *testing.T) {
+	t.Parallel()
+	aws, hook, c := startStandIn(t), startReceiver(t), newClock()
+	i, _, o, l := launchAlerting(t, aws, c, hang, "A")
+	i.setWebhook(t, hook.address)
+	hear := func(what string, emails int, words string) {
+		t.Helper()
+		aws.set(func() { aws.refused = nil })
+		i.advance(t, c, time.Hour)
+		waitFor(t, "the email about "+what, func() bool { return len(aws.sent()) >= emails })
+		i.advance(t, c, 2*time.Hour)
+		time.Sleep(1500 * time.Millisecond)
+		if e := aws.sent(); len(e) != emails || !strings.Contains(e[emails-1].subject, "over") || !strings.Contains(e[emails-1].text, words) {
+			t.Fatalf("%s: emails = %+v, want %d, and the last one to say that it is over", what, e, emails)
+		}
+		if h := hook.alerts(); len(h) != emails || strings.Contains(h[emails-1].Title, "for a while") {
+			t.Errorf("%s: posts = %+v, want only the one from when it began", what, h)
+		}
+		if got := i.attention(t); got != "[]" {
+			t.Errorf("%s: under the bell = %s", what, got)
+		}
+		aws.set(func() { aws.refused = []string{"Publish"} })
+	}
+
+	aws.set(func() { aws.refused = []string{"Publish"} })
+	unlock := lock(t, o)
+	i.api(t, "POST", "/api/plans/1/runs", nil, nil)
+	waitFor(t, "the post", func() bool { return len(hook.alerts()) == 1 })
+	i.advance(t, c, 10*time.Hour)
+	waitFor(t, "the refusal under the bell", func() bool { return strings.Contains(i.attention(t), "Alerts by email fail") })
+	if got := i.attention(t); !strings.Contains(got, "Your stored backups are not affected") || strings.Contains(got, "Your backups") {
+		t.Errorf("under the bell = %s", got)
+	}
+	unlock()
+	waitFor(t, "the service to notice", func() bool { return i.health(t) == 200 })
+	hear("the database", 1, "could not write to its database")
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the image is Linux")
+	}
+	write := l.pipe(t)
+	id := i.startRun(t, 1)
+	waitFor(t, "rustic to start", func() bool { return strings.Contains(l.arguments(t), " backup ") })
+	time.Sleep(200 * time.Millisecond)
+	i.advance(t, c, time.Minute)
+	i.stalls(t, id)
+	i.advance(t, c, 5*time.Hour)
+	waitFor(t, "the second post", func() bool { return len(hook.alerts()) == 2 })
+	write()
+	i.advance(t, c, time.Minute)
+	if since := i.stalls(t, id); since != nil {
+		t.Errorf("stalled since %d", *since)
+	}
+	write()
+	if r := i.finish(t, id); r.Result != "succeeded" {
+		t.Errorf("run = %+v", r)
+	}
+	hear("the run", 2, "made no progress")
+}
+
 func TestABackupThatHangsSendsAnAlertAndGoesOn(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "linux" {

@@ -43,9 +43,38 @@ type rustic struct {
 	configDir   string
 	awsEndpoint string
 	pid         *atomic.Int64 // of the program that runs, or 0
+	uploads     *uploads
 }
 
+// uploads counts since the start of the service.
+type uploads struct{ arrived, failed atomic.Int64 }
+
 func (r rustic) transferred() (string, error) { return transferred(r.pid.Load()) }
+
+// uploadLog makes rustic's log name each upload, and go to the first file that it is given besides the usual three.
+var uploadLog = []string{"--log-file", "/dev/fd/3", "--log-level-logfile", "debug", "--log-level-dependencies", "debug"}
+
+var (
+	uploadArrived = regexp.MustCompile(`^\S+ \[DEBUG\] - service=s3 .*: write close succeeded$`)
+	uploadFailed  = regexp.MustCompile(`^\S+ \[(?:WARN|ERROR)\] - .*(?:retrying Write \(attempt|: write close failed)`)
+)
+
+// follow counts the uploads in rustic's log and keeps nothing of it, because it names every file and can be large.
+func (u *uploads) follow(log io.Reader) {
+	lines := bufio.NewReaderSize(log, 64<<10)
+	for {
+		line, err := lines.ReadSlice('\n')
+		if err != nil && err != bufio.ErrBufferFull {
+			return
+		}
+		switch line = bytes.TrimSuffix(line, []byte("\n")); {
+		case uploadArrived.Match(line):
+			u.arrived.Add(1)
+		case uploadFailed.Match(line):
+			u.failed.Add(1)
+		}
+	}
+}
 
 // rusticRepository is one repository with the secrets that open it.
 type rusticRepository struct {
@@ -125,6 +154,7 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 		"--group-by", "label", // otherwise new folders would start a new history
 		"--exclude-if-present", ownMarker,
 	}
+	args = append(args, uploadLog...)
 	if create {
 		args = append(args, "--init", "--set-datapack-size-limit", packLimit)
 	}
@@ -135,6 +165,13 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 	if err != nil {
 		return backupResult{}, err
 	}
+	log, toLog, err := os.Pipe()
+	if err != nil {
+		return backupResult{}, err
+	}
+	defer log.Close() // also ends the reader if another program still holds the other end
+	cmd.ExtraFiles = []*os.File{toLog}
+	go r.uploads.follow(log)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	pipe, stderr := io.Pipe()
@@ -143,6 +180,7 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 	read := make(chan struct{})
 	go func() { said.read(pipe); close(read) }()
 	err = runLowPriority(cmd, r.pid)
+	toLog.Close()
 	stderr.Close()
 	<-read
 

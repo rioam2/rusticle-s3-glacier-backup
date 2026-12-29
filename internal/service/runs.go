@@ -29,7 +29,7 @@ type run struct {
 	Added        int64          `json:"added"`
 	Unread       int            `json:"unread"`
 	Output       string         `json:"output"`
-	Retry        int            `json:"retry"`   // how many failed runs right before it this one makes up for
+	Retry        int            `json:"retry"`   // which one it is after a failed run, or 0
 	RetryAt      *int64         `json:"retryAt"` // null unless it failed and is tried again
 	// When it last made progress. Null unless it is stalled.
 	StalledSince *int64 `json:"stalledSince"`
@@ -107,7 +107,7 @@ func (s *Service) startNext(add ...int64) (started *startedRun, refused string, 
 	}
 	if !s.recovered {
 		if err := s.db.interruptRuns(s.now().Unix()); err != nil {
-			s.wrote(err)
+			s.noteDatabase(err)
 			return nil, "", err
 		}
 		s.recovered = true
@@ -115,7 +115,7 @@ func (s *Service) startNext(add ...int64) (started *startedRun, refused string, 
 	}
 	started, refused, err = s.db.startNext(s.now().Unix(), add)
 	if err != nil {
-		s.wrote(err)
+		s.noteDatabase(err)
 	}
 	if started != nil {
 		s.setActive(&activeRun{id: started.ID, plan: started.Settings.Name, progressed: s.now()})
@@ -161,14 +161,14 @@ func (s *Service) backUp(ctx context.Context, r startedRun) {
 		}
 		err := s.db.endRun(r.run, now.Unix(), retryAt, result)
 		if err == nil {
-			s.wrote(nil)
+			s.noteDatabase(nil)
 			break
 		}
 		s.log.Printf("run %d %s, but this can't be saved: %v", r.ID, r.Result, err)
 		s.watch.Lock()
 		s.active.unsaved, s.active.stalled = true, false
 		s.watch.Unlock()
-		s.wrote(err)
+		s.noteDatabase(err)
 		select {
 		case <-ctx.Done():
 			return
@@ -259,10 +259,13 @@ func (s *store) startNext(at int64, add []int64) (started *startedRun, refused s
 	if err != nil {
 		return nil, "", err
 	}
-	// Whatever starts the plan while a retry waits is that retry. If each such run started a new count, a plan that
-	// always fails might never send an alert.
-	err = tx.QueryRow("UPDATE runs SET retry_at = NULL WHERE plan = ? AND retry_at IS NOT NULL RETURNING retry + 1", r.Plan).Scan(&r.Retry)
+	// Whatever starts the plan while a retry waits is that retry, and a try that was cut off is made again. If such
+	// runs started a new count, a plan that always fails might never send an alert.
+	err = tx.QueryRow("SELECT CASE WHEN retry_at IS NOT NULL THEN retry + 1 WHEN result = 'interrupted' THEN retry ELSE 0 END FROM runs WHERE plan = ? ORDER BY id DESC LIMIT 1", r.Plan).Scan(&r.Retry)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, "", err
+	}
+	if _, err := tx.Exec("UPDATE runs SET retry_at = NULL WHERE plan = ? AND retry_at IS NOT NULL", r.Plan); err != nil {
 		return nil, "", err
 	}
 	err = tx.QueryRow("INSERT INTO runs (plan, queued_at, started_at, result, retry, "+runSettingsColumns+") VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?) RETURNING id",

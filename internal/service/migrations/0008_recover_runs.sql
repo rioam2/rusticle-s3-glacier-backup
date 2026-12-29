@@ -1,6 +1,7 @@
--- When the plan was last saved, in Unix seconds. Its schedule names no missed backups before that.
+-- When the plan was last saved, in Unix seconds. Its schedule names no missed backups before that. For older
+-- plans, nobody knows, so the last run stands in for it.
 ALTER TABLE plans ADD COLUMN saved_at INTEGER NOT NULL DEFAULT 0;
-UPDATE plans SET saved_at = unixepoch();
+UPDATE plans SET saved_at = coalesce((SELECT coalesce(ended_at, started_at) FROM runs WHERE plan = plans.id ORDER BY id DESC LIMIT 1), unixepoch());
 
 ALTER TABLE runs ADD COLUMN retry INTEGER NOT NULL DEFAULT 0 CHECK (retry >= 0); -- 0 is the first try
 ALTER TABLE runs ADD COLUMN retry_at INTEGER CHECK (retry_at IS NULL OR result = 'failed'); -- Unix seconds, while the failed run waits to be tried again

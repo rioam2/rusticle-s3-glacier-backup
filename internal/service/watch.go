@@ -11,16 +11,23 @@ import (
 // This file watches over what the database can't tell: whether it can still be written, and whether the
 // running backup goes on. Both end with the process, so their alerts are only kept in memory.
 
-// stalledAfter is how long a backup may do nothing before it counts as stalled.
-const stalledAfter = time.Hour
+const (
+	stalledAfter = time.Hour // without progress
+	// failingFor is how long uploads count as failing after a try that failed. rustic makes the next one within
+	// about a minute, unless it has nothing to upload for now, such as while it looks at unchanged files.
+	failingFor = 30 * time.Minute
+)
 
 // activeRun is the backup that runs in this process.
 type activeRun struct {
 	id         int64
 	plan       string
-	unsaved    bool      // it ended, but that can't be saved yet
-	moved      string    // what rustic had read and written when it was last looked at
-	progressed time.Time // when that last changed
+	unsaved    bool   // it ended, but that can't be saved yet
+	moved      string // what rustic had read and written when it was last looked at
+	arrived    int64  // how many uploads had arrived and failed by then
+	failed     int64
+	failing    time.Time // when an upload last failed, if none has arrived since
+	progressed time.Time
 	stalled    bool
 	alerted    time.Time
 }
@@ -32,26 +39,29 @@ type notice struct {
 	problems map[string]string // why a channel did not accept it the last time
 }
 
-// notify sends an alert that the database doesn't know. s.watch must be locked.
+// notify sends an alert that the database doesn't know. It takes the place of an earlier one about the same
+// database or run that somebody still has to get. s.watch must be locked.
 func (s *Service) notify(a alert) {
+	s.notices = slices.DeleteFunc(s.notices, func(n *notice) bool { return n.Event == a.Event && n.Run == a.Run })
 	a.Install, a.Time = s.install, s.now().UTC()
 	s.notices = append(s.notices, &notice{alert: a, resend: resend{accepted: map[string]bool{}}})
 	s.wakeAlerts()
 }
 
-// withdraw drops the alerts about a problem that is over. unheard says whether one had reached nobody yet.
-// s.watch must be locked.
-func (s *Service) withdraw(event string) (unheard bool) {
-	s.notices = slices.DeleteFunc(s.notices, func(n *notice) bool {
-		unheard = unheard || n.Event == event && len(n.accepted) == 0
-		return n.Event == event
-	})
-	return unheard
+// over rewrites the alerts about a problem that has ended, for those who didn't get them yet. waiting says whether
+// there were any. s.watch must be locked.
+func (s *Service) over(event, title, text string) (waiting bool) {
+	for _, n := range s.notices {
+		if n.Event == event && !n.over {
+			n.Title, n.Text, n.over, waiting = title, text, true, true
+		}
+	}
+	return waiting
 }
 
-// wrote keeps whether the database could be written or read just now. The alert about it is repeated after
+// noteDatabase keeps whether the database could be written or read just now. The alert about it is repeated after
 // some days, and after an hour if the problem comes back, so that one that comes and goes doesn't flood anyone.
-func (s *Service) wrote(err error) {
+func (s *Service) noteDatabase(err error) {
 	if err != nil {
 		s.db.reconnect()
 	}
@@ -60,10 +70,9 @@ func (s *Service) wrote(err error) {
 	if err == nil {
 		if s.unwritable != "" {
 			s.log.Print("the database can be written again")
+			s.over("database", "Rusticle could not write to its database for a while", fmt.Sprintf(
+				"This is over: since %s, it can write again and goes on by itself. No backup started in the meantime. %s The error was: %s.", utc(s.now()), storedSafe, s.unwritable))
 			s.unwritable, s.repeatUnwritable = "", time.Hour
-			if s.withdraw("database") {
-				s.repeatUnwritable = 0
-			}
 			s.wakeAlerts() // those about runs waited for this
 		}
 		return
@@ -93,19 +102,28 @@ func (s *Service) checkWrites() error {
 		return nil
 	}
 	err := s.db.probe()
-	s.wrote(err)
+	s.noteDatabase(err)
 	return err
 }
 
 func (s *Service) setActive(r *activeRun) {
 	s.watch.Lock()
 	defer s.watch.Unlock()
+	if s.active != nil {
+		s.stallOver("ended")
+	}
 	s.active = r
-	s.withdraw("stalled")
 }
 
-// checkProgress notices when the running backup has read and sent nothing for an hour. rustic's own progress
-// is no help: its text is too coarse for large backups, and asking for JSON changes how it reports errors.
+// stallOver says how a stall of the running backup ended. s.watch must be locked.
+func (s *Service) stallOver(how string) (waiting bool) {
+	return s.over("stalled", "A backup made no progress for a while", fmt.Sprintf(
+		"This is over: the backup of %s %s at %s. %s", s.active.plan, how, utc(s.now()), storedSafe))
+}
+
+// checkProgress notices when the running backup has made no progress for an hour: it read and sent nothing, or
+// no upload arrived although rustic kept trying, which also reads and sends. rustic's own progress is no help:
+// it counts uploads that never arrive.
 func (s *Service) checkProgress() {
 	s.watch.Lock()
 	defer s.watch.Unlock()
@@ -113,6 +131,13 @@ func (s *Service) checkProgress() {
 	if r == nil || r.unsaved {
 		return
 	}
+	switch arrived, failed := s.rustic.uploads.arrived.Load(), s.rustic.uploads.failed.Load(); {
+	case arrived != r.arrived:
+		r.arrived, r.failed, r.failing = arrived, failed, time.Time{}
+	case failed != r.failed:
+		r.failed, r.failing = failed, now
+	}
+	failing := !r.failing.IsZero() && now.Sub(r.failing) < failingFor
 	moved, err := s.rustic.transferred()
 	if errors.Is(err, fs.ErrPermission) {
 		if r.moved == "" {
@@ -120,12 +145,12 @@ func (s *Service) checkProgress() {
 		}
 		moved = now.String()
 	}
-	if moved != r.moved {
+	if moved != r.moved && !failing {
 		r.moved, r.progressed = moved, now
 		if r.stalled {
 			s.log.Printf("run %d goes on", r.id)
-			if r.stalled = false; s.withdraw("stalled") {
-				r.alerted = time.Time{}
+			if r.stalled = false; s.stallOver("went on") {
+				r.alerted = time.Time{} // so that nobody is left with this if it stalls again
 			}
 		}
 		return
@@ -134,13 +159,17 @@ func (s *Service) checkProgress() {
 		return
 	}
 	if !r.stalled {
-		s.log.Printf("run %d is stalled: rustic has read and sent nothing since %s", r.id, r.progressed.Format(time.DateTime))
+		s.log.Printf("run %d is stalled: it has made no progress since %s", r.id, r.progressed.Format(time.DateTime))
 	}
 	r.stalled = true
 	if r.alerted.IsZero() || now.Sub(r.alerted) >= repeatAfter {
 		r.alerted = now
+		what := "It has read and sent nothing for an hour."
+		if failing {
+			what = "None of its uploads has arrived for an hour, although rustic keeps trying."
+		}
 		s.notify(alert{Event: "stalled", Plan: r.plan, Run: r.id, Title: "A backup makes no progress",
-			Text: "It has read and sent nothing for an hour. Rusticle doesn't stop it, but other backups wait until it ends. " + storedSafe +
+			Text: what + " Rusticle doesn't stop it, but other backups wait until it ends. " + storedSafe +
 				" Check that the folders of the plan can be opened and that this NAS reaches AWS. If the backup doesn't go on, restart the container. Rusticle then runs the plan again."})
 	}
 }

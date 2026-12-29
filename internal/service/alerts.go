@@ -43,15 +43,16 @@ func (r *resend) answered(problems map[string]string, now time.Time) (done bool)
 			done = false
 		}
 	}
-	return done || r.refused(now)
+	return done || r.countTry(now)
 }
 
 func (r *resend) due(now time.Time) bool {
 	return r.tries == 0 || isDue(r.last.Add(resendDelays[min(r.tries, len(resendDelays))-1]), now)
 }
 
-// refused counts a try, and says whether it was the last. By then, a problem that goes on is sent as new.
-func (r *resend) refused(now time.Time) (giveUp bool) {
+// countTry counts one that a channel did not accept, and says whether it was the last. By then, a problem that
+// goes on is sent as new.
+func (r *resend) countTry(now time.Time) (giveUp bool) {
 	if r.tries == 0 {
 		r.first = now
 	}
@@ -69,7 +70,10 @@ type alert struct {
 	Result  string    `json:"result,omitempty"` // failed, interrupted or succeededWithWarnings
 	Title   string    `json:"title"`
 	Text    string    `json:"text"`
+	over    bool      // the problem ended before everyone was told
 }
+
+func utc(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
 
 // email leaves the plan's name out of the subject, which has to be short ASCII text without line breaks.
 func (a alert) email() (subject, text string) {
@@ -77,9 +81,15 @@ func (a alert) email() (subject, text string) {
 	switch a.Event {
 	case "stalled":
 		subject = "Rusticle: a backup makes no progress"
+		if a.over {
+			subject = "Rusticle: a stalled backup is over"
+		}
 		text += fmt.Sprintf("Plan: %s\nRun: %d\n", a.Plan, a.Run)
 	case "database":
 		subject = "Rusticle: the database can't be written"
+		if a.over {
+			subject = "Rusticle: a problem with the database is over"
+		}
 	case "run":
 		result := a.Result
 		switch result {
@@ -93,7 +103,7 @@ func (a alert) email() (subject, text string) {
 		}
 		text += fmt.Sprintf("Plan: %s\nResult: %s\nRun: %d\n", a.Plan, result, a.Run)
 	}
-	return subject, text + fmt.Sprintf("Install: %s\nTime: %s\n", a.Install, a.Time.Format("2006-01-02 15:04 UTC"))
+	return subject, text + fmt.Sprintf("Install: %s\nTime: %s\n", a.Install, utc(a.Time))
 }
 
 // wakeAlerts says that an alert may be due.
@@ -141,7 +151,10 @@ func (s *Service) sendNotices() (waiting bool) {
 		if !n.due(now) {
 			continue
 		}
-		problems, _ := s.sendAlert(s.runsContext, n.alert, n.accepted) // no errors, because it is not in the database
+		s.watch.Lock()
+		a := n.alert // it may be rewritten meanwhile
+		s.watch.Unlock()
+		problems, _ := s.sendAlert(s.runsContext, a, n.accepted) // no errors, because it is not in the database
 		if s.runsContext.Err() != nil {
 			return false
 		}
@@ -185,7 +198,7 @@ func (s *Service) sendDueAlert(run int64, tried map[int64]*resend) error {
 		return nil
 	}
 	if err := s.db.probe(); err != nil {
-		s.wrote(err)
+		s.noteDatabase(err)
 		return err
 	}
 	runs, err := s.db.runs("id = ?", run)
@@ -417,7 +430,7 @@ func (s *Service) alertFailures() (items []attentionItem) {
 			about, problem = "plan "+p.Last.Plan, p.Last.Problem
 		}
 		if problem != "" {
-			items = append(items, attentionItem{"Alerts by " + channel + " fail", fmt.Sprintf("Your backups are not affected. The latest alert, about %s, was not accepted: %s", about, problem) + after})
+			items = append(items, attentionItem{"Alerts by " + channel + " fail", fmt.Sprintf(storedSafe+" The latest alert, about %s, was not accepted: %s", about, problem) + after})
 		}
 	}
 	return items

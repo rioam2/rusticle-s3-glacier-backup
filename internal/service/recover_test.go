@@ -427,3 +427,61 @@ func TestAnAlertThatIsNeverAcceptedIsGivenUp(t *testing.T) {
 		t.Errorf("webhook = %+v, want the failure to stay visible", a.Webhook)
 	}
 }
+
+// A retry that is cut off has not been answered yet, so it is made again. It doesn't start a new count.
+func TestAnInterruptionKeepsTheRetryCount(t *testing.T) {
+	t.Parallel()
+	aws, c := startStandIn(t), newClock()
+	i, s, o, l := launchAlerting(t, aws, c, script, "A")
+	l.next(t, "break")
+	i.backUp(t, 1)
+	if r := i.backUp(t, 1); r.Retry != 1 {
+		t.Fatalf("first retry = %+v", r)
+	}
+	release := l.hold(t)
+	defer release()
+	l.next(t, "hold break")
+	if r := i.run(t, i.startRun(t, 1)); r.Retry != 2 {
+		t.Fatalf("second retry = %+v", r)
+	}
+	i, _ = restart(t, s, o, c, time.Minute)
+	release()
+	if r := i.finish(t, 4); r.Result != "failed" || r.Retry != 2 || r.RetryAt == nil {
+		t.Errorf("run after the interruption = %+v, want the second retry again", r)
+	}
+	if r := i.backUp(t, 1); r.Retry != 3 || r.RetryAt != nil {
+		t.Errorf("last run = %+v, want no retry left", r)
+	}
+}
+
+func TestBackupsMissedBeforeAnUpgradeAreMadeUpFor(t *testing.T) {
+	t.Parallel()
+	c := newClock()
+	c.Advance(-10 * 365 * 24 * time.Hour) // the migration uses the real clock, which has to be later
+	o, _, i, s := installed(t, t.TempDir(), c, "", "A")
+	i.backUp(t, 1)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	edit(t, filepath.Join(o.ConfigDir, "rusticle.db"), undoRecovery+"PRAGMA user_version = 7")
+	c.Advance(50 * time.Hour)
+	i = again(t, o)
+	if got := i.settle(t, 1); got[0] != 2 {
+		t.Errorf("the plan ran %d times, want the one it missed too", got[0])
+	}
+}
+
+// Some computers start in 1970 and learn the time from the network a little later.
+func TestAClockThatIsSetAfterTheStartMissesNothing(t *testing.T) {
+	t.Parallel()
+	c := newClock()
+	o, _, i, s := installed(t, t.TempDir(), c, "", "A")
+	i.backUp(t, 1)
+	i, _ = restart(t, s, o, c, -time.Duration(c.Now().Unix())*time.Second)
+	if got := i.settle(t, 1); got[0] != 1 {
+		t.Errorf("the plan ran %d times in 1970", got[0])
+	}
+	if got := i.expect(t, c, time.Duration(newClock().Now().Unix()+3600)*time.Second, 1, 1); got.ID != 1 {
+		t.Errorf("latest run = %+v", got)
+	}
+}

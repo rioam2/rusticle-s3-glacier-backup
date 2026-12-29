@@ -48,7 +48,8 @@ func (s schedule) next(t time.Time) time.Time {
 	}
 }
 
-// retryDelays are the waits before each retry of a failed backup. None is longer than maxDelay.
+// retryDelays are the waits before each retry of a failed backup. None is longer than maxDelay. The UI knows how
+// many there are as maxRetries, and a browser test counts them.
 var retryDelays = []time.Duration{5 * time.Minute, 15 * time.Minute, maxDelay}
 
 const maxDelay = time.Hour
@@ -59,7 +60,9 @@ func isDue(at, now time.Time) bool { return !at.After(now) || at.Sub(now) > maxD
 // followSchedules queues each enabled plan when its time comes, until the service stops. A plan whose times
 // passed while Rusticle was stopped is queued at once, however many they were.
 func (s *Service) followSchedules() {
-	last := s.now()
+	// Without the reading of the monotonic clock, which corrections of the clock don't move.
+	wall := func() time.Time { return s.now().Round(0) }
+	last := wall()
 	ran := map[int64]time.Time{} // when each plan last joined the queue
 	var err error                // errors are logged where they are first noticed
 	for first := true; ; first = false {
@@ -75,17 +78,19 @@ func (s *Service) followSchedules() {
 			}
 		}
 		// Schedules name whole minutes, so the database is read only once in each.
-		now := s.now()
+		now := wall()
 		if now.Truncate(time.Minute).Equal(last.Truncate(time.Minute)) && err == nil && !first {
 			continue
 		}
 		if last.Sub(now) > time.Hour {
 			clear(ran) // the clock was far off, so what it said means nothing
+		} else if now.Sub(last) > 7*24*time.Hour {
+			last = now // the same, or a long sleep. Then the plans still know what they missed
 		}
 		s.checkProgress()
 		var plans []plan
 		if plans, err = s.db.plans(); err != nil {
-			s.wrote(err)
+			s.noteDatabase(err)
 			continue
 		}
 		var due []int64

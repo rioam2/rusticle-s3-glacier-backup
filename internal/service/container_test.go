@@ -45,7 +45,7 @@ func inContainer(t *testing.T, script string, disk ...string) container {
 		t.Fatal("set RUSTICLE_IMAGE to the image to check")
 	}
 	aws, hook, c := startStandIn(t), startReceiver(t), newClock()
-	c.Advance(time.Until(c.Now())) // the container has the real time
+	c.Advance(time.Since(c.Now())) // the container has the real time
 	i, s, o, l := launchAlerting(t, aws, c, script, "A")
 	i.setWebhook(t, hook.address)
 	if err := s.Close(); err != nil {
