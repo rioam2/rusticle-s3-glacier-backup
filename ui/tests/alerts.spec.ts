@@ -146,6 +146,8 @@ test('a phone lists the sections of the settings, and each has its own page', as
 
 test('alert settings that cannot be read say so', async ({ page, service }) => {
   await service.setUp(page)
+  // Without live updates, so that only the button reads the settings again.
+  await page.route('**/api/events', (route) => route.abort())
   await page.route('**/api/alerts', (route) => route.abort())
   await page.goto(service.url + '/settings')
   await expect(section(page).getByRole('alert')).toContainText('The alert settings could not be read')
