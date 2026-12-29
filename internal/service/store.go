@@ -63,6 +63,40 @@ func (s *store) check() error {
 	return err
 }
 
+// begin starts a transaction for something that must not get lost, so the file has to be in place.
+func (s *store) begin() (*sql.Tx, error) {
+	if err := s.check(); err != nil {
+		return nil, err
+	}
+	return s.Begin()
+}
+
+// probe finds out whether the database can be written, without changing it. Setting the version always
+// writes, while SQLite skips an UPDATE that changes nothing and so doesn't notice a full disk.
+func (s *store) probe() error {
+	tx, err := s.begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// reconnect makes the next use open the file again. A connection from while the disk was read-only stays read-only.
+func (s *store) reconnect() {
+	if s.check() == nil { // otherwise it would open another file, or make one
+		s.SetMaxIdleConns(0)
+		s.SetMaxIdleConns(1)
+	}
+}
+
 func migrate(db *sql.DB, path string) error {
 	files, err := migrations.ReadDir("migrations")
 	if err != nil {

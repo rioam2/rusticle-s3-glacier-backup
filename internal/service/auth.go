@@ -335,5 +335,8 @@ func refuse(w http.ResponseWriter, status int, reason string) {
 
 func (s *Service) fail(w http.ResponseWriter, err error) {
 	s.log.Printf("request failed: %v", err)
+	if err := s.db.probe(); err != nil && s.runsContext.Err() == nil {
+		s.noteDatabase(err)
+	}
 	refuse(w, http.StatusInternalServerError, "the service could not do this; its log says why")
 }

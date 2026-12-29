@@ -48,39 +48,61 @@ func (s schedule) next(t time.Time) time.Time {
 	}
 }
 
-// followSchedules queues each enabled plan when its time comes, until the service stops. Times that
-// passed while Rusticle was stopped are not made up for.
+// retryDelays are the waits before each retry of a failed backup. None is longer than maxDelay. The UI knows how
+// many there are as maxRetries, and a browser test counts them.
+var retryDelays = []time.Duration{5 * time.Minute, 15 * time.Minute, maxDelay}
+
+const maxDelay = time.Hour
+
+// isDue says whether a wait is over. One that would take longer than any is from when the clock was wrong.
+func isDue(at, now time.Time) bool { return !at.After(now) || at.Sub(now) > maxDelay }
+
+// followSchedules queues each enabled plan when its time comes, until the service stops. A plan whose times
+// passed while Rusticle was stopped is queued at once, however many they were.
 func (s *Service) followSchedules() {
-	last := s.now()
+	// Without the reading of the monotonic clock, which corrections of the clock don't move.
+	wall := func() time.Time { return s.now().Round(0) }
+	last := wall()
 	ran := map[int64]time.Time{} // when each plan last joined the queue
-	_, _, err := s.startNext()   // what waited when Rusticle stopped
-	for {
-		pause := time.Second
-		if err != nil && err != errStopping {
-			s.log.Printf("the next backup can't start yet: %v", err)
-			pause = 10 * time.Second
-		}
-		select {
-		case <-time.After(pause):
-		case <-s.runsContext.Done():
-			return
+	var err error                // errors are logged where they are first noticed
+	for first := true; ; first = false {
+		if !first {
+			pause := time.Second
+			if err != nil {
+				pause = 10 * time.Second
+			}
+			select {
+			case <-time.After(pause):
+			case <-s.runsContext.Done():
+				return
+			}
 		}
 		// Schedules name whole minutes, so the database is read only once in each.
-		now := s.now()
-		if now.Truncate(time.Minute).Equal(last.Truncate(time.Minute)) && err == nil {
+		now := wall()
+		if now.Truncate(time.Minute).Equal(last.Truncate(time.Minute)) && err == nil && !first {
 			continue
 		}
 		if last.Sub(now) > time.Hour {
 			clear(ran) // the clock was far off, so what it said means nothing
+		} else if now.Sub(last) > 7*24*time.Hour {
+			last = now // the same, or a long sleep. Then the plans still know what they missed
 		}
+		s.checkProgress()
 		var plans []plan
 		if plans, err = s.db.plans(); err != nil {
+			s.noteDatabase(err)
 			continue
 		}
 		var due []int64
 		for _, p := range plans {
+			from := last
+			if seen := time.Unix(p.seen, 0).In(now.Location()); seen.Before(last) {
+				from = seen
+			}
 			// After a small correction, the clock passes the same time again.
-			if next := p.Schedule.next(last); p.Enabled && !next.After(now) && next.After(ran[p.ID]) {
+			if next := p.Schedule.next(from); p.Enabled && !next.After(now) && next.After(ran[p.ID]) {
+				due = append(due, p.ID)
+			} else if p.retryAt != nil && isDue(time.Unix(*p.retryAt, 0), now) {
 				due = append(due, p.ID)
 			}
 		}
@@ -89,6 +111,7 @@ func (s *Service) followSchedules() {
 			for _, id := range due {
 				ran[id] = now
 			}
+			err = s.checkWrites()
 		}
 	}
 }

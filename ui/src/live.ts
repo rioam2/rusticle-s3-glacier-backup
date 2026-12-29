@@ -10,7 +10,7 @@ export type ServiceState = {
   attention: AttentionItem[]
   /** The service's clock, with the offset of its time zone. */
   time: string
-  running: { id: number; name: string; startedAt: number }[]
+  running: { id: number; name: string; startedAt: number; stalled: boolean }[]
   /** The plans that wait for their turn, first to last. */
   queued: number[]
   /** The number of the latest run that ended. */

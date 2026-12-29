@@ -79,7 +79,8 @@ func (i *instance) setWebhook(t *testing.T, address string) {
 	}
 }
 
-const failing = `if [ $backup ]; then echo 'error: it broke' >&2; exit 1; fi`
+// failing is a failure that isn't retried, so its alert is sent at once.
+const failing = `if [ $backup ]; then echo 'error: PermissionDenied (persistent) at write, response: Parts { status: 403 }' >&2; exit 1; fi`
 
 func TestAFailedRunAlertsByEmailAndWebhook(t *testing.T) {
 	t.Parallel()
@@ -162,12 +163,18 @@ func alertingOptions(t *testing.T, aws *standIn, c *clock, script string, names 
 	return o, l
 }
 
-// script makes rustic do what the file "do" next to it says: work, fail, or skip the files it names.
+// script makes rustic do what the file "do" next to it says: work, fail, break in a way that a retry might
+// fix, or skip the files it names. After "hold", it first waits like the script wait.
 // A failure is named after a file in testdata/rustic, which holds what rustic 0.12.0 really printed for an
 // answer from an S3 server. The paths and the server's address were replaced.
 const script = `if [ $backup ]; then
 	read -r do rest <"$(dirname "$0")/do"
+	[ $do = hold ] && { read -r do rest <<-EOF
+		$rest
+		EOF
+		while [ -e "$(dirname "$0")/hold" ]; do sleep 0.02; done; }
 	case $do in
+		break) echo 'error: it broke' >&2; exit 1;;
 		fail) cat "$(cat "$(dirname "$0")/testdata")/$rest.txt" >&2; exit 1;;
 		skip) real "$@"; for f in $rest; do echo "[WARN] error: archival /source/$f: Error: Failed" >&2; done; exit 3;;
 	esac
@@ -556,7 +563,7 @@ func TestOnlyAWSAndTheWebhookAreContacted(t *testing.T) {
 	if r := w.backUp(t, 1); r.Result != "succeeded" {
 		t.Fatalf("run = %+v", r)
 	}
-	writeProgram(t, w.rustic, "#!/bin/sh\nexit 1\n")
+	writeProgram(t, w.rustic, "#!/bin/sh\nbackup=1\n"+failing)
 	w.backUp(t, 1)
 	waitFor(t, "the alert", func() bool { return len(hook.alerts()) == 1 && len(aws.sent()) == 1 })
 	if e, h := w.testAlert(t); e != "" || h != "" {
@@ -631,18 +638,16 @@ func TestAnAlertThatCannotBeHandledIsTriedAgainAndHoldsUpNoOther(t *testing.T) {
 	t.Parallel()
 	aws := startStandIn(t)
 	i, _, o, _ := launchAlerting(t, aws, newClock(), failing, "A", "B")
-	db := filepath.Join(o.ConfigDir, "rusticle.db")
-	edit(t, db, "CREATE TRIGGER broken BEFORE UPDATE OF alert_due ON runs WHEN old.alert_due = 1 AND old.id = 1 BEGIN SELECT RAISE(ABORT, 'broken'); END")
+	edit(t, filepath.Join(o.ConfigDir, "rusticle.db"), "CREATE TRIGGER broken BEFORE INSERT ON alert_deliveries WHEN new.run = 1 BEGIN SELECT RAISE(ABORT, 'broken'); END")
 	i.backUp(t, 1)
 	i.backUp(t, 2)
 	waitFor(t, "the second alert", func() bool {
 		return slices.ContainsFunc(aws.sent(), func(e email) bool { return strings.Contains(e.text, "Run: 2") })
 	})
-	if n := len(aws.sent()); n != 1 {
-		t.Errorf("%d emails, want none about a run that can't be marked as done", n)
+	time.Sleep(11 * time.Second) // longer than the pause before the next try
+	if n := len(aws.sent()); n != 2 {
+		t.Errorf("%d emails, want one about each run, also if an answer can't be saved", n)
 	}
-	edit(t, db, "DROP TRIGGER broken")
-	waitFor(t, "the first alert, without another run", func() bool { return len(aws.sent()) == 2 })
 }
 
 func TestADueAlertWithoutAProblemDoesNotStopTheService(t *testing.T) {

@@ -92,6 +92,8 @@ type plan struct {
 	NextRunAt      *time.Time `json:"nextRunAt"`      // in the container's time zone, NULL if disabled
 	QueuedAt       *int64     `json:"queuedAt"`       // Unix seconds, NULL unless it waits for its turn
 	Runs           []run      `json:"runs"`           // the latest ones, newest first
+	seen           int64      // Unix seconds. The plan missed none of its times before that
+	retryAt        *int64     // Unix seconds, NULL unless its last run failed and is tried again
 }
 
 // maxPlanSize limits what the form sends: long lists of folders and patterns.
@@ -109,6 +111,9 @@ func (s *Service) plans(w http.ResponseWriter, r *http.Request) {
 		if plans[n].Runs, err = s.db.runs("plan = ? ORDER BY id DESC LIMIT 10", plans[n].ID); err != nil {
 			s.fail(w, err)
 			return
+		}
+		if len(plans[n].Runs) > 0 {
+			plans[n].Runs[0].StalledSince = s.stalledSince(plans[n].Runs[0].ID)
 		}
 		if plans[n].Enabled {
 			plans[n].NextRunAt = new(plans[n].Schedule.next(s.now()))
@@ -369,12 +374,13 @@ func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
 	// This looks at folders, which may be slow, so it comes before the transaction.
 	refused := s.checkPlan(settings, old, classes)
 	if len(refused.Errors) == 0 && refused.Missing == "" {
-		saved, field, problem, err := s.db.savePlan(id, request)
+		saved, field, problem, err := s.db.savePlan(id, request, s.now().Unix())
 		if err != nil {
 			s.fail(w, err)
 			return
 		}
 		if problem == "" {
+			s.wakeAlerts() // a plan that was disabled is not retried
 			if id == 0 {
 				writeJSON(w, http.StatusCreated, map[string]int64{"id": saved})
 			} else {
@@ -394,7 +400,9 @@ type querier interface {
 func (s *store) plans() ([]plan, error) { return readPlans(s) }
 
 func readPlans(q querier) ([]plan, error) {
-	rows, err := q.Query("SELECT id, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL), (SELECT queued_at FROM queue WHERE plan = plans.id), " + planSettingsColumns + " FROM plans ORDER BY id")
+	// Times that pass during a run aren't missed, so that a long first upload isn't followed by another backup.
+	const seen = "max(saved_at, coalesce((SELECT coalesce(ended_at, started_at) FROM runs WHERE plan = plans.id ORDER BY id DESC LIMIT 1), 0))"
+	rows, err := q.Query("SELECT id, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL), (SELECT queued_at FROM queue WHERE plan = plans.id), " + seen + ", (SELECT retry_at FROM runs WHERE plan = plans.id AND retry_at IS NOT NULL), " + planSettingsColumns + " FROM plans ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +410,7 @@ func readPlans(q querier) ([]plan, error) {
 	plans := []plan{}
 	for rows.Next() {
 		var p plan
-		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt, &p.QueuedAt}, p.columns()...)...); err != nil {
+		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt, &p.QueuedAt, &p.seen, &p.retryAt}, p.columns()...)...); err != nil {
 			return nil, err
 		}
 		plans = append(plans, p)
@@ -412,7 +420,7 @@ func readPlans(q querier) ([]plan, error) {
 
 // savePlan applies a request to a plan as it is now, checks the result against every other plan and
 // saves it, as one step. It names the field with a problem instead if they don't go together.
-func (s *store) savePlan(id int64, request json.RawMessage) (saved int64, field, problem string, err error) {
+func (s *store) savePlan(id int64, request json.RawMessage, at int64) (saved int64, field, problem string, err error) {
 	tx, err := s.Begin()
 	if err != nil {
 		return 0, "", "", err
@@ -451,16 +459,20 @@ func (s *store) savePlan(id int64, request json.RawMessage) (saved int64, field,
 	}
 	if id == 0 {
 		// Random, so that a plan never picks up the snapshots of an earlier install.
-		err = tx.QueryRow("INSERT INTO plans (label, "+planSettingsColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-			append([]any{"plan-" + rand.Text()}, settings.columns()...)...).Scan(&saved)
+		err = tx.QueryRow("INSERT INTO plans (label, saved_at, "+planSettingsColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+			append([]any{"plan-" + rand.Text(), at}, settings.columns()...)...).Scan(&saved)
 	} else {
-		_, err = tx.Exec("UPDATE plans SET ("+planSettingsColumns+") = (?, ?, ?, ?, ?, ?, ?) WHERE id = ?", append(settings.columns(), id)...)
+		_, err = tx.Exec("UPDATE plans SET ("+planSettingsColumns+", saved_at) = (?, ?, ?, ?, ?, ?, ?, ?) WHERE id = ?", append(settings.columns(), at, id)...)
 	}
 	if err != nil {
 		return 0, "", "", err
 	}
 	if !settings.Enabled {
 		if _, err := tx.Exec("DELETE FROM queue WHERE plan = ?", id); err != nil {
+			return 0, "", "", err
+		}
+		// Without a retry, the failure is final.
+		if _, err := tx.Exec("UPDATE runs SET retry_at = NULL, alert_due = 1 WHERE plan = ? AND retry_at IS NOT NULL", id); err != nil {
 			return 0, "", "", err
 		}
 	}

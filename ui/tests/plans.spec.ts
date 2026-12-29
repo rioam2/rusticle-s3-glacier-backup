@@ -342,6 +342,104 @@ test('a failed run says what happened and what to do', async ({ page, service })
   await expect(main(page).getByText('error: it broke')).toBeVisible()
 })
 
+test('a failed backup shows when it is tried again, and which tries belong together', async ({ page, service }) => {
+  service.mount('photos')
+  await service.setUp(page)
+  await createPlan(page, service, 'Photos', ['photos'])
+  service.rustic(`[ -z "$backup" ] || { echo 'error: it broke' >&2; exit 1; }; real "$@"`)
+  await backUp(page, service, 1)
+  await page.goto(service.url + '/plans')
+  await expect(main(page).getByText(/The backup failed.* Rusticle tries again /)).toBeVisible()
+  await page.goto(service.url + '/plans/1')
+  await expect(page.getByRole('alert')).toContainText('Rusticle also tries again by itself')
+  await expect(main(page).getByText(/, retry 1 of 3$/)).toBeVisible()
+  for (let n = 0; n < 3; n++) await backUp(page, service, 1)
+  await page.goto(service.url + '/runs/4')
+  await expect(main(page).getByText('Retry 3 of 3', { exact: true })).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('All 3 retries failed.')
+  await expect(page.getByRole('alert')).not.toContainText('tries again')
+  await expect(main(page).locator('a[href^="/runs/"]')).toHaveCount(3)
+  await main(page).locator('a[href="/runs/1"]').click()
+  await expect(main(page).getByText(/, this run$/)).toBeVisible()
+  await expect(main(page).getByText(/^Retry/)).toHaveCount(0)
+  await backUp(page, service, 1)
+  await page.goto(service.url + '/runs/5')
+  await expect(main(page).getByText(/^Retry/)).toHaveCount(0) // a new count
+  await expect(main(page).getByText(/Next: .*, retry 1 of 3\./)).toBeVisible()
+})
+
+/** Shows run 1 as the service would after an hour without progress. */
+async function stall(page: Page) {
+  const now = Date.now()
+  const stalledSince = Math.floor(now / 1000) - 3900
+  await page.route(/\/api\/(plans|runs\/1)$/, async (route) => {
+    const json = await (await route.fetch()).json()
+    const run = json.plans ? json.plans[0].runs[0] : json
+    Object.assign(run, { startedAt: stalledSince - 600, stalledSince })
+    await route.fulfill({ json })
+  })
+  const state = {
+    status: 'ok',
+    rustic: '0.12.0',
+    attention: [],
+    time: new Date(now).toISOString(),
+    running: [{ id: 1, name: 'Appdata', startedAt: stalledSince - 600, stalled: true }],
+    queued: [2],
+    lastEnded: 0,
+  }
+  await page.addInitScript((data) => {
+    window.EventSource = class {
+      onmessage?: (e: { data: string }) => void
+      timer = setInterval(() => this.onmessage?.({ data }), 200)
+      close() {
+        clearInterval(this.timer)
+      }
+    } as never
+  }, JSON.stringify(state))
+}
+
+test('a stalled backup says since when, and what waits behind it', async ({ page, service }) => {
+  service.mount('appdata', 'photos')
+  await service.setUp(page)
+  await createPlan(page, service, 'Appdata', ['appdata'])
+  await createPlan(page, service, 'Photos', ['photos'])
+  holdBackups(service)
+  await page.request.post(service.url + '/api/plans/1/runs')
+  await page.request.post(service.url + '/api/plans/2/runs')
+  await stall(page)
+  await page.goto(service.url + '/plans')
+  await expect(
+    main(page).getByText(/The backup has made no progress since .*\. Your stored backups are not affected\./),
+  ).toBeVisible()
+  await expect(main(page).getByText('Stalled · 1 h', { exact: true })).toBeVisible()
+  await expect(button(page, 'Run now').first()).toHaveAccessibleDescription('Already running.')
+  await expect(button(page, 'Backup · Appdata · stalled')).toBeVisible()
+  await page.goto(service.url + '/runs/1')
+  await expect(main(page).getByText('Stalled · 1 h', { exact: true })).toBeVisible()
+  await expect(main(page).getByText('No progress for 1 h 5 min')).toBeVisible()
+  await expect(main(page).getByRole('definition').filter({ hasText: 'Photos' }).first()).toBeVisible()
+  await expect(button(page, 'Cancel run')).toHaveCount(0) // a later ticket
+  await page.unrouteAll({ behavior: 'ignoreErrors' }) // the service stops first
+})
+
+test('an interrupted backup shows whether Rusticle caught up', async ({ page, service }) => {
+  service.mount('appdata')
+  await service.setUp(page)
+  await createPlan(page, service, 'Appdata', ['appdata'])
+  const release = holdBackups(service)
+  await page.request.post(service.url + '/api/plans/1/runs')
+  await service.stop('SIGKILL')
+  await service.start()
+  await service.signIn(page)
+  await page.goto(service.url + '/runs/1')
+  await expect(main(page).getByText('Rusticle queued the plan again.')).toBeVisible()
+  await expect(button(page, 'Run plan now')).toHaveAccessibleDescription('Already running.')
+  release()
+  await expect(main(page).getByText('The container stopped, and Rusticle caught up')).toBeVisible({ timeout: 15_000 })
+  await expect(main(page).locator('a[href="/runs/2"]')).toContainText('Succeeded')
+  await expect(button(page, 'Run plan now')).toHaveCount(0)
+})
+
 test('files that could not be read are listed and can be downloaded', async ({ page, service }) => {
   test.skip(process.getuid?.() === 0, 'root can read everything')
   service.mount('photos', 'photos/private')
@@ -554,10 +652,41 @@ for (const [size, viewport] of Object.entries({
       await check('/plans/1', 'plan-running', 'See the run')
       await check('/runs/4', 'run-running', 'Backing up')
       await service.stop()
-      release()
       await service.start()
       await service.signIn(page)
       await check('/runs/4', 'run-interrupted', 'Rusticle stopped during this backup')
+      release()
+      await check('', 'run-caught-up', 'Rusticle caught up')
+
+      service.rustic(`[ -z "$backup" ] || { echo 'error: it broke' >&2; exit 1; }; real "$@"`)
+      await backUp(page, service, 1)
+      const retry = await backUp(page, service, 1)
+      await check('/plans', 'plans-retry', 'Rusticle tries again')
+      await check('/plans/1', 'plan-retry', 'retry 2 of 3')
+      await check(`/runs/${retry}`, 'run-retry', 'Retry 1 of 3')
+    })
+
+    test(`a stalled run is accessible, ${size} ${colorScheme}`, async ({ page, service }) => {
+      await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+      await page.setViewportSize(viewport)
+      service.mount('appdata')
+      await service.setUp(page)
+      await createPlan(page, service, 'Appdata', ['appdata'])
+      holdBackups(service)
+      await page.request.post(service.url + '/api/plans/1/runs')
+      await stall(page)
+      for (const [path, name, shown] of [
+        ['/plans', 'plans-stalled', 'has made no progress since'],
+        ['/plans/1', 'plan-stalled', 'See the run'],
+        ['/runs/1', 'run-stalled', 'No progress for 1 h 5 min'],
+      ]) {
+        await page.goto(service.url + path)
+        await expect(main(page).getByText(shown).first()).toBeVisible()
+        await expectAccessible(page)
+        if (process.env.SHOTS)
+          await page.screenshot({ path: join(process.env.SHOTS, `${size}-${colorScheme}-${name}.png`), fullPage: true })
+      }
+      await page.unrouteAll({ behavior: 'ignoreErrors' }) // the service stops first
     })
   }
 }

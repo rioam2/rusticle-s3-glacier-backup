@@ -31,10 +31,12 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const section = (page: Page) => page.getByRole('region', { name: 'Alerts' })
 const address = (page: Page) => page.getByLabel('Webhook address', { exact: true })
 
-/** Runs a plan whose backup fails. */
+/** Runs a plan whose backup fails in a way that isn't tried again, so the alert is sent at once. */
 async function failRun(page: Page, service: Service) {
   service.mount('photos')
-  service.rustic('if [ $backup ]; then echo "error: it broke" >&2; exit 1; fi; real "$@"')
+  service.rustic(
+    'if [ $backup ]; then echo "error: PermissionDenied (persistent) at write, response: Parts { status: 403 }" >&2; exit 1; fi; real "$@"',
+  )
   const plan = {
     name: 'Photos',
     folders: [join(service.source, 'photos')],
@@ -56,8 +58,9 @@ test('a webhook is added, tested, replaced and removed, and its address is never
   await page.goto(service.url + '/settings')
   await expect(section(page)).toContainText('Not tried yet')
   await expect(section(page).getByText('Failed run', { exact: true })).toBeVisible()
+  await expect(section(page).getByText('Stalled run', { exact: true })).toBeVisible()
   // Events of later versions, and formats that were decided against.
-  await expect(section(page)).not.toContainText(/Late plan|Stalled|Restore|ntfy|Discord/)
+  await expect(section(page)).not.toContainText(/Late plan|Restore|ntfy|Discord/)
   await expect(button(page, 'Save')).toHaveAccessibleDescription('No changes to the webhook.')
   await button(page, 'Send a test alert').click()
   await expect(section(page)).toContainText('Test alert accepted by AWS. Check that it arrived')
@@ -110,7 +113,7 @@ test('an alert that is not accepted shows in the settings and under the bell unt
   const failed = section(page).getByRole('alert')
   await expect(failed).toContainText('1 alert could not be delivered', { timeout: 15_000 }) // with the next live update
   await expect(failed).toContainText(
-    /Your backups are not affected\. The latest alert, about the failed run of Photos, was not accepted on .*: it answered 500\. Check the service/,
+    /Your stored backups are not affected\. The latest alert, about the failed run of Photos, was not accepted on .*: it answered 500\. Check the service/,
   )
   await expect(failed.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/runs/1')
   await button(page, 'Needs attention: 1 item').click()

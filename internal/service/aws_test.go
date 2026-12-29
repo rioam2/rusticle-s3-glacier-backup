@@ -1,13 +1,16 @@
 package service_test
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/smithy-go/encoding/cbor"
 )
@@ -25,6 +28,10 @@ type standIn struct {
 	requests []string
 	topic    string // where the alarms send their alerts
 	emails   []email
+	stored   map[string][]byte // by path. Unless it is nil, the buckets really store what rustic sends
+	drops    bool              // new data gets an error after which rustic tries again
+	denies   bool              // the same data is refused for good instead
+	drop     int               // how often either happened
 }
 
 // email is what was published to the alert topic.
@@ -82,6 +89,10 @@ func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 		action = "Thaw"
 	case r.Method == "PUT" && q.Has("retention"):
 		action = "Unlock"
+	}
+	if a.stored != nil && bucket != "" {
+		a.store(t, w, r, fail)
+		return
 	}
 	if key == "config" || strings.HasPrefix(key, "data/") && action != "Read" || action == "" {
 		t.Errorf("%s %s could touch stored data", r.Method, r.URL)
@@ -142,6 +153,44 @@ func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "<LifecycleConfiguration><Rule><ID>recovery-window</ID><Status>Enabled</Status><Filter></Filter><NoncurrentVersionExpiration><NoncurrentDays>60</NoncurrentDays></NoncurrentVersionExpiration></Rule></LifecycleConfiguration>")
 	default:
 		fail(404, "NoSuchKey")
+	}
+}
+
+func (a *standIn) dropped() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.drop
+}
+
+func (a *standIn) store(t *testing.T, w http.ResponseWriter, r *http.Request, fail func(int, string)) {
+	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	switch data, found := a.stored[r.URL.Path]; {
+	case r.Method == "PUT" && a.drops && strings.HasPrefix(key, "data/") && r.ContentLength > 0: // the rest are folders
+		a.drop++
+		io.Copy(io.Discard, r.Body)
+		if a.denies {
+			fail(403, "AccessDenied")
+			return
+		}
+		fail(503, "ServiceUnavailable")
+	case r.Method == "PUT":
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		a.stored[r.URL.Path] = data
+	case key == "":
+		fmt.Fprint(w, "<ListBucketResult><IsTruncated>false</IsTruncated>")
+		for path, data := range a.stored {
+			if name, in := strings.CutPrefix(path, "/"+bucket+"/"); in && strings.HasPrefix(name, r.URL.Query().Get("prefix")) {
+				fmt.Fprintf(w, "<Contents><Key>%s</Key><LastModified>2030-01-01T00:00:00.000Z</LastModified><Size>%d</Size></Contents>", name, len(data))
+			}
+		}
+		fmt.Fprint(w, "</ListBucketResult>")
+	case !found:
+		fail(404, "NoSuchKey")
+	default:
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 	}
 }
 

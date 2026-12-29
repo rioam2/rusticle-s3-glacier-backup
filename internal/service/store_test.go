@@ -31,8 +31,12 @@ func edit(t *testing.T, path, query string) {
 	}
 }
 
-// undoAlerts takes back the migration for alerts.
-const undoAlerts = "DROP TABLE alert_deliveries; ALTER TABLE runs DROP COLUMN alert_due; "
+// undoRecovery takes back the migration for retries and missed backups.
+const undoRecovery = "DROP TRIGGER deleted_plans_are_not_retried; DROP INDEX due_alerts; DROP INDEX one_retry_at_a_time; " +
+	"ALTER TABLE runs DROP COLUMN retry_at; ALTER TABLE runs DROP COLUMN retry; ALTER TABLE plans DROP COLUMN saved_at; "
+
+// undoAlerts takes back the migration for alerts, and later ones.
+const undoAlerts = undoRecovery + "DROP TABLE alert_deliveries; ALTER TABLE runs DROP COLUMN alert_due; "
 
 func schemaVersion(t *testing.T, path string) (v int) {
 	t.Helper()
@@ -63,8 +67,8 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 
 	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 7 {
-		t.Errorf("database version = %d after start, want 7", v)
+	if v := schemaVersion(t, db); v != 8 {
+		t.Errorf("database version = %d after start, want 8", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)
