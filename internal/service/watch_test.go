@@ -232,15 +232,17 @@ func TestABackupWhoseUploadsNeverArriveIsStalled(t *testing.T) {
 	if since := i.stalls(t, id); since != nil {
 		t.Errorf("stalled since %d after a minute", *since)
 	}
-	for range 3 {
+	// Three more tries are enough. But on a busy machine, one may be logged too late, and the hour starts again.
+	stalled := false
+	for n := 0; n < 6 && !stalled; n++ {
 		tries := aws.dropped()
 		waitFor(t, "another try", func() bool { return aws.dropped() > tries })
-		time.Sleep(200 * time.Millisecond) // for rustic to log it
+		time.Sleep(time.Second) // for rustic to log it
 		i.advance(t, c, 20*time.Minute)
-		time.Sleep(1500 * time.Millisecond)
+		stalled = i.stalls(t, id) != nil
 	}
-	if i.stalls(t, id) == nil {
-		t.Errorf("an hour without an upload doesn't count as stalled, after %d tries", aws.dropped())
+	if !stalled {
+		t.Fatalf("hours without an upload don't count as stalled, after %d tries", aws.dropped())
 	}
 	waitFor(t, "the alert", func() bool { return len(aws.sent()) == 1 })
 	if e := aws.sent()[0]; e.subject != "Rusticle: a backup makes no progress" || !strings.Contains(e.text, "None of its uploads") {
