@@ -34,8 +34,9 @@ func runLowPriority(cmd *exec.Cmd, pid *atomic.Int64) error {
 			return
 		}
 		pid.Store(int64(cmd.Process.Pid))
-		defer pid.Store(0)
-		done <- cmd.Wait()
+		err = cmd.Wait()
+		pid.Store(0) // before the next program can start and store its own
+		done <- err
 	}()
 	return <-done
 }
