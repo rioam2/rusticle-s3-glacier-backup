@@ -29,6 +29,12 @@ export type Run = {
   added: number
   unread: number
   output: string
+  /** How many failed runs right before it this one makes up for. */
+  retry: number
+  /** When it is tried again, or null. */
+  retryAt: number | null
+  /** When it last made progress, or null unless it is stalled. */
+  stalledSince: number | null
   unreadFiles?: { path: string; reason: string }[]
 }
 export type Plan = PlanSettings & {
@@ -81,10 +87,15 @@ export const classFacts: Record<StorageClass, [string, string][]> = {
   ],
 }
 
+export const runStatus = (run: Run): Status => (run.stalledSince ? 'stalled' : run.result)
+
+/** How often the service tries a failed backup again. */
+export const maxRetries = 3
+
 /** What a plan does now, or else how its last run ended. */
 export const planStatus = (plan: Plan): Status =>
   plan.runs[0]?.result === 'running'
-    ? 'running'
+    ? runStatus(plan.runs[0])
     : plan.queuedAt
       ? 'queued'
       : plan.enabled
@@ -93,7 +104,7 @@ export const planStatus = (plan: Plan): Status =>
 
 /** Whether a plan still has everything to upload, and has not begun. */
 export const beforeFirstUpload = (plan: Plan) =>
-  !plan.lastSnapshotAt && !['running', 'queued'].includes(planStatus(plan))
+  !plan.lastSnapshotAt && !['running', 'stalled', 'queued'].includes(planStatus(plan))
 
 /** A run that has not ended. The service allows one. */
 export const runningRun = (plans: Plan[]) => plans.map((p) => p.runs[0]).find((r) => r?.result === 'running')

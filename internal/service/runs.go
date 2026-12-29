@@ -327,7 +327,7 @@ func (s *store) interruptRuns(at int64) error {
 	}
 	const stopped = "The container was stopped or restarted before a new snapshot was confirmed. " + storedSafe
 	_, err = tx.Exec("UPDATE runs SET result = 'interrupted', problem_title = ?, problem_text = iif((SELECT enabled FROM plans WHERE id = plan), ?, ?), alert_due = 1 WHERE result = 'running'",
-		"Rusticle stopped during this backup", stopped+" Rusticle queued the plan again, so there is nothing to do.", stopped+" The plan is disabled, so it was not queued again.")
+		"Rusticle stopped during this backup", stopped+" Rusticle queued the plan again. There is nothing to do unless that backup fails too.", stopped+" The plan is disabled, so it was not queued again.")
 	if err != nil {
 		return err
 	}

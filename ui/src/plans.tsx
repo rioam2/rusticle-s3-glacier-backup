@@ -5,7 +5,17 @@ import { Details, EmptyState, Panel, Progress, Row, Table } from './data'
 import { Banner } from './feedback'
 import { Crumbs } from './frame'
 import { count, duration, sentence, size, when } from './format'
-import { beforeFirstUpload, classFacts, classOf, planStatus, runningRun, type Plan, type Run } from './plan-data'
+import {
+  beforeFirstUpload,
+  classFacts,
+  classOf,
+  maxRetries,
+  planStatus,
+  runningRun,
+  runStatus,
+  type Plan,
+  type Run,
+} from './plan-data'
 import { useConnection, usePlans, useRun, useSetEnabled, useSourceSize, useSources, useStartRun } from './queries'
 import { saveFile } from './save-file'
 import { everyTime, nextRun, scheduleName, whenThere, zoneNote } from './schedule'
@@ -22,6 +32,8 @@ function RunProblem({ run, actions }: { run: Run; actions?: ComponentChildren })
   return (
     <Banner tone={tones[run.result as keyof typeof tones]} title={run.problem.title} actions={actions}>
       {run.problem.text}
+      {run.retryAt && ` Rusticle also tries again by itself ${when(run.retryAt * 1000)}.`}
+      {run.result === 'failed' && run.retry === maxRetries && ` All ${maxRetries} retries failed.`}
     </Banner>
   )
 }
@@ -66,6 +78,7 @@ function useEnabled(onSessionEnd: () => void) {
 function busyReason(plan: Plan, running?: Run) {
   switch (planStatus(plan)) {
     case 'running':
+    case 'stalled':
       return 'Already running.'
     case 'queued':
       return `Already queued${running ? ` behind the ${running.settings.name} backup` : ''}. It starts by itself.`
@@ -174,6 +187,11 @@ function statusLine(plan: Plan, running?: Run) {
       return { text: `The first backup has not run. Run it now, or it starts ${whenThere(plan.nextRunAt!)}.` }
     case 'running':
       return { text: `Backing up now. Started ${when(run.startedAt * 1000)}.${last}` }
+    case 'stalled':
+      return {
+        text: `The backup has made no progress since ${when(run.stalledSince! * 1000)}. Other plans wait behind it. See the run.${last}`,
+        look: 'font-semibold text-warn',
+      }
     case 'succeeded':
       return {
         text: `Last backup succeeded ${when(run.startedAt * 1000)}, ${duration(run.endedAt! - run.startedAt)}, ${size(run.added)} added.`,
@@ -185,7 +203,7 @@ function statusLine(plan: Plan, running?: Run) {
       }
     default:
       return {
-        text: `${run.problem!.title}. Your stored backups are not affected.${last} Open the plan to see what to do.`,
+        text: `${run.problem!.title}. Your stored backups are not affected.${last} ${run.retryAt ? `Rusticle tries again ${when(run.retryAt * 1000)}.` : 'Open the plan to see what to do.'}`,
         look: `font-semibold ${run.result === 'failed' ? 'text-danger' : 'text-warn'}`,
       }
   }
@@ -343,6 +361,11 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
   const facts = Object.fromEntries(classFacts[storageClass])
   const running = runningRun(plans!)
   const reason = busyReason(plan, running)
+  const next = plan.queuedAt
+    ? waiting(running)
+    : latest?.retryAt
+      ? `${when(latest.retryAt * 1000)}, retry ${latest.retry + 1} of ${maxRetries}`
+      : plan.nextRunAt && nextRun(plan.nextRunAt, now)
   const isOn = enabled.changing?.enabled ?? plan.enabled
   const folderMissing =
     latest?.result === 'failed' &&
@@ -433,7 +456,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
                   [
                     'Result',
                     <span key="result" class="flex flex-wrap items-center gap-2">
-                      <StatusChip status={latest.result} />
+                      <StatusChip status={runStatus(latest)} />
                       {latest.endedAt && `in ${duration(latest.endedAt - latest.startedAt)}`}
                     </span>,
                   ],
@@ -447,12 +470,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
                   ...(!latest.snapshot && plan.lastSnapshotAt
                     ? ([['Last good backup', when(plan.lastSnapshotAt * 1000)]] as [string, string][])
                     : []),
-                  ...(plan.queuedAt || plan.nextRunAt
-                    ? ([['Next backup', plan.queuedAt ? waiting(running) : nextRun(plan.nextRunAt!, now)]] as [
-                        string,
-                        string,
-                      ][])
-                    : []),
+                  ...(plan.queuedAt || plan.nextRunAt ? ([['Next backup', next]] as [string, string][]) : []),
                 ]}
               />
               <div class="mt-3">
@@ -509,7 +527,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
             {plan.runs.map((r) => (
               <Row key={r.id} href={`/runs/${r.id}`} name={when(r.startedAt * 1000)}>
                 <td>
-                  <StatusChip status={r.result} />
+                  <StatusChip status={runStatus(r)} />
                 </td>
                 <td class="type-data">{r.endedAt ? duration(r.endedAt - r.startedAt) : '–'}</td>
                 <td class="type-data">{r.snapshot ? size(r.added) : '–'}</td>
@@ -521,6 +539,24 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
     </Columns>
   )
 }
+
+/** A run and the retries it belongs to, first to last. runs are its plan's, newest first. */
+function triesOf(run: Run, runs: Run[]) {
+  let last = runs.findIndex((r) => r.id === run.id)
+  if (last < 0) return [run] // too old to be in the list
+  let first = last
+  while (runs[first].retry && runs[first + 1]) first++
+  while (runs[last - 1]?.retry) last--
+  return runs.slice(last, first + 1).reverse()
+}
+
+/** Leads to another run of the same plan. */
+const RunLink = ({ run }: { run: Run }) => (
+  <a class="flex min-h-touch flex-wrap items-center gap-x-2" href={`/runs/${run.id}`}>
+    <span class="underline underline-offset-4">{when(run.startedAt * 1000)}</span>
+    <StatusChip status={runStatus(run)} />
+  </a>
+)
 
 export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
   const { data: run, isError, dataUpdatedAt, refetch } = useRun(id)
@@ -537,6 +573,12 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
   const { settings, startedAt, endedAt, result, unreadFiles = [] } = run
   const started = when(startedAt * 1000)
   const plan = plans?.find((p) => p.id === run.plan)
+  const tries = triesOf(run, plan?.runs ?? [])
+  // After an interruption, the service runs the plan again.
+  const later = result === 'interrupted' ? plan?.runs.filter((r) => r.id > id && r.endedAt) : undefined
+  const recovered = later?.findLast((r) => r.snapshot)
+  const again = recovered ?? later?.at(-1)
+  const behind = plans?.filter((p) => p.queuedAt).map((p) => p.name)
   return (
     <Columns
       aside={
@@ -560,18 +602,40 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{settings.name}</h1>
         <span role="status">
-          <StatusChip status={result} />
+          <StatusChip status={runStatus(run)} />
         </span>
       </div>
-      <div>
+      <div class="flex flex-wrap gap-2">
         <MetaChip>
           <StorageClassName of={classOf[settings.storageClass]} />
         </MetaChip>
+        {run.retry > 0 && (
+          <MetaChip>
+            Retry {run.retry} of {maxRetries}
+          </MetaChip>
+        )}
       </div>
       {isError && <NotRead title="Could not load the run" readAt={dataUpdatedAt} onRetry={refetch} />}
       {problem}
+      {run.stalledSince && (
+        <Banner
+          tone="warn"
+          title={`No progress for ${now ? duration(Date.parse(now) / 1000 - run.stalledSince) : 'over an hour'}`}
+        >
+          The run is still open, but it has read and sent nothing since {when(run.stalledSince * 1000)}. Other plans
+          wait behind it. Rusticle doesn’t stop it, and your stored backups are not affected. Check that the plan’s
+          folders can be opened and that this NAS reaches AWS. If the run doesn’t go on, restart the container. Rusticle
+          then runs the plan again.
+        </Banner>
+      )}
+      {recovered && (
+        <Banner tone="info" title="The container stopped, and Rusticle caught up">
+          The container was stopped or restarted during this backup. Rusticle has backed up the plan since, so there is
+          nothing to do.
+        </Banner>
+      )}
       <RunProblem
-        run={run}
+        run={recovered ? { ...run, problem: null } : run}
         actions={
           unreadFiles.length ? (
             <Button
@@ -626,7 +690,7 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
         </>
       )}
       <Panel>
-        {result === 'running' && (
+        {runStatus(run) === 'running' && (
           <div class="mb-3">
             <Progress
               label="Backing up"
@@ -640,6 +704,38 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
             ['Started', startOf(run)],
             ...(endedAt
               ? ([['Finished', `${when(endedAt * 1000)}, took ${duration(endedAt - startedAt)}`]] as [string, string][])
+              : []),
+            ...(run.stalledSince
+              ? ([
+                  ['Last progress', when(run.stalledSince * 1000)],
+                  ['Waiting behind it', behind?.join(', ') || 'No plan'],
+                ] as [string, string][])
+              : []),
+            ...(tries.length > 1 || run.retryAt
+              ? ([
+                  [
+                    'Tries',
+                    <>
+                      {tries.map((r) =>
+                        r.id === id ? (
+                          <span key={r.id} class="flex min-h-touch items-center">
+                            {started}, this run
+                          </span>
+                        ) : (
+                          <RunLink key={r.id} run={r} />
+                        ),
+                      )}
+                      {run.retryAt &&
+                        `Next: ${when(run.retryAt * 1000)}, retry ${run.retry + 1} of ${maxRetries}. An alert is sent if none works.`}
+                    </>,
+                  ],
+                ] as [string, ComponentChildren][])
+              : []),
+            ...(again
+              ? ([[recovered ? 'Caught up' : 'Ran again', <RunLink key="again" run={again} />]] as [
+                  string,
+                  ComponentChildren,
+                ][])
               : []),
             ['Folders', folders(settings.folders)],
             ...(settings.exclusions.length

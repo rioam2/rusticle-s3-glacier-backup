@@ -405,7 +405,7 @@ func (s *Service) alerts(w http.ResponseWriter, r *http.Request) {
 func (s *Service) alertFailures() (items []attentionItem) {
 	s.watch.Lock()
 	defer s.watch.Unlock()
-	const after = " Then send a test alert under Alerts in Settings. Rusticle also tries again by itself."
+	const after = " Then send a test alert under Alerts in Settings. Rusticle also tries again by itself for 3 days."
 	for _, channel := range []string{"email", "webhook"} {
 		about, problem := "", ""
 		for _, n := range s.notices {

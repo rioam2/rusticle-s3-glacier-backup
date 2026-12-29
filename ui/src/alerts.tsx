@@ -5,9 +5,12 @@ import { Part } from './data'
 import { Banner, ConfirmDialog, Unread } from './feedback'
 import { count, hours, when } from './format'
 import { Icon } from './icons'
+import { maxRetries } from './plan-data'
 import { useAlerts, useConnection, useSaveWebhook, useTestAlert, type AlertChannel } from './queries'
 import { NoAnswer } from './sign-in'
 import { MetaChip, StatusChip } from './status'
+
+const resultNames: Partial<Record<string, string>> = { failed: 'failed run', interrupted: 'interrupted run' }
 
 /** What a channel did with the latest alerts. */
 function ChannelStatus({ channel, children }: { channel: AlertChannel; children?: ComponentChildren }) {
@@ -27,8 +30,9 @@ function ChannelStatus({ channel, children }: { channel: AlertChannel; children?
           actions={<Button href={`/runs/${lastFailure.run}`}>Open the run</Button>}
         >
           Your backups are not affected. The latest alert, about the{' '}
-          {lastFailure.result === 'failed' ? 'failed run' : 'run with warnings'} of {lastFailure.plan}, was not accepted
-          on {when(lastFailure.at * 1000)}: {lastFailure.problem} Then send a test alert.
+          {resultNames[lastFailure.result] ?? 'run with warnings'} of {lastFailure.plan}, was not accepted on{' '}
+          {when(lastFailure.at * 1000)}: {lastFailure.problem} Then send a test alert. Rusticle also tries again by
+          itself for 3 days.
         </Banner>
       )}
     </div>
@@ -116,11 +120,15 @@ export function AlertSettings({ onSessionEnd }: { onSessionEnd: () => void }) {
         <div class="flex flex-wrap gap-2">
           <MetaChip>Failed run</MetaChip>
           <MetaChip>Run with warnings</MetaChip>
+          <MetaChip>Interrupted run</MetaChip>
+          <MetaChip>Stalled run</MetaChip>
+          <MetaChip>Database not writable</MetaChip>
         </div>
         <p class="mt-2 text-muted">
-          Every plan is checked on its own, so a healthy plan never hides a broken one. A problem that goes on is sent
-          again after 3 days at the earliest. Alerts call this install <b class="wrap-anywhere">{install}</b>, which is
-          the container’s host name.
+          A failed backup is tried again up to {maxRetries} times, and the alert is sent when that didn’t help. Every
+          plan is checked on its own, so a healthy plan never hides a broken one. A problem that goes on is sent again
+          after 3 days at the earliest. Alerts call this install <b class="wrap-anywhere">{install}</b>, which is the
+          container’s host name.
         </p>
       </Part>
       <Part title="When the whole NAS goes quiet">

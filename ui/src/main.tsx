@@ -54,8 +54,9 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
   const ended = useCallback(() => onSessionEnd({ state: 'signedOut', ended: 'unknown' }), [onSessionEnd])
   const { state, lostAt } = useLive(onSessionEnd)
   const queryClient = useQueryClient()
-  // Live updates say that a run started, ended or waits, or that an alert failed. The pages then read it again.
-  const runs = state && [state.lastEnded, ...state.running.map((r) => r.id), 'queued', ...state.queued].join()
+  // Live updates say that a run started, stalled, ended or waits, or that an alert failed. The pages then read it again.
+  const runs =
+    state && [state.lastEnded, ...state.running.map((r) => `${r.id} ${r.stalled}`), 'queued', ...state.queued].join()
   const attention = state?.attention.map((a) => a.text).join()
   useEffect(() => {
     if (runs) queryClient.invalidateQueries({ queryKey: runsKey })
@@ -77,9 +78,9 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
       attention={[...(problem ? [problem] : []), ...(state?.attention ?? [])]}
       running={state?.running.map((r) => ({
         title: `Backup · ${r.name}`,
-        status: 'running',
-        summary: `Backup · ${r.name} · running`,
-        progress: 'Backing up',
+        status: r.stalled ? 'stalled' : 'running',
+        summary: `Backup · ${r.name} · ${r.stalled ? 'stalled' : 'running'}`,
+        progress: r.stalled ? 'No progress' : 'Backing up',
         elapsed: duration(Date.parse(state.time) / 1000 - r.startedAt),
         href: `/runs/${r.id}`,
       }))}
