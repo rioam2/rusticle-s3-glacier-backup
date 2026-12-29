@@ -178,13 +178,14 @@ func TestHistoryIsKeptForAYearAndLogsFor30Days(t *testing.T) {
 	add := func(id, plan int, class string, age time.Duration, result, snapshot string) {
 		query += fmt.Sprintf(insert, id, plan, class, at(age), at(age), result, snapshot)
 	}
-	add(1, 1, "GLACIER", 400*day, "succeeded", "'a'")      // goes: there is a newer snapshot
-	add(2, 1, "DEEP_ARCHIVE", 390*day, "succeeded", "'b'") // stays: only this says that there is a repository in this class
-	add(3, 1, "GLACIER", 380*day, "failed", "NULL")        // goes
-	add(4, 2, "GLACIER", 379*day, "failed", "NULL")        // stays: B's latest
-	add(5, 1, "GLACIER", 364*day, "failed", "NULL")        // stays: younger than a year
-	add(6, 1, "GLACIER", 31*day, "interrupted", "NULL")    // its log goes
-	add(7, 1, "GLACIER", 29*day, "succeeded", "'c'")       // its log stays
+	add(1, 1, "GLACIER", 400*day, "succeeded", "'a'")                                        // goes: there is a newer snapshot
+	add(2, 1, "DEEP_ARCHIVE", 390*day, "succeeded", "'b'")                                   // stays: only this says that there is a repository in this class
+	add(3, 1, "GLACIER", 380*day, "failed", "NULL")                                          // goes
+	add(4, 2, "GLACIER", 379*day, "failed", "NULL")                                          // stays: B's latest
+	add(5, 1, "GLACIER", 364*day, "failed", "NULL")                                          // stays: younger than a year
+	add(6, 1, "GLACIER", 31*day, "interrupted", "NULL")                                      // its log goes
+	add(7, 1, "GLACIER", 29*day, "succeeded", "'c'")                                         // its log stays
+	query += fmt.Sprintf(insert, 8, 1, "GLACIER", at(40*day), at(5*day), "succeeded", "'d'") // its log stays: it took weeks, and ended only now
 	query += fmt.Sprintf(`INSERT INTO unread_files VALUES (1, 0, '/x', ''), (5, 0, '/y', '');
 		INSERT INTO alert_deliveries VALUES ('email', 3, %d, NULL), ('webhook', 1, %d, 'it answered 500');`, at(380*day), at(400*day))
 	db := filepath.Join(o.ConfigDir, "rusticle.db")
@@ -193,7 +194,7 @@ func TestHistoryIsKeptForAYearAndLogsFor30Days(t *testing.T) {
 	if err := os.MkdirAll(logs, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for n := 1; n <= 7; n++ {
+	for n := 1; n <= 8; n++ {
 		if err := os.WriteFile(filepath.Join(logs, fmt.Sprintf("%d.log", n)), []byte("2030-01-01T00:00:00Z x\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -201,12 +202,12 @@ func TestHistoryIsKeptForAYearAndLogsFor30Days(t *testing.T) {
 	l.next(t, "work")
 	id := i.backUp(t, 3).ID
 	var ids []int64
-	waitFor(t, "the old runs to go", func() bool { _, ids = i.history(t, ""); return len(ids) < 8 })
-	if want := []int64{id, 7, 6, 5, 4, 2}; !slices.Equal(ids, want) {
+	waitFor(t, "the old runs to go", func() bool { _, ids = i.history(t, ""); return len(ids) < 9 })
+	if want := []int64{id, 8, 7, 6, 5, 4, 2}; !slices.Equal(ids, want) {
 		t.Errorf("runs = %v, want %v", ids, want)
 	}
-	waitFor(t, "the old logs to go", func() bool { left, _ := os.ReadDir(logs); return len(left) == 2 })
-	for run, want := range map[int64]int{6: 404, 7: 200, id: 200} {
+	waitFor(t, "the old logs to go", func() bool { left, _ := os.ReadDir(logs); return len(left) == 3 })
+	for run, want := range map[int64]int{6: 404, 7: 200, 8: 200, id: 200} {
 		if status, _ := i.fullLog(t, run); status != want {
 			t.Errorf("log of run %d = %d, want %d", run, status, want)
 		}

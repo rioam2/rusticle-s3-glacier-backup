@@ -197,9 +197,9 @@ func (s *Service) forgetOldRuns() {
 	}
 }
 
-// recentRuns names the runs that started after a time, or have not ended.
+// recentRuns names the runs that ended after a time, or have not ended. For an interrupted one, only its start is known.
 func (s *store) recentRuns(after int64) (map[string]bool, error) {
-	rows, err := s.Query("SELECT id FROM runs WHERE started_at >= ? OR result = 'running'", after)
+	rows, err := s.Query("SELECT id FROM runs WHERE coalesce(ended_at, started_at) >= ? OR result = 'running'", after)
 	if err != nil {
 		return nil, err
 	}
