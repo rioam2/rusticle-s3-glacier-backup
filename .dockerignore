@@ -1,13 +1,23 @@
-/bin/
-/config/
-/.git/
-/.claude/
-/docs/*
+# Only what the image is made from, so that local files that can hold secrets, such as
+# Terraform's state, never reach the build. The build fails if something is missing here.
+*
+!/LICENSE
+!/go.mod
+!/go.sum
+!/*.go
 !/docs/docs.go
 !/docs/restore-without-rusticle.md
-!/docs/design/
-/docs/design/*
 !/docs/design/tokens.css
+!/internal/
+!/scripts/
+!/ui/
+/internal/service/web/dist/
 /ui/node_modules/
 /ui/test-results/
-/internal/service/web/dist/
+**/.env*
+**/.npmrc
+**/.pnpm-store/
+**/.terraform/
+**/*.tfplan
+**/*.tfstate*
+**/*.tfvars*

@@ -87,7 +87,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 		return nil, err
 	}
 	if _, err := fs.Stat(web, "index.html"); err != nil {
-		return nil, errors.New("the UI was not built into this program: run \"npm ci && npm run build\" in ui/, then build again")
+		return nil, errors.New("the UI was not built into this program: run \"pnpm install --frozen-lockfile && pnpm run build\" in ui/, then build again")
 	}
 	// Runs start rustic in another folder.
 	program, err := exec.LookPath(o.Rustic)

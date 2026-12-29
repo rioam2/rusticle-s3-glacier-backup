@@ -4,6 +4,8 @@ Your backups are ordinary [rustic](https://rustic.cli.rs) repositories, so you c
 
 If you have your recovery kit, follow the steps in it instead. They are the same, with your bucket names filled in.
 
+**These steps are tested against a local server that stands in for AWS, but not yet on real AWS** ([issue #49](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/49)). Until they are, keep another copy of your data.
+
 <!-- The recovery kit is made from the text below, by internal/service/recovery_kit.go. It leaves
 out what is marked "guide only" and adds what is in comments marked "kit only". -->
 

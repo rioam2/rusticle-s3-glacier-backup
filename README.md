@@ -2,6 +2,9 @@
 
 Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: you can set an admin password, connect it to AWS, save a recovery kit, create plans that back up on their own schedules, and get alerts when a backup goes wrong. It can't restore from its own pages yet; the recovery kit explains how to restore with rustic. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
 
+> [!WARNING]
+> **Rusticle isn't proven on real AWS yet, so keep another copy of your data.** Backups and the restore steps are tested against a local server that stands in for AWS, which [can't prove everything](docs/research/s3-test-server.md#what-the-test-server-cant-prove). The checks on real AWS, such as restoring from each storage class, are still open in [issue #49](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/49).
+
 Rusticle is an independent project. It is not affiliated with, or endorsed by, the rustic project.
 
 ## Run it
@@ -26,7 +29,7 @@ The next step connects Rusticle to AWS, which needs the [storage](#create-the-st
 
 To back something up, mount its folder read-only under `/source`, as the example in [compose.yaml](compose.yaml) shows, and start the container again. Then create a plan under Plans. A folder can be in only one plan, and for now all plans use the same storage class.
 
-Plans run every night at 02:00 unless you choose another time or a day of the week. Schedules use the container's time zone, which is UTC unless you put `TZ=Europe/Berlin`, or your own zone, before the command or in a `.env` file. Backups run one at a time, so a plan whose time comes during another backup waits for it. A backup that was due while Rusticle was stopped isn't made up for yet.
+Plans run every night at 02:00 unless you choose another time or a day of the week. Schedules use the container's time zone, which is UTC unless you put `TZ=Europe/Berlin`, or your own zone, before the command or in a `.env` file. Backups run one at a time, so a plan whose time comes during another backup waits for it. A backup that was due while Rusticle was stopped is made up for when it starts, [once for each plan](#when-a-backup-doesnt-finish).
 
 Rusticle never backs up its own config folder. It recognizes it by the file `.rusticle-config-folder`, so any folder that contains that file is skipped, including a copy of the config folder.
 
@@ -290,3 +293,11 @@ rustic's version and checksums are set in [scripts/fetch-rustic.sh](scripts/fetc
 ## License
 
 [Apache-2.0](LICENSE)
+
+The image also contains rustic, Go and JavaScript packages, and fonts, which have their own licenses. Their license texts and notices are in the image's `/licenses` folder, and those of its Debian packages in `/usr/share/doc`. To copy them out while Rusticle runs:
+
+```sh
+docker compose cp rusticle:/licenses .
+```
+
+[scripts/licenses.sh](scripts/licenses.sh) collects them during each build, for the versions that the image contains. For rustic's Rust crates it covers every crate in rustic's lock file, which is more than the program uses. Some were published without a license file. `rustic/NO-LICENSE-FILE.txt` lists those with the license that they declare.
