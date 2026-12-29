@@ -77,6 +77,7 @@ type update struct {
 		Name      string
 		Stalled   bool
 		Cancelled bool
+		Progress  progress
 	}
 	Queued []int64
 }

@@ -109,7 +109,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	version := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(out)), "rustic "), "v")
 	s := &Service{
 		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint, sourceDir: o.SourceDir, install: o.Install,
-		rustic:   rustic{program, configDir, o.AWSEndpoint, &atomic.Int64{}, &uploads{}},
+		rustic:   rustic{program, configDir, o.AWSEndpoint, &atomic.Int64{}, &uploads{}, &progress{}},
 		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
 		sessions: sessions{now: o.Now, lastUsed: map[string]time.Time{}},
 		scanning: make(chan struct{}, 1),
@@ -270,6 +270,7 @@ func (s *Service) state() map[string]any {
 	if running, queued, lastEnded, err := s.db.runState(); err == nil {
 		for n, r := range running {
 			running[n].Stalled = s.stalledSince(r.ID) != nil
+			running[n].Progress = s.rustic.progressNow()
 		}
 		body["running"], body["queued"], body["lastEnded"] = running, queued, lastEnded
 	}

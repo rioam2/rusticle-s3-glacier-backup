@@ -114,6 +114,7 @@ func (s *Service) setActive(r *activeRun) {
 	if s.active != nil {
 		s.stallOver("ended")
 	}
+	s.rustic.progress.reset()
 	s.active = r
 }
 

@@ -176,7 +176,7 @@ const script = `if [ $backup ]; then
 	case $do in
 		break) echo 'error: it broke' >&2; exit 1;;
 		fail) cat "$(cat "$(dirname "$0")/testdata")/$rest.txt" >&2; exit 1;;
-		skip) real "$@"; for f in $rest; do echo "[WARN] error: archival /source/$f: Error: Failed" >&2; done; exit 3;;
+		skip) real "$@"; for f in $rest; do echo '{"message_type":"error","error":{"message":"Error: Failed"},"during":"archival","item":"/source/'$f'"}' >&2; done; exit 3;;
 	esac
 fi`
 

@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -44,10 +46,11 @@ type rustic struct {
 	awsEndpoint string
 	pid         *atomic.Int64 // of the program that runs, or 0
 	uploads     *uploads
+	progress    *progress
 }
 
-// uploads counts since the start of the service.
-type uploads struct{ arrived, failed atomic.Int64 }
+// uploads counts since the start of the service, except for bytes, which are those of the current backup.
+type uploads struct{ arrived, failed, bytes atomic.Int64 }
 
 func (r rustic) transferred() (string, error) { return transferred(r.pid.Load()) }
 
@@ -56,23 +59,160 @@ var uploadLog = []string{"--log-file", "/dev/fd/3", "--log-level-logfile", "debu
 
 // These follow the wording of rustic 0.12.0. TestUploadsAreCountedFromRusticsLog notices when an upgrade changes it.
 var (
-	uploadArrived = regexp.MustCompile(`^\S+ \[DEBUG\] - service=s3 .*: write close succeeded$`)
+	uploadArrived = regexp.MustCompile(`^\S+ \[DEBUG\] - service=s3 name=(\S+) path=(\S+)(?: written=(\d+))?: write close succeeded$`)
 	uploadFailed  = regexp.MustCompile(`^\S+ \[(?:WARN|ERROR)\] - .*(?:retrying Write \(attempt|: write close failed)`)
 )
 
 // follow counts the uploads in rustic's log and keeps nothing of it, because it names every file and can be large.
-func (u *uploads) follow(log io.Reader) {
+// Bytes count if they hold backed-up data and go to the cold bucket, because the hot one only gets copies.
+func (u *uploads) follow(log io.Reader, cold string) {
 	lines := bufio.NewReaderSize(log, 64<<10)
 	for {
 		line, err := lines.ReadSlice('\n')
 		if err != nil && err != bufio.ErrBufferFull {
 			return
 		}
-		switch line = bytes.TrimSuffix(line, []byte("\n")); {
-		case uploadArrived.Match(line):
+		line = bytes.TrimSuffix(line, []byte("\n"))
+		if m := uploadArrived.FindSubmatch(line); m != nil {
 			u.arrived.Add(1)
-		case uploadFailed.Match(line):
+			if written, err := strconv.ParseInt(string(m[3]), 10, 64); err == nil && string(m[1]) == cold && bytes.HasPrefix(m[2], []byte("data/")) {
+				u.bytes.Add(written)
+			}
+		} else if uploadFailed.Match(line) {
 			u.failed.Add(1)
+		}
+	}
+}
+
+// The steps of a backup.
+const (
+	starting = iota
+	scanning // the total is not known yet
+	uploading
+	writingSnapshot
+)
+
+// steadyFor is how long rustic has to go at about the same speed before its estimate counts. It assumes the average
+// speed so far, which is far too high after files that didn't change.
+const steadyFor = 5 * time.Minute
+
+// progress is what rustic says about the current backup.
+type progress struct {
+	mu             sync.Mutex
+	now            progressNow
+	at             time.Time // when rustic said it
+	earlier, later mark      // steadyFor apart, or more
+}
+
+type mark struct{ elapsed, done int64 }
+
+type progressNow struct {
+	Step      int    `json:"step"`
+	Done      int64  `json:"done"`      // bytes that were read or didn't have to be
+	Total     *int64 `json:"total"`     // null until the scan has ended
+	Uploaded  int64  `json:"uploaded"`  // bytes
+	Remaining *int64 `json:"remaining"` // seconds, null unless the estimate is reliable
+}
+
+// message is a line of JSON from rustic.
+type message struct {
+	Type string `json:"message_type"`
+
+	Elapsed   int64  `json:"seconds_elapsed"`
+	Remaining *int64 `json:"seconds_remaining"`
+	Total     *int64 `json:"total_bytes"`
+	Done      int64  `json:"bytes_done"`
+
+	Snapshot string `json:"snapshot_id"`
+	Files    int64  `json:"total_files_processed"`
+	New      int64  `json:"files_new"`
+	Changed  int64  `json:"files_changed"`
+	Added    int64  `json:"data_added_packed"`
+
+	Item  string `json:"item"`
+	Error struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func (p *progress) reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.now, p.earlier, p.later = progressNow{}, mark{}, mark{}
+}
+
+func (p *progress) reach(step int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.now.Step = max(p.now.Step, step)
+}
+
+// status takes in what rustic says every few seconds, unless nothing goes on.
+func (p *progress) status(m message) {
+	step := scanning
+	if m.Total != nil {
+		step = uploading
+		if m.Done >= *m.Total {
+			step = writingSnapshot
+		}
+	}
+	p.reach(step)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.now.Done, p.now.Total, p.now.Remaining, p.at = m.Done, m.Total, nil, time.Now()
+	if m.Elapsed-p.later.elapsed >= int64(steadyFor.Seconds()) {
+		p.earlier, p.later = p.later, mark{m.Elapsed, m.Done}
+	}
+	if p.earlier.elapsed == 0 {
+		return
+	}
+	lately := float64(m.Done-p.earlier.done) / float64(m.Elapsed-p.earlier.elapsed)
+	average := float64(m.Done) / float64(m.Elapsed)
+	if lately > average/1.5 && lately < average*1.5 {
+		p.now.Remaining = m.Remaining
+	}
+}
+
+func (r rustic) progressNow() progressNow {
+	r.progress.mu.Lock()
+	defer r.progress.mu.Unlock()
+	now := r.progress.now
+	now.Uploaded = r.uploads.bytes.Load()
+	if time.Since(r.progress.at) > steadyFor {
+		now.Remaining = nil // it is as old as the last progress
+	}
+	return now
+}
+
+// read takes in what rustic writes to its output, and returns the message about the snapshot that it made, if any.
+func (p *progress) read(from io.Reader) (made message) {
+	readLines(from, func(line []byte) {
+		var m message
+		if json.Unmarshal(line, &m) != nil {
+			return
+		}
+		switch m.Type {
+		case "status":
+			p.status(m)
+		case "summary":
+			made = m
+			p.reach(writingSnapshot)
+		}
+	})
+	return made
+}
+
+// readLines goes through lines of any length, but gives only the start of an overlong one.
+func readLines(from io.Reader, each func(line []byte)) {
+	lines := bufio.NewReaderSize(from, 64<<10)
+	for {
+		line, cut, err := lines.ReadLine()
+		if err != nil {
+			return
+		}
+		each(line)
+		for cut && err == nil {
+			_, cut, err = lines.ReadLine()
 		}
 	}
 }
@@ -99,6 +239,7 @@ type backupResult struct {
 	output                string // the end of it, unless a snapshot and the list say everything
 	problem               *attentionItem
 	final                 bool // trying again can't help
+	step                  int  // how far it got
 }
 
 const (
@@ -139,7 +280,7 @@ checksum_algorithm = "crc32c"
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
 		return strings.HasPrefix(v, "AWS_") || strings.HasPrefix(v, "RUSTIC_") || strings.HasPrefix(v, "OPENDAL_")
 	})
-	cmd.Env = append(cmd.Env, "RUSTIC_NO_PROGRESS=true", "RUSTIC_PASSWORD="+repo.password,
+	cmd.Env = append(cmd.Env, "RUSTIC_PASSWORD="+repo.password,
 		"AWS_ACCESS_KEY_ID="+repo.key.ID, "AWS_SECRET_ACCESS_KEY="+repo.key.Secret)
 	// rustic stops cleanly on SIGTERM. Docker allows 10 seconds for everything.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -152,7 +293,7 @@ checksum_algorithm = "crc32c"
 // uploading may end before ctx, when the user cancels the backup. A snapshot that rustic made by then still counts.
 func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, label string, p runSettings, create bool) (backupResult, error) {
 	args := []string{
-		"backup", "--json", "--cache-dir", filepath.Join(r.configDir, "cache"), "--label", label, "--host", snapshotHost,
+		"backup", "--json-progress", "--progress-interval", updateInterval.String(), "--cache-dir", filepath.Join(r.configDir, "cache"), "--label", label, "--host", snapshotHost,
 		"--group-by", "label", // otherwise new folders would start a new history
 		"--exclude-if-present", ownMarker,
 	}
@@ -172,37 +313,34 @@ func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, la
 		return backupResult{}, err
 	}
 	cmd.ExtraFiles = []*os.File{toLog}
-	go func() { r.uploads.follow(log); log.Close() }()
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	pipe, stderr := io.Pipe()
-	cmd.Stderr = stderr
+	r.uploads.bytes.Store(0)
+	counted := make(chan struct{})
+	go func() { r.uploads.follow(log, repo.Cold); log.Close(); close(counted) }()
+	var made message
 	var said output
-	read := make(chan struct{})
-	go func() { said.read(pipe); close(read) }()
+	var read sync.WaitGroup
+	fromStdout, stdout := io.Pipe()
+	fromStderr, stderr := io.Pipe()
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	read.Go(func() { made = r.progress.read(fromStdout) })
+	read.Go(func() { said.read(fromStderr, r.progress) })
 	err = runLowPriority(cmd, r.pid)
 	toLog.Close()
+	stdout.Close()
 	stderr.Close()
-	<-read
-
-	// An exit code of 0 proves nothing: rustic also ends with it when it is stopped partway.
-	var made struct {
-		ID      string
-		Summary struct {
-			Files      int64 `json:"total_files_processed"`
-			New        int64 `json:"files_new"`
-			Changed    int64 `json:"files_changed"`
-			Added      int64 `json:"data_added_packed"`
-			ErrorCount int   `json:"error_count"`
-		}
+	read.Wait()
+	select {
+	case <-counted:
+	case <-time.After(time.Second): // something that rustic started may still have the log open
 	}
-	json.Unmarshal(stdout.Bytes(), &made)
-	result := backupResult{unread: said.unread, unreadFiles: said.files, output: strings.NewReplacer(repo.password, "[hidden]", repo.key.Secret, "[hidden]").Replace(said.tail())}
+
+	now := r.progressNow()
+	result := backupResult{step: now.Step, added: now.Uploaded, unread: said.unread, unreadFiles: said.files, output: strings.NewReplacer(repo.password, "[hidden]", repo.key.Secret, "[hidden]").Replace(said.tail())}
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
 		return result, ctx.Err()
-	case uploading.Err() != nil && made.ID == "":
+	case uploading.Err() != nil && made.Snapshot == "":
 		return result, uploading.Err()
 	case uploading.Err() != nil:
 	case err == nil || errors.As(err, &exit) && exit.ExitCode() == exitUnread:
@@ -222,9 +360,10 @@ func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, la
 		return result, nil
 	}
 
+	// An exit code of 0 proves nothing: rustic also ends with it when it is stopped partway.
 	found := false
-	if made.ID != "" {
-		if found, err = r.has(ctx, repo, label, made.ID); err != nil {
+	if made.Snapshot != "" {
+		if found, err = r.has(ctx, repo, label, made.Snapshot); err != nil {
 			return result, err
 		}
 	}
@@ -233,9 +372,8 @@ func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, la
 			"rustic, which makes the backups, ended without an error, but Rusticle could not find its new snapshot in the repository, so this doesn't count as a backup. " + storedSafe + " Run the plan again."}
 		return result, nil
 	}
-	result.snapshot = made.ID
-	result.files, result.changed, result.added = made.Summary.Files, made.Summary.New+made.Summary.Changed, made.Summary.Added
-	result.unread = max(result.unread, made.Summary.ErrorCount)
+	result.snapshot = made.Snapshot
+	result.files, result.changed, result.added = made.Files, made.New+made.Changed, made.Added
 	if n := result.unread; n == 0 {
 		result.output = ""
 	} else {
@@ -255,7 +393,7 @@ func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, la
 // has looks for a snapshot in the repository. Listing by label finds only what is in the cold bucket
 // and then reads it from the hot one. Asking for the ID, or using the cache, would miss a lost copy.
 func (r rustic) has(ctx context.Context, repo rusticRepository, label, id string) (bool, error) {
-	cmd, err := r.command(ctx, repo, "snapshots", "--json", "--no-cache", "--filter-label", label)
+	cmd, err := r.command(ctx, repo, "snapshots", "--json", "--no-progress", "--no-cache", "--filter-label", label)
 	if err != nil {
 		return false, err
 	}
@@ -286,45 +424,36 @@ type output struct {
 }
 
 var (
-	colors     = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-	unreadLine = regexp.MustCompile(`^\[WARN\] error: (?:scan|archival) (.+)$`)
-	osError    = regexp.MustCompile(`([^:]+) \(os error \d+\)`)
+	colors  = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	osError = regexp.MustCompile(`([^:]+) \(os error \d+\)`)
 )
 
-func (o *output) read(from io.Reader) {
-	lines := bufio.NewReaderSize(from, 64<<10)
-	unread := false // whether the last message was about a file, which can go on for several lines
-	for {
-		// The rest of an overlong line is skipped.
-		data, cut, err := lines.ReadLine()
-		line := colors.ReplaceAllString(string(data), "")
-		for cut && err == nil {
-			_, cut, err = lines.ReadLine()
-		}
-		if err != nil {
+// read takes in what rustic says while it works. Files that it could not read are JSON, and the rest is text.
+func (o *output) read(from io.Reader, p *progress) {
+	readLines(from, func(data []byte) {
+		var m message
+		if json.Unmarshal(data, &m) == nil {
+			if m.Type == "error" {
+				o.unread++
+				if len(o.files) < maxUnread {
+					f := unreadFile{Path: m.Item}
+					if reason := osError.FindStringSubmatch(m.Error.Message); reason != nil {
+						f.Reason = strings.TrimSpace(reason[1])
+					}
+					o.files = append(o.files, f)
+				}
+			}
 			return
 		}
-		if m := unreadLine.FindStringSubmatch(line); m != nil {
-			unread = true
-			o.unread++
-			if len(o.files) < maxUnread {
-				path, _, _ := strings.Cut(m[1], ": Error: ")
-				o.files = append(o.files, unreadFile{Path: path})
-			}
-		} else if strings.HasPrefix(line, "[") {
-			unread = false
-		}
-		if unread {
-			if m := osError.FindStringSubmatch(line); m != nil && o.unread <= maxUnread {
-				o.files[o.unread-1].Reason = strings.TrimSpace(m[1])
-			}
-			continue
+		line := colors.ReplaceAllString(string(data), "")
+		if strings.HasPrefix(line, "[INFO] starting to backup") {
+			p.reach(scanning)
 		}
 		if line != "" {
 			o.last = append(o.last, line)
 			o.last = o.last[max(0, len(o.last)-40):]
 		}
-	}
+	})
 }
 
 // varies matches what differs each time that rustic reports the same error from S3: the answer's headers

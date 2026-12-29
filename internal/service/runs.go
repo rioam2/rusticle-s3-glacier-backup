@@ -30,6 +30,7 @@ type run struct {
 	Added        int64          `json:"added"`
 	Unread       int            `json:"unread"`
 	Output       string         `json:"output"`
+	Step         *int           `json:"step"`    // how far it got if it failed or was cancelled, or null if unknown
 	Retry        int            `json:"retry"`   // which one it is after a failed run, or 0
 	RetryAt      *int64         `json:"retryAt"` // null unless it failed and is tried again
 	// When it last made progress. Null unless it is stalled.
@@ -45,7 +46,8 @@ type runningItem struct {
 	Started int64  `json:"startedAt"`
 	Stalled bool   `json:"stalled"`
 	// The user cancelled it, and rustic has not stopped yet.
-	Cancelled bool `json:"cancelled"`
+	Cancelled bool        `json:"cancelled"`
+	Progress  progressNow `json:"progress"`
 }
 
 func (s *Service) run(w http.ResponseWriter, r *http.Request) {
@@ -416,7 +418,10 @@ func (s *store) endRun(r run, at int64, retryAt *int64, b backupResult) error {
 		return err
 	}
 	defer tx.Rollback()
-	var title, text, snapshot any
+	var title, text, snapshot, step any
+	if r.Result == "failed" || r.Result == "cancelled" {
+		step = b.step
+	}
 	if b.problem != nil {
 		title, text = b.problem.Title, b.problem.Text
 	}
@@ -430,8 +435,8 @@ func (s *store) endRun(r run, at int64, retryAt *int64, b backupResult) error {
 	if !enabled {
 		retryAt = nil
 	}
-	_, err = tx.Exec("UPDATE runs SET result = ?, ended_at = ?, problem_title = ?, problem_text = ?, snapshot = ?, files = ?, changed = ?, added = ?, unread = ?, output = ?, retry_at = ?, alert_due = ? WHERE id = ?",
-		r.Result, at, title, text, snapshot, b.files, b.changed, b.added, b.unread, b.output, retryAt, r.Result != "succeeded" && r.Result != "cancelled" && retryAt == nil, r.ID)
+	_, err = tx.Exec("UPDATE runs SET result = ?, ended_at = ?, problem_title = ?, problem_text = ?, snapshot = ?, files = ?, changed = ?, added = ?, unread = ?, output = ?, step = ?, retry_at = ?, alert_due = ? WHERE id = ?",
+		r.Result, at, title, text, snapshot, b.files, b.changed, b.added, b.unread, b.output, step, retryAt, r.Result != "succeeded" && r.Result != "cancelled" && retryAt == nil, r.ID)
 	if err != nil {
 		return err
 	}
@@ -527,7 +532,7 @@ func (s *store) runs(where string, args ...any) ([]run, error) {
 	// was cancelled in the queue held up nobody.
 	const behind = `coalesce((SELECT name FROM runs AS ahead WHERE ahead.id = (SELECT max(id) FROM runs AS earlier WHERE earlier.id < runs.id AND earlier.cancelled_at IS NOT earlier.started_at)
 		AND ahead.started_at <= runs.queued_at AND runs.queued_at <= ahead.ended_at AND runs.queued_at < runs.started_at), '')`
-	rows, err := s.Query("SELECT id, plan, queued_at, "+behind+", started_at, ended_at, cancelled_at, result, problem_title, problem_text, coalesce(snapshot, ''), files, changed, added, unread, output, retry, retry_at, "+runSettingsColumns+" FROM runs WHERE "+where, args...)
+	rows, err := s.Query("SELECT id, plan, queued_at, "+behind+", started_at, ended_at, cancelled_at, result, problem_title, problem_text, coalesce(snapshot, ''), files, changed, added, unread, output, step, retry, retry_at, "+runSettingsColumns+" FROM runs WHERE "+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -537,7 +542,7 @@ func (s *store) runs(where string, args ...any) ([]run, error) {
 		var r run
 		var title, text sql.NullString
 		if err := rows.Scan(append([]any{&r.ID, &r.Plan, &r.Queued, &r.QueuedBehind, &r.Started, &r.Ended, &r.Cancelled, &r.Result, &title, &text, &r.Snapshot,
-			&r.Files, &r.Changed, &r.Added, &r.Unread, &r.Output, &r.Retry, &r.RetryAt}, r.Settings.columns()...)...); err != nil {
+			&r.Files, &r.Changed, &r.Added, &r.Unread, &r.Output, &r.Step, &r.Retry, &r.RetryAt}, r.Settings.columns()...)...); err != nil {
 			return nil, err
 		}
 		if title.Valid {
