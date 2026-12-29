@@ -227,3 +227,28 @@ func TestCancellingAQueuedBackupTakesItOutOfTheQueueForGood(t *testing.T) {
 		t.Errorf("plans ran %v times, want the cancelled one not made up for", got)
 	}
 }
+
+func TestACancelRightAfterAFailureStopsTheRetry(t *testing.T) {
+	t.Parallel()
+	aws, c := startStandIn(t), newClock()
+	i, _, o, l := launchAlerting(t, aws, c, script, "A")
+	release := l.hold(t)
+	defer release()
+	l.next(t, "hold break")
+	id := i.startRun(t, 1)
+	waitFor(t, "rustic to start", func() bool { return strings.Contains(l.arguments(t), " backup ") })
+	// While the failure can't be saved, the run still counts as running.
+	unlock := lock(t, o)
+	release()
+	waitFor(t, "the failure", func() bool { return strings.Contains(i.log.String(), "failed, but this can't be saved") })
+	unlock()
+	// The first try may only find out that the database can be written again.
+	waitFor(t, "the cancel to be saved", func() bool { status, _ := i.cancel(t, id); return status == 202 })
+	if r := i.finish(t, id); r.Result != "failed" || r.RetryAt != nil {
+		t.Errorf("run = %+v, want it failed and not tried again", r)
+	}
+	waitFor(t, "the alert about the failure", func() bool {
+		return slices.ContainsFunc(aws.sent(), func(e email) bool { return strings.Contains(e.text, "Result: failed") })
+	})
+	i.expect(t, c, 2*time.Hour, 1, 1)
+}
