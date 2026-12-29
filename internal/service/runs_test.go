@@ -34,6 +34,10 @@ type run struct {
 	Added    int64
 	Unread   int
 	Output   string
+
+	Retry        int
+	RetryAt      *int64
+	StalledSince *int64
 	// Only when one run is read.
 	UnreadFiles []struct{ Path, Reason string }
 }
@@ -520,7 +524,7 @@ func TestARunCutOffByARestartIsInterrupted(t *testing.T) {
 	if r := i.run(t, id); r.Result != "interrupted" || r.Problem == nil || r.Snapshot != "" {
 		t.Errorf("run after a restart = %+v", r)
 	}
-	if r := i.backUp(t, 1); r.Result != "succeeded" {
+	if r := i.finish(t, id+1); r.Result != "succeeded" {
 		t.Errorf("next run = %+v", r)
 	}
 }

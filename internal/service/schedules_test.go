@@ -19,6 +19,7 @@ func TestPlansFromBeforeSchedulesBecomeNightly(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	o := withSources(t, awsOptions(dir, startStandIn(t)), "a/file")
+	o, _ = withRepository(t, o, "") // the clock is years ahead of the upgrade, so the plan runs at once
 	i, s := launch(t, o)
 	i.claim(t)
 	i.connect(t, "/api/connection", connection())

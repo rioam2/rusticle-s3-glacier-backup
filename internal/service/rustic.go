@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -41,7 +42,10 @@ type rustic struct {
 	program     string
 	configDir   string
 	awsEndpoint string
+	pid         *atomic.Int64 // of the program that runs, or 0
 }
+
+func (r rustic) transferred() (string, error) { return transferred(r.pid.Load()) }
 
 // rusticRepository is one repository with the secrets that open it.
 type rusticRepository struct {
@@ -64,6 +68,7 @@ type backupResult struct {
 	unreadFiles           []unreadFile
 	output                string // the end of it, unless a snapshot and the list say everything
 	problem               *attentionItem
+	final                 bool // trying again can't help
 }
 
 const (
@@ -137,7 +142,7 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 	var said output
 	read := make(chan struct{})
 	go func() { said.read(pipe); close(read) }()
-	err = runLowPriority(cmd)
+	err = runLowPriority(cmd, r.pid)
 	stderr.Close()
 	<-read
 
@@ -157,6 +162,7 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 			"The system stopped rustic, which makes the backups, and that usually means too little memory. " + storedSafe + " Raise the container's memory limit, then run the plan again."}
 		return result, nil
 	default:
+		result.final = rejected.MatchString(lastError(result.output))
 		result.problem = &attentionItem{"The backup failed",
 			"rustic, which makes the backups, ended with an error. " + storedSafe + " Its last messages are with the run. Correct what they name, then run the plan again."}
 		return result, nil
@@ -212,7 +218,7 @@ func (r rustic) has(ctx context.Context, repo rusticRepository, label, id string
 	}
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	if err := runLowPriority(cmd); err != nil {
+	if err := runLowPriority(cmd, r.pid); err != nil {
 		return false, ctx.Err() // it could not be confirmed, which is all that counts
 	}
 	var groups []struct{ Snapshots []struct{ ID string } }
@@ -282,17 +288,22 @@ func (o *output) read(from io.Reader) {
 // with its date and IDs, and the names and sizes of new files in the repository.
 var varies = regexp.MustCompile(`headers: \{.*?\}|request_id: "[^"]*"|(\b[0-9a-f]{2}/)?\b[0-9a-f]{64}\b|- id: [0-9a-f]{8}\b|\bwritten: \d+`)
 
-// sameError compares the output of two runs from the last error with a cause on. After a failed upload,
-// that is an [ERROR], and the "error:" at the end only says that there was one. Anything unknown counts as different.
-func sameError(a, b string) bool {
-	last := func(output string) string {
-		start := strings.LastIndex(output, "\n[ERROR]")
-		if start < 0 {
-			start = max(0, strings.LastIndex(output, "\nerror:"))
-		}
-		return varies.ReplaceAllString(output[start:], "")
+// rejected matches an answer from S3 that refuses the key, whether that is unknown or lacks a permission.
+var rejected = regexp.MustCompile(`\bPermissionDenied \(persistent\) at .*\bstatus: 403\b`)
+
+// lastError is what rustic said from the last error with a cause on. After a failed upload, that is an
+// [ERROR], and the "error:" at the end only says that there was one.
+func lastError(output string) string {
+	start := strings.LastIndex(output, "\n[ERROR]")
+	if start < 0 {
+		start = max(0, strings.LastIndex(output, "\nerror:"))
 	}
-	return last(a) == last(b)
+	return output[start:]
+}
+
+// sameError compares the output of two runs. Anything unknown counts as different.
+func sameError(a, b string) bool {
+	return varies.ReplaceAllString(lastError(a), "") == varies.ReplaceAllString(lastError(b), "")
 }
 
 // tail is short enough to store with the run.

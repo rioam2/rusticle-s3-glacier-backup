@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -65,8 +66,18 @@ type Service struct {
 	runsContext context.Context
 	stopRuns    context.CancelFunc
 
-	mu      sync.Mutex
-	problem string // the last one that was logged
+	mu        sync.Mutex
+	problem   string // the last one that was logged
+	recovered bool   // whether the run that was cut off by the last stop is marked as interrupted
+
+	watch             sync.Mutex // guards the rest, see watch.go. Taken after mu if both are needed
+	active            *activeRun
+	notices           []*notice
+	unwritable        string // why the database can't be used, or empty
+	alertedUnwritable time.Time
+	repeatUnwritable  time.Duration // how long after that alert there may be another
+	lastWebhook       []byte        // sealed
+	lastConnection    *connection
 }
 
 // Start returns once the service accepts requests.
@@ -98,7 +109,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	version := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(out)), "rustic "), "v")
 	s := &Service{
 		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint, sourceDir: o.SourceDir, install: o.Install,
-		rustic:   rustic{program, configDir, o.AWSEndpoint},
+		rustic:   rustic{program, configDir, o.AWSEndpoint, &atomic.Int64{}},
 		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
 		sessions: sessions{now: o.Now, lastUsed: map[string]time.Time{}},
 		scanning: make(chan struct{}, 1),
@@ -107,8 +118,12 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	if s.db, err = openStore(o.ConfigDir); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(o.ConfigDir, ownMarker), []byte("Rusticle never backs up a folder with this file.\n"), 0o600); err != nil {
-		return nil, errors.Join(err, s.db.Close())
+	// Only once, so that a full disk doesn't keep Rusticle from starting and saying so.
+	marker := filepath.Join(o.ConfigDir, ownMarker)
+	if _, err := os.Stat(marker); err != nil {
+		if err := os.WriteFile(marker, []byte("Rusticle never backs up a folder with this file.\n"), 0o600); err != nil {
+			return nil, errors.Join(err, s.db.Close())
+		}
 	}
 	if s.vault, err = openVault(s.db, o.ConfigDir, o.KeyFile); err != nil {
 		return nil, errors.Join(err, s.db.Close())
@@ -121,11 +136,10 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 		s.db.Close()
 		return nil, err
 	}
-	// After listening, so that starting Rusticle twice by mistake doesn't end the other one's run.
-	if err := s.db.interruptRuns(); err != nil {
-		return nil, errors.Join(err, s.ln.Close(), s.db.Close())
-	}
 	s.runsContext, s.stopRuns = context.WithCancel(context.Background())
+	// After listening, so that starting Rusticle twice by mistake doesn't end the other one's run. If this
+	// fails, the service still starts, because only then can it say what is wrong. The schedule tries again.
+	s.startNext()
 	if _, problem := s.vault.exposure(); problem != "" {
 		s.log.Print(problem)
 	}
@@ -216,6 +230,11 @@ func (s *Service) check() (problem string) {
 	if err := s.db.check(); err != nil {
 		problem = "the database is damaged or can't be read: " + err.Error()
 	}
+	s.watch.Lock()
+	if problem == "" && s.unwritable != "" {
+		problem = "the database can't be written: " + s.unwritable
+	}
+	s.watch.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if problem != "" && problem != s.problem {
@@ -247,6 +266,9 @@ func (s *Service) state() map[string]any {
 	attention = append(attention, s.alertFailures()...)
 	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now(), "attention": attention, "running": []runningItem{}, "queued": []int64{}, "lastEnded": 0}
 	if running, queued, lastEnded, err := s.db.runState(); err == nil {
+		for n, r := range running {
+			running[n].Stalled = s.stalledSince(r.ID) != nil
+		}
 		body["running"], body["queued"], body["lastEnded"] = running, queued, lastEnded
 	}
 	if problem := s.check(); problem != "" {

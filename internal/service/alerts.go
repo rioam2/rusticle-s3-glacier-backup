@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,14 +23,50 @@ const (
 	alertPause     = 10 * time.Second   // after an alert that could not be handled
 )
 
+// resendDelays are the waits before each new try of an alert that was not accepted. The last one repeats.
+var resendDelays = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, maxDelay}
+
+// resend is what happened to an alert so far. After a restart, the tries start again.
+type resend struct {
+	accepted    map[string]bool // by channel
+	tries       int             // that a channel did not accept
+	first, last time.Time
+}
+
+// answered notes who accepted the alert. done says whether nobody is left, or it was tried for long enough.
+func (r *resend) answered(problems map[string]string, now time.Time) (done bool) {
+	done = true
+	for channel, problem := range problems {
+		if problem == "" {
+			r.accepted[channel] = true
+		} else {
+			done = false
+		}
+	}
+	return done || r.refused(now)
+}
+
+func (r *resend) due(now time.Time) bool {
+	return r.tries == 0 || isDue(r.last.Add(resendDelays[min(r.tries, len(resendDelays))-1]), now)
+}
+
+// refused counts a try, and says whether it was the last. By then, a problem that goes on is sent as new.
+func (r *resend) refused(now time.Time) (giveUp bool) {
+	if r.tries == 0 {
+		r.first = now
+	}
+	r.tries, r.last = r.tries+1, now
+	return now.Sub(r.first) >= repeatAfter
+}
+
 // alert is the JSON body that the webhook gets. README.md documents it.
 type alert struct {
-	Event   string    `json:"event"` // run or test
+	Event   string    `json:"event"` // run, stalled, database or test
 	Install string    `json:"install"`
 	Time    time.Time `json:"time"`
 	Plan    string    `json:"plan,omitempty"`
 	Run     int64     `json:"run,omitempty"`
-	Result  string    `json:"result,omitempty"` // failed or succeededWithWarnings
+	Result  string    `json:"result,omitempty"` // failed, interrupted or succeededWithWarnings
 	Title   string    `json:"title"`
 	Text    string    `json:"text"`
 }
@@ -37,10 +74,20 @@ type alert struct {
 // email leaves the plan's name out of the subject, which has to be short ASCII text without line breaks.
 func (a alert) email() (subject, text string) {
 	subject, text = "Rusticle: test alert", a.Title+"\n\n"+a.Text+"\n\n"
-	if a.Event == "run" {
-		result := "failed"
-		subject = "Rusticle: a backup failed"
-		if a.Result == "succeededWithWarnings" {
+	switch a.Event {
+	case "stalled":
+		subject = "Rusticle: a backup makes no progress"
+		text += fmt.Sprintf("Plan: %s\nRun: %d\n", a.Plan, a.Run)
+	case "database":
+		subject = "Rusticle: the database can't be written"
+	case "run":
+		result := a.Result
+		switch result {
+		case "failed":
+			subject = "Rusticle: a backup failed"
+		case "interrupted":
+			subject = "Rusticle: a backup was interrupted"
+		default:
 			result = "succeeded with warnings"
 			subject = "Rusticle: a backup has warnings"
 		}
@@ -49,17 +96,34 @@ func (a alert) email() (subject, text string) {
 	return subject, text + fmt.Sprintf("Install: %s\nTime: %s\n", a.Install, a.Time.Format("2006-01-02 15:04 UTC"))
 }
 
+// wakeAlerts says that an alert may be due.
+func (s *Service) wakeAlerts() {
+	select {
+	case s.alertDue <- struct{}{}:
+	default: // it is already told
+	}
+}
+
 // followAlerts sends the alerts that are due, until the service stops. Nothing waits for it, so
 // a slow alert delays no backup.
 func (s *Service) followAlerts() {
+	tried := map[int64]*resend{} // by run
+	// Read now and after each change, in case the database can't be read when an alert has to be sent.
+	know := func() { s.knownWebhook(); s.knownConnection() }
+	know()
 	for {
+		waiting := s.sendNotices()
+		err := s.sendDueAlerts(tried)
 		var again <-chan time.Time
-		if err := s.sendDueAlerts(); err != nil {
+		if err != nil {
 			s.log.Printf("some alerts can't be handled yet: %v", err)
 			again = time.After(alertPause)
+		} else if waiting || len(tried) > 0 {
+			again = time.After(time.Second)
 		}
 		select {
 		case <-s.alertDue:
+			know()
 		case <-again:
 		case <-s.runsContext.Done():
 			return
@@ -67,23 +131,61 @@ func (s *Service) followAlerts() {
 	}
 }
 
-// sendDueAlerts goes on after an alert that can't be handled, and leaves that one due.
-func (s *Service) sendDueAlerts() error {
+// sendNotices sends the alerts that are only in memory. waiting says whether any is left.
+func (s *Service) sendNotices() (waiting bool) {
+	s.watch.Lock()
+	notices := slices.Clone(s.notices)
+	s.watch.Unlock()
+	for _, n := range notices {
+		now := s.now()
+		if !n.due(now) {
+			continue
+		}
+		problems, _ := s.sendAlert(s.runsContext, n.alert, n.accepted) // no errors, because it is not in the database
+		if s.runsContext.Err() != nil {
+			return false
+		}
+		s.watch.Lock()
+		n.problems = problems
+		if n.answered(problems, now) {
+			s.notices = slices.DeleteFunc(s.notices, func(other *notice) bool { return other == n })
+		}
+		s.watch.Unlock()
+	}
+	s.watch.Lock()
+	defer s.watch.Unlock()
+	return len(s.notices) > 0
+}
+
+// sendDueAlerts sends the alerts about runs. It goes on after one that can't be handled, and leaves that one due.
+func (s *Service) sendDueAlerts(tried map[int64]*resend) error {
+	s.watch.Lock()
+	unwritable := s.unwritable != ""
+	s.watch.Unlock()
+	if unwritable {
+		return nil // they are sent once the database can be written
+	}
 	due, err := s.db.dueAlerts()
 	for _, run := range due {
 		if s.runsContext.Err() != nil {
 			return nil // the next start sends the rest
 		}
-		if e := s.sendDueAlert(run); e != nil {
+		if e := s.sendDueAlert(run, tried); e != nil {
 			err = errors.Join(err, fmt.Errorf("run %d: %w", run, e))
 		}
 	}
 	return err
 }
 
-func (s *Service) sendDueAlert(run int64) error {
-	// This changes nothing. But if nothing can be saved, the alert would go out again after each pause.
-	if _, err := s.db.Exec("UPDATE runs SET alert_due = 1 WHERE id = ?", run); err != nil {
+func (s *Service) sendDueAlert(run int64, tried map[int64]*resend) error {
+	now := s.now()
+	if tried[run] == nil {
+		tried[run] = &resend{accepted: map[string]bool{}}
+	} else if !tried[run].due(now) {
+		return nil
+	}
+	if err := s.db.probe(); err != nil {
+		s.wrote(err)
 		return err
 	}
 	runs, err := s.db.runs("id = ?", run)
@@ -91,27 +193,64 @@ func (s *Service) sendDueAlert(run int64) error {
 		return err
 	}
 	r := runs[0]
-	a := alert{Event: "run", Install: s.install, Time: time.Unix(*r.Ended, 0).UTC(), Plan: r.Settings.Name, Run: r.ID, Result: r.Result}
+	at := now // when an interruption was noticed, because nobody knows when it happened
+	if r.Ended != nil {
+		at = time.Unix(*r.Ended, 0)
+	}
+	a := alert{Event: "run", Install: s.install, Time: at.UTC(), Plan: r.Settings.Name, Run: r.ID, Result: r.Result}
 	if r.Problem != nil {
 		a.Title, a.Text = r.Problem.Title, r.Problem.Text
 	}
-	if _, err := s.sendAlert(s.runsContext, a); err != nil {
-		return err
+	if r.Retry > 0 {
+		a.Text += fmt.Sprintf(" Rusticle tried %d times.", r.Retry+1)
 	}
+	problems, err := s.sendAlert(s.runsContext, a, tried[run].accepted)
 	if s.runsContext.Err() != nil {
 		return nil // the next start sends what was cut off
 	}
-	_, err = s.db.Exec("UPDATE runs SET alert_due = 0 WHERE id = ?", run)
-	return err
+	if done := tried[run].answered(problems, now); err != nil || !done {
+		return err
+	}
+	if _, err := s.db.Exec("UPDATE runs SET alert_due = 0 WHERE id = ?", run); err != nil {
+		return err
+	}
+	delete(tried, run)
+	return nil
+}
+
+// knownWebhook is the sealed address, or the last one that could be read, with why the database can't be read.
+func (s *Service) knownWebhook() ([]byte, error) {
+	webhook, err := s.db.webhook()
+	s.watch.Lock()
+	defer s.watch.Unlock()
+	if err == nil {
+		s.lastWebhook = webhook
+	}
+	return s.lastWebhook, err
+}
+
+// knownConnection is the connection to AWS, or the last one that could be read.
+func (s *Service) knownConnection() (*connection, error) {
+	c, err := s.db.connection(s.vault)
+	s.watch.Lock()
+	defer s.watch.Unlock()
+	if err == nil {
+		s.lastConnection = c
+	} else if s.lastConnection != nil {
+		err = nil
+	}
+	return s.lastConnection, err
 }
 
 // sendAlert tries both channels at once. problems says why each did not accept the alert and what to do, and is
-// empty for one that did.
-func (s *Service) sendAlert(ctx context.Context, a alert) (problems map[string]string, err error) {
-	webhook, err := s.db.webhook()
-	if err != nil {
+// empty for one that did. It skips the channels in accepted, and those that the database knows accepted it.
+func (s *Service) sendAlert(ctx context.Context, a alert, accepted map[string]bool) (problems map[string]string, err error) {
+	inDatabase := a.Event == "run" || a.Event == "test"
+	webhook, err := s.knownWebhook()
+	if err != nil && inDatabase {
 		return nil, err
 	}
+	err = nil
 	channels := map[string]func() string{"email": func() string { return s.sendEmail(ctx, a) }}
 	if webhook != nil {
 		channels["webhook"] = func() string { return s.sendWebhook(ctx, webhook, a) }
@@ -121,12 +260,17 @@ func (s *Service) sendAlert(ctx context.Context, a alert) (problems map[string]s
 	var mu sync.Mutex
 	var sending sync.WaitGroup
 	for channel, send := range channels {
+		if accepted[channel] {
+			continue
+		}
 		sending.Go(func() {
-			if known, e := s.db.alerted(channel, a.Run, at); known || e != nil {
-				mu.Lock()
-				defer mu.Unlock()
-				err = errors.Join(err, e)
-				return
+			if inDatabase {
+				if known, e := s.db.alerted(channel, a.Run, at); known || e != nil {
+					mu.Lock()
+					defer mu.Unlock()
+					err = errors.Join(err, e)
+					return
+				}
 			}
 			problem := send()
 			if problem != "" && ctx.Err() != nil {
@@ -135,7 +279,10 @@ func (s *Service) sendAlert(ctx context.Context, a alert) (problems map[string]s
 			if problem != "" {
 				s.log.Printf("alert by %s was not accepted: %s", channel, problem)
 			}
-			saved := s.db.recordAlert(channel, webhook, a.Run, at, problem)
+			var saved error
+			if inDatabase {
+				saved = s.db.recordAlert(channel, webhook, a.Run, at, problem)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			problems[channel], err = problem, errors.Join(err, saved)
@@ -148,7 +295,7 @@ func (s *Service) sendAlert(ctx context.Context, a alert) (problems map[string]s
 func (s *Service) sendEmail(ctx context.Context, a alert) (problem string) {
 	ctx, cancel := context.WithTimeout(ctx, awsTimeout)
 	defer cancel()
-	c, err := s.db.connection(s.vault)
+	c, err := s.knownConnection()
 	if err == nil && c == nil {
 		err = errors.New(notConnected)
 	}
@@ -256,9 +403,21 @@ func (s *Service) alerts(w http.ResponseWriter, r *http.Request) {
 
 // alertFailures is for the bell, because an alert that doesn't arrive can't tell anyone.
 func (s *Service) alertFailures() (items []attentionItem) {
+	s.watch.Lock()
+	defer s.watch.Unlock()
+	const after = " Then send a test alert under Alerts in Settings. Rusticle also tries again by itself."
 	for _, channel := range []string{"email", "webhook"} {
+		about, problem := "", ""
+		for _, n := range s.notices {
+			if n.problems[channel] != "" {
+				about, problem = "“"+n.Title+"”", n.problems[channel]
+			}
+		}
 		if p, err := s.db.alertChannel(channel); err == nil && p.Last != nil {
-			items = append(items, attentionItem{"Alerts by " + channel + " fail", fmt.Sprintf("Your backups are not affected. The latest alert, about plan %s, was not accepted: %s Then send a test alert under Alerts in Settings.", p.Last.Plan, p.Last.Problem)})
+			about, problem = "plan "+p.Last.Plan, p.Last.Problem
+		}
+		if problem != "" {
+			items = append(items, attentionItem{"Alerts by " + channel + " fail", fmt.Sprintf("Your backups are not affected. The latest alert, about %s, was not accepted: %s", about, problem) + after})
 		}
 	}
 	return items
@@ -271,7 +430,7 @@ func (s *Service) testAlert(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	defer context.AfterFunc(s.runsContext, cancel)() // it must not hold up stopping
 	problems, err := s.sendAlert(ctx, alert{Event: "test", Install: s.install, Time: s.now().UTC(), Title: "Test alert",
-		Text: "You asked Rusticle for this alert in its settings. Alerts about your backups arrive the same way."})
+		Text: "You asked Rusticle for this alert in its settings. Alerts about your backups arrive the same way."}, nil)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -300,6 +459,7 @@ func (s *Service) setWebhook(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	s.wakeAlerts() // so that it knows the address
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -308,6 +468,7 @@ func (s *Service) removeWebhook(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	s.wakeAlerts() // so that it forgets the address
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -360,19 +521,20 @@ func (s *store) dueAlerts() (runs []int64, err error) {
 	return runs, rows.Err()
 }
 
-// alerted says whether a channel already accepted an alert about the problem of this run in the last
-// days, and the problem went on since then. A failure is over once a backup has a new snapshot, and
+// alerted says whether a channel already accepted the alert about this run, or one about the same problem
+// in the last days, if that went on since then. A failure or interruption is over once a backup has a new snapshot, and
 // warnings are over after a backup without any. Files that were not skipped before are a new problem.
 // Alerts from after now don't count: the clock was wrong then.
 func (s *store) alerted(channel string, run, now int64) (bool, error) {
 	rows, err := s.Query(`SELECT earlier.output, latest.output FROM runs AS latest JOIN runs AS earlier USING (plan, result)
 		JOIN alert_deliveries ON alert_deliveries.run = earlier.id
-		WHERE latest.id = ? AND earlier.id <= latest.id AND channel = ? AND alert_deliveries.problem IS NULL AND at > latest.ended_at - ? AND at <= ?
-		AND NOT EXISTS (SELECT * FROM runs AS good WHERE good.plan = latest.plan AND good.id BETWEEN earlier.id AND latest.id
-			AND (good.result = 'succeeded' OR good.result = 'succeededWithWarnings' AND latest.result = 'failed'))
-		AND iif(latest.result = 'failed', earlier.problem_title = latest.problem_title AND earlier.problem_text = latest.problem_text,
-			earlier.unread >= latest.unread AND NOT EXISTS (
-				SELECT path FROM unread_files WHERE run = latest.id EXCEPT SELECT path FROM unread_files WHERE run = earlier.id))`,
+		WHERE latest.id = ?1 AND channel = ?2 AND alert_deliveries.problem IS NULL AND (earlier.id = latest.id
+			OR earlier.id < latest.id AND at > coalesce(latest.ended_at, ?4) - ?3 AND at <= ?4
+			AND NOT EXISTS (SELECT * FROM runs AS good WHERE good.plan = latest.plan AND good.id BETWEEN earlier.id AND latest.id
+				AND (good.result = 'succeeded' OR good.result = 'succeededWithWarnings' AND latest.result <> 'succeededWithWarnings'))
+			AND iif(latest.result = 'failed', earlier.problem_title = latest.problem_title AND earlier.problem_text = latest.problem_text,
+				earlier.unread >= latest.unread AND NOT EXISTS (
+					SELECT path FROM unread_files WHERE run = latest.id EXCEPT SELECT path FROM unread_files WHERE run = earlier.id)))`,
 		run, channel, int64(repeatAfter.Seconds()), now)
 	if err != nil {
 		return false, err
