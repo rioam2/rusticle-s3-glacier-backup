@@ -23,10 +23,17 @@ type standIn struct {
 	holds    map[string]string // an object in a bucket
 	missing  string            // a bucket that doesn't exist
 	requests []string
+	topic    string // where the alarms send their alerts
+	emails   []email
 }
 
+// email is what was published to the alert topic.
+type email struct{ topic, subject, text string }
+
+const alertTopic = "arn:aws:sns:eu-north-1:123456789012:rusticle-alerts"
+
 func startStandIn(t *testing.T) *standIn {
-	a := &standIn{holds: map[string]string{}}
+	a := &standIn{holds: map[string]string{}, topic: alertTopic}
 	a.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.answer(t, w, r) }))
 	t.Cleanup(a.Close)
 	return a
@@ -51,6 +58,10 @@ func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasSuffix(r.URL.Path, "/operation/DescribeAlarms") {
 		a.describeAlarms(w)
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == "/" {
+		a.publish(t, w, r)
 		return
 	}
 	var action string
@@ -143,9 +154,30 @@ func (a *standIn) describeAlarms(w http.ResponseWriter) {
 		return
 	}
 	alarm := func(name string, period, periods, threshold uint64) cbor.Value {
-		return cbor.Map{"AlarmName": cbor.String(name), "Period": cbor.Uint(period), "EvaluationPeriods": cbor.Uint(periods), "Threshold": cbor.Float64(threshold)}
+		return cbor.Map{"AlarmName": cbor.String(name), "Period": cbor.Uint(period), "EvaluationPeriods": cbor.Uint(periods), "Threshold": cbor.Float64(threshold),
+			"AlarmActions": cbor.List{cbor.String("arn:aws:sns:eu-north-1:123456789012:something-else"), cbor.String(a.topic)}}
 	}
 	w.Write(cbor.Encode(cbor.Map{"MetricAlarms": cbor.List{
 		alarm("rusticle-missed-backup", 3600, 30, 1), alarm("rusticle-mass-deletion", 86400, 1, 400),
 	}}))
+}
+
+func (a *standIn) publish(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	if !strings.Contains(r.Header.Get("Authorization"), "Credential="+backupKeyID+"/") || !strings.Contains(r.Header.Get("Authorization"), "/eu-north-1/sns/aws4_request") {
+		t.Errorf("signature = %q", r.Header.Get("Authorization"))
+	}
+	e := email{r.FormValue("TopicArn"), r.FormValue("Subject"), r.FormValue("Message")}
+	if r.FormValue("Action") != "Publish" || r.FormValue("Version") != "2010-03-31" || e.text == "" {
+		t.Errorf("request = %v", r.Form)
+	}
+	if e.subject == "" || len(e.subject) >= 100 || strings.ContainsFunc(e.subject, func(c rune) bool { return c < ' ' || c > '~' }) {
+		t.Errorf("AWS refuses the subject %q", e.subject)
+	}
+	if slices.Contains(a.refused, "Publish") || e.topic != alertTopic {
+		w.WriteHeader(403)
+		fmt.Fprint(w, `<ErrorResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/"><Error><Type>Sender</Type><Code>AuthorizationError</Code><Message>from the stand-in</Message></Error></ErrorResponse>`)
+		return
+	}
+	a.emails = append(a.emails, e)
+	fmt.Fprint(w, `<PublishResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/"><PublishResult><MessageId>1</MessageId></PublishResult></PublishResponse>`)
 }

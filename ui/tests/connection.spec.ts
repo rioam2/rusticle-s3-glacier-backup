@@ -116,7 +116,7 @@ test('settings that cannot be read say so, and keep what was read before', async
   await page.route('**/api/connection', (route) => route.abort())
   await page.goto(service.url + '/settings')
   await expect(unread).toBeFocused()
-  await expect(section).toHaveCount(0)
+  await expect(section).not.toContainText('Connected.')
   await page.unroute('**/api/connection')
   await button(page, 'Try again').click()
   await expect(section).toContainText('Connected.')
@@ -163,7 +163,7 @@ for (const colorScheme of ['dark', 'light'] as const) {
         await page.route('**/api/connection', (route) =>
           route.fulfill({ json: { settingsBlock, keyId, testedAt: readAt, problem: null, ...change } }),
         )
-        await page.goto(service.url + '/settings')
+        await page.goto(service.url + (size === 'phone' ? '/settings/connection' : '/settings'))
         await expect(page.getByText(text).first()).toBeVisible()
         await expectAccessible(page)
         if (process.env.SHOTS)

@@ -49,6 +49,13 @@ export function Banner({
   )
 }
 
+/** For a section of the settings that the service did not send. */
+export const Unread = ({ title, onRetry }: { title: string; onRetry: () => void }) => (
+  <Banner tone="danger" title={title} takeFocus actions={<Button onClick={onRetry}>Try again</Button>}>
+    Your stored backups are not affected. Check that the container is running and read its log.
+  </Banner>
+)
+
 /** Goes at the top of a form that was refused. Each error also shows at its field. */
 export function ErrorSummary({ title, errors }: { title: string; errors: { fieldId: string; message: string }[] }) {
   return (

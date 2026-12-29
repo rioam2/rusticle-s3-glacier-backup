@@ -23,6 +23,8 @@ export function duration(seconds: number) {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }
 
+export const hours = (n: number) => (n % 24 ? `${n} h` : n === 24 ? '1 day' : `${n / 24} days`)
+
 export const count = (n: number, one: string) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`
 
 /** The service's reasons are written without a capital and a full stop. */

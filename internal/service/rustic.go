@@ -158,7 +158,7 @@ func (r rustic) backup(ctx context.Context, repo rusticRepository, label string,
 		return result, nil
 	default:
 		result.problem = &attentionItem{"The backup failed",
-			"rustic, which makes the backups, ended with an error. " + storedSafe + " Its last messages are below. Correct what they name, then run the plan again."}
+			"rustic, which makes the backups, ended with an error. " + storedSafe + " Its last messages are with the run. Correct what they name, then run the plan again."}
 		return result, nil
 	}
 
@@ -276,6 +276,23 @@ func (o *output) read(from io.Reader) {
 			o.last = o.last[max(0, len(o.last)-40):]
 		}
 	}
+}
+
+// varies matches what differs each time that rustic reports the same error from S3: the answer's headers
+// with its date and IDs, and the names and sizes of new files in the repository.
+var varies = regexp.MustCompile(`headers: \{.*?\}|request_id: "[^"]*"|(\b[0-9a-f]{2}/)?\b[0-9a-f]{64}\b|- id: [0-9a-f]{8}\b|\bwritten: \d+`)
+
+// sameError compares the output of two runs from the last error with a cause on. After a failed upload,
+// that is an [ERROR], and the "error:" at the end only says that there was one. Anything unknown counts as different.
+func sameError(a, b string) bool {
+	last := func(output string) string {
+		start := strings.LastIndex(output, "\n[ERROR]")
+		if start < 0 {
+			start = max(0, strings.LastIndex(output, "\nerror:"))
+		}
+		return varies.ReplaceAllString(output[start:], "")
+	}
+	return last(a) == last(b)
 }
 
 // tail is short enough to store with the run.

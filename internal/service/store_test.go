@@ -31,6 +31,9 @@ func edit(t *testing.T, path, query string) {
 	}
 }
 
+// undoAlerts takes back the migration for alerts.
+const undoAlerts = "DROP TABLE alert_deliveries; ALTER TABLE runs DROP COLUMN alert_due; "
+
 func schemaVersion(t *testing.T, path string) (v int) {
 	t.Helper()
 	db := openDB(t, path)
@@ -60,8 +63,8 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 
 	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 6 {
-		t.Errorf("database version = %d after start, want 6", v)
+	if v := schemaVersion(t, db); v != 7 {
+		t.Errorf("database version = %d after start, want 7", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)
@@ -96,7 +99,7 @@ func TestAConnectedInstallUpgradesIntoSavingTheKit(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	edit(t, filepath.Join(dir, "rusticle.db"), "DROP TABLE queue; DROP TABLE unread_files; DROP TABLE runs; DROP TABLE plans; DROP TABLE recovery_kit; PRAGMA user_version = 3")
+	edit(t, filepath.Join(dir, "rusticle.db"), undoAlerts+"DROP TABLE queue; DROP TABLE unread_files; DROP TABLE runs; DROP TABLE plans; DROP TABLE recovery_kit; PRAGMA user_version = 3")
 	i = start(t, awsOptions(dir, aws))
 	i.send(t, "POST", "/api/session", body{"password": password})
 	if a := i.send(t, "GET", "/api/session", nil); a.State != "kit" {

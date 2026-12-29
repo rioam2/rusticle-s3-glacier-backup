@@ -54,6 +54,10 @@ func TestConnectionWithRealPolicies(t *testing.T) {
 					t.Errorf("%s = %+v, want %v", name, l, values)
 				}
 			}
+			// The alarms name the topic, and the key may publish to it.
+			if email, _ := i.testAlert(t); email != "" {
+				t.Errorf("test alert by email = %q", email)
+			}
 		})
 	}
 }

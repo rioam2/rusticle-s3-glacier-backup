@@ -1,0 +1,26 @@
+[INFO] using config /config/rustic-DEEP_ARCHIVE.toml
+[INFO] repository opendal:s3:rusticle-123456789012-deep-cold#opendal:s3:rusticle-123456789012-deep-hot: password is correct.
+[INFO] using cache at /config/cache/0df724defef74c32d1c08a99156a9ba1e9027749f6e94ea9415b2936ac5d1cb8
+[INFO] using parents ae75dc03
+[INFO] starting to backup ["/source/photos"] ...
+[WARN] service=s3 name=rusticle-123456789012-deep-cold path=data/6b/6be608b97064c1ff5e07d6cf4e1344f770e0a1ad49a746023da532daf6e6b548 written=80364: write close failed PermissionDenied (persistent) at write, context: { service_operation: PutObject, uri: https://s3.eu-north-1.amazonaws.com/rusticle-123456789012-deep-cold/data/6b/6be608b97064c1ff5e07d6cf4e1344f770e0a1ad49a746023da532daf6e6b548, response: Parts { status: 403, version: HTTP/1.1, headers: {"x-amz-request-id": "WGSWKLWVYGY16TTA", "x-amz-id-2": "HtiF9yv1eHSQOhdGUDWyN7lpTb35v3CDCkLSU7OWNmKZRX8S6ACEX7nTPHgpPLdqwYQ1ePI9kPd=", "content-type": "application/xml", "date": "Fri, 01 Jan 2027 11:12:13 GMT", "server": "AmazonS3", "content-length": "427"} }, service: s3, path: data/6b/6be608b97064c1ff5e07d6cf4e1344f770e0a1ad49a746023da532daf6e6b548, written: 80364 } => S3Error { code: "InvalidAccessKeyId", message: "The AWS Access Key Id you provided does not exist in our records.", resource: "/rusticle-123456789012-deep-cold/data/6b/6be608b97064c1ff5e07d6cf4e1344f770e0a1ad49a746023da532daf6e6b548", request_id: "WGSWKLWVYGY16TTA" }
+[ERROR] error backing up /source/photos: `rustic_core` experienced an error related to `the backend`.
+
+Message:
+Writing file `data/6b/6be608b97064c1ff5e07d6cf4e1344f770e0a1ad49a746023da532daf6e6b548` failed in the backend. Please check if the given path is correct.
+
+
+Some additional details ...
+
+Context:
+- type: Pack
+- id: 6be608b9
+
+Caused by:
+PermissionDenied (persistent) at write, context: { service_operation: PutObject, uri: https://s3.eu-north-1.amazonaws.com/rusticle-123456789012-deep-cold/data/6b/6be608b97064c1ff5e07d6cf4e1344f770e0a1ad49a746023da532daf6e6b548, response: Parts { status: 403, version: HTTP/1.1, headers: {"x-amz-request-id": "WGSWKLWVYGY16TTA", "x-amz-id-2": "HtiF9yv1eHSQOhdGUDWyN7lpTb35v3CDCkLSU7OWNmKZRX8S6ACEX7nTPHgpPLdqwYQ1ePI9kPd=", "content-type": "application/xml", "date": "Fri, 01 Jan 2027 11:12:13 GMT", "server": "AmazonS3", "content-length": "427"} }, service: s3, path: data/6b/6be608b97064c1ff5e07d6cf4e1344f770e0a1ad49a746023da532daf6e6b548, written: 80364 } => S3Error { code: "InvalidAccessKeyId", message: "The AWS Access Key Id you provided does not exist in our records.", resource: "/rusticle-123456789012-deep-cold/data/6b/6be608b97064c1ff5e07d6cf4e1344f770e0a1ad49a746023da532daf6e6b548", request_id: "WGSWKLWVYGY16TTA" }
+
+
+Backtrace:
+disabled backtrace (set 'RUST_BACKTRACE="1"' environment variable to enable)
+
+[0m[0m[1m[31merror:[0m Not all snapshots were generated successfully!

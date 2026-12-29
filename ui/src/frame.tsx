@@ -1,4 +1,4 @@
-import type { ComponentChildren } from 'preact'
+import { Fragment, type ComponentChildren } from 'preact'
 import { useId, useRef, useState } from 'preact/hooks'
 import { Button } from './controls'
 import { Progress } from './data'
@@ -203,6 +203,26 @@ export function Tabs({ label, items, current }: { label: string; items: Section[
     </nav>
   )
 }
+
+/** The way to this page. here is the page itself, unless its heading follows. */
+export const Crumbs = ({ trail, here }: { trail: { name: string; href: string }[]; here?: string }) => (
+  <nav aria-label="Breadcrumb" class="-mb-2 flex flex-wrap items-center gap-x-2">
+    {trail.map(({ name, href }) => (
+      <Fragment key={href}>
+        <a
+          class="inline-flex min-h-touch items-center wrap-anywhere text-muted underline underline-offset-3"
+          href={href}
+        >
+          {name}
+        </a>
+        <span class="text-muted" aria-hidden="true">
+          /
+        </span>
+      </Fragment>
+    ))}
+    {here && <span class="wrap-anywhere">{here}</span>}
+  </nav>
+)
 
 // The browser closes popovers with Escape or a click elsewhere, and returns focus to the button.
 

@@ -187,6 +187,54 @@ export function useConnectionTest(path: string, onSessionEnd: () => void) {
   return { test, run: mutate, clear: reset }
 }
 
+/** What a channel answered to the latest alerts. Failures count from the last one it accepted. */
+export type AlertChannel = {
+  acceptedAt: number | null
+  failures: number
+  lastFailure: { run: number; plan: string; result: Run['result']; at: number; problem: string } | null
+}
+/** webhook is null without one. Its address is never sent here. */
+type Alerts = { install: string; email: AlertChannel; webhook: AlertChannel | null }
+
+export const alertsKey = ['alerts']
+export const useAlerts = () =>
+  useQuery({ queryKey: alertsKey, queryFn: () => read<Alerts>('/api/alerts').then((a) => a!) })
+
+/** Saves the webhook's address, or removes it with null. The answer is why the service refused, if it did. */
+export function useSaveWebhook(onSessionEnd: () => void) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (address: string | null): Promise<string | undefined> => {
+      const res = await fetch('/api/alerts/webhook', {
+        ...(address === null ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ address }) }),
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (res.status === 401) return onSessionEnd() as undefined
+      if (res.status === 400) return sentence((await res.json()).error)
+      if (!res.ok) throw new Error(`save the webhook: ${res.status}`)
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: alertsKey }),
+  })
+}
+
+/** Sends a test alert. The answer says why each channel did not accept it and what to do, with an empty text for one that did. */
+export function useTestAlert(onSessionEnd: () => void) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (): Promise<{ email?: string; webhook?: string }> => {
+      // The service gives AWS 30 seconds.
+      const res = await fetch('/api/alerts/test', { method: 'POST', signal: AbortSignal.timeout(40_000) })
+      if (res.status === 401) {
+        onSessionEnd()
+        return {}
+      }
+      if (!res.ok) throw new Error(`test alert: ${res.status}`)
+      return res.json()
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: alertsKey }),
+  })
+}
+
 /** onStale asks the service again how far setup is. */
 export const useRepositoryPassword = (onStale: () => void) =>
   useQuery({

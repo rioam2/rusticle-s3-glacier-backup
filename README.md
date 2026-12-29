@@ -1,6 +1,6 @@
 # Rusticle
 
-Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: you can set an admin password, connect it to AWS, save a recovery kit, and create plans that back up on their own schedules. It can't restore from its own pages yet; the recovery kit explains how to restore with rustic. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
+Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: you can set an admin password, connect it to AWS, save a recovery kit, create plans that back up on their own schedules, and get alerts when a backup goes wrong. It can't restore from its own pages yet; the recovery kit explains how to restore with rustic. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
 
 Rusticle is an independent project. It is not affiliated with, or endorsed by, the rustic project.
 
@@ -66,6 +66,34 @@ Setup generates the repository password, which encrypts your backups, and ends o
 **Don't keep the kit or your AWS login only on the NAS.** That includes a password manager that runs on the NAS. Anyone who has the kit and an AWS key that can read your data can restore everything, so keep it private too.
 
 To download it again, open Settings and enter the admin password.
+
+### Alerts from Rusticle
+
+Rusticle sends an alert when a backup fails or ends with warnings. Alerts go to the same AWS email as [those from AWS](#alerts-from-aws), and to a webhook if you enter one under Settings, Alerts. Send a test alert there before you need one. It says whether AWS and the webhook accepted it, which doesn't prove that it arrived.
+
+- **An alert about the same problem of the same plan is sent again after 3 days at the earliest.** Another error, or a file that wasn't skipped before, is a new problem and is sent at once. So is a failure after a backup that worked, and warnings after a backup without any.
+- An alert that isn't accepted isn't sent again. The next run with the same problem tries again. Until an alert is accepted, the failure shows under the bell and in the settings. Backups never wait for alerts.
+- Alerts name the install by the container's host name, which is `hostname` in [compose.yaml](compose.yaml).
+- Besides AWS, Rusticle contacts only the webhook. It sends no telemetry.
+
+The webhook gets a `POST` request with this JSON body, and accepts it by answering with any status from 200 to 299 within 10 seconds:
+
+```json
+{
+  "event": "run",
+  "install": "rusticle",
+  "time": "2026-12-19T02:53:10Z",
+  "plan": "Photos",
+  "run": 42,
+  "result": "failed",
+  "title": "The backup failed",
+  "text": "rustic, which makes the backups, ended with an error. Your stored backups are not affected. …"
+}
+```
+
+`time` is in UTC. `result` is `failed` or `succeededWithWarnings`. A test alert has the `event` `test`, and no `plan`, `run` or `result`. Later versions may add fields and events.
+
+The address can be on your home network, and can start with `http://`. Use `https://` for anything outside it, with a certificate that public authorities trust. Rusticle doesn't follow redirects. Because such addresses often contain a password, it stores the address encrypted and never shows or logs it.
 
 ### The encryption key
 

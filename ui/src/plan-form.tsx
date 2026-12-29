@@ -3,6 +3,7 @@ import { Actions, Button, FolderPicker, Select, StorageClassChoice, TextField } 
 import { Details, Panel } from './data'
 import { Banner, ErrorSummary } from './feedback'
 import { sentence, size } from './format'
+import { Crumbs } from './frame'
 import {
   beforeFirstUpload,
   classFacts,
@@ -12,7 +13,7 @@ import {
   type PlanSettings,
   type Sources,
 } from './plan-data'
-import { Columns, Crumbs, HowToMount, LargeFirstUpload, NotFound, NotRead, Section, type PageProps } from './plans'
+import { Columns, HowToMount, LargeFirstUpload, NotFound, NotRead, plansCrumb, Section, type PageProps } from './plans'
 import { usePlans, useSavePlan, useSources, useSourceSize } from './queries'
 import { chosenTime, days, firstRun, nightly, zoneNote } from './schedule'
 import { NoAnswer } from './sign-in'
@@ -178,7 +179,10 @@ function Form({
         </aside>
       }
     >
-      <Crumbs plan={plan} here={plan ? 'Edit' : 'Create a plan'} />
+      <Crumbs
+        trail={[plansCrumb, ...(plan ? [{ name: plan.name, href: `/plans/${plan.id}` }] : [])]}
+        here={plan ? 'Edit' : 'Create a plan'}
+      />
       <h1 class="wrap-anywhere">{plan ? `Edit ${plan.name}` : 'Create a plan'}</h1>
       <p class="type-lead text-muted">
         {plan

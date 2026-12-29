@@ -36,6 +36,7 @@ type Options struct {
 	KeyFile        string // holds the encryption key; if empty, Rusticle makes one in ConfigDir
 	TrustedProxies Proxies
 	AWSEndpoint    string // a stand-in for AWS in tests; if empty, the real one
+	Install        string // what alerts call this install
 	Now            func() time.Time
 	Log            *log.Logger
 }
@@ -49,12 +50,14 @@ type Service struct {
 	proxies       Proxies
 	awsEndpoint   string
 	sourceDir     string
+	install       string
 	rustic        rustic
 	attempts      attempts
 	sessions      sessions
 	db            *store
 	vault         *vault
 	scanning      chan struct{} // holds one scan of folder sizes
+	alertDue      chan struct{} // says that an alert was added to the database
 	ln            net.Listener
 	http          *http.Server
 
@@ -94,11 +97,12 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	// Some builds print "rustic 0.12.0" and others "rustic v0.12.0".
 	version := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(out)), "rustic "), "v")
 	s := &Service{
-		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint, sourceDir: o.SourceDir,
+		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint, sourceDir: o.SourceDir, install: o.Install,
 		rustic:   rustic{program, configDir, o.AWSEndpoint},
 		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
 		sessions: sessions{now: o.Now, lastUsed: map[string]time.Time{}},
 		scanning: make(chan struct{}, 1),
+		alertDue: make(chan struct{}, 1),
 	}
 	if s.db, err = openStore(o.ConfigDir); err != nil {
 		return nil, err
@@ -144,6 +148,10 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	signedIn.HandleFunc("PUT /api/plans/{id}", s.editPlan)
 	signedIn.HandleFunc("POST /api/plans/{id}/runs", s.startRun)
 	signedIn.HandleFunc("GET /api/runs/{id}", s.run)
+	signedIn.HandleFunc("GET /api/alerts", s.alerts)
+	signedIn.HandleFunc("POST /api/alerts/test", s.testAlert)
+	signedIn.HandleFunc("PUT /api/alerts/webhook", s.setWebhook)
+	signedIn.HandleFunc("DELETE /api/alerts/webhook", s.removeWebhook)
 	mux := http.NewServeMux()
 	mux.Handle("/api/", s.signedInOnly(signedIn))
 	mux.HandleFunc("GET /api/health", s.health)
@@ -153,7 +161,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	mux.HandleFunc("POST /api/setup/code", s.checkCode)
 	mux.HandleFunc("POST /api/setup", s.setup)
 	mux.Handle("/", http.FileServerFS(web))
-	for _, page := range []string{"/settings", "/plans", "/plans/{page...}", "/runs/{id}"} {
+	for _, page := range []string{"/settings", "/settings/{section}", "/plans", "/plans/{page...}", "/runs/{id}"} {
 		mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, web, "index.html") })
 	}
 	mux.Handle("GET /assets/", cacheForever(http.FileServerFS(web)))
@@ -165,6 +173,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 		}
 	}()
 	s.runs.Go(s.followSchedules)
+	s.runs.Go(s.followAlerts)
 	return s, nil
 }
 
@@ -235,6 +244,7 @@ func (s *Service) state() map[string]any {
 	if title, problem := s.vault.exposure(); problem != "" {
 		attention = append(attention, attentionItem{title, problem})
 	}
+	attention = append(attention, s.alertFailures()...)
 	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now(), "attention": attention, "running": []runningItem{}, "queued": []int64{}, "lastEnded": 0}
 	if running, queued, lastEnded, err := s.db.runState(); err == nil {
 		body["running"], body["queued"], body["lastEnded"] = running, queued, lastEnded

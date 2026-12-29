@@ -1,0 +1,26 @@
+[INFO] using config /config/rustic-DEEP_ARCHIVE.toml
+[INFO] repository opendal:s3:rusticle-123456789012-deep-cold#opendal:s3:rusticle-123456789012-deep-hot: password is correct.
+[INFO] using cache at /config/cache/0df724defef74c32d1c08a99156a9ba1e9027749f6e94ea9415b2936ac5d1cb8
+[INFO] using parents ae75dc03
+[INFO] starting to backup ["/source/photos"] ...
+[WARN] service=s3 name=rusticle-123456789012-deep-cold path=data/2e/2e2ad460b93c5c98eb969203d479d3c9f6e1fcccf120de5979347ccc32f0ef41 written=40200: write close failed PermissionDenied (persistent) at write, context: { service_operation: PutObject, uri: https://s3.eu-north-1.amazonaws.com/rusticle-123456789012-deep-cold/data/2e/2e2ad460b93c5c98eb969203d479d3c9f6e1fcccf120de5979347ccc32f0ef41, response: Parts { status: 403, version: HTTP/1.1, headers: {"x-amz-request-id": "L6LDC7Y1M7Y712PE", "x-amz-id-2": "+nasXDzMBdpZl40fU7elAGajaPBxzzMja8e2CkNPuxv8lUCJqbrQdrCYxTeD0sm29utXXD6cu2P=", "content-type": "application/xml", "date": "Fri, 01 Jan 2027 11:12:13 GMT", "server": "AmazonS3", "content-length": "369"} }, service: s3, path: data/2e/2e2ad460b93c5c98eb969203d479d3c9f6e1fcccf120de5979347ccc32f0ef41, written: 40200 } => S3Error { code: "AccessDenied", message: "Access Denied", resource: "/rusticle-123456789012-deep-cold/data/2e/2e2ad460b93c5c98eb969203d479d3c9f6e1fcccf120de5979347ccc32f0ef41", request_id: "L6LDC7Y1M7Y712PE" }
+[ERROR] error backing up /source/photos: `rustic_core` experienced an error related to `the backend`.
+
+Message:
+Writing file `data/2e/2e2ad460b93c5c98eb969203d479d3c9f6e1fcccf120de5979347ccc32f0ef41` failed in the backend. Please check if the given path is correct.
+
+
+Some additional details ...
+
+Context:
+- type: Pack
+- id: 2e2ad460
+
+Caused by:
+PermissionDenied (persistent) at write, context: { service_operation: PutObject, uri: https://s3.eu-north-1.amazonaws.com/rusticle-123456789012-deep-cold/data/2e/2e2ad460b93c5c98eb969203d479d3c9f6e1fcccf120de5979347ccc32f0ef41, response: Parts { status: 403, version: HTTP/1.1, headers: {"x-amz-request-id": "L6LDC7Y1M7Y712PE", "x-amz-id-2": "+nasXDzMBdpZl40fU7elAGajaPBxzzMja8e2CkNPuxv8lUCJqbrQdrCYxTeD0sm29utXXD6cu2P=", "content-type": "application/xml", "date": "Fri, 01 Jan 2027 11:12:13 GMT", "server": "AmazonS3", "content-length": "369"} }, service: s3, path: data/2e/2e2ad460b93c5c98eb969203d479d3c9f6e1fcccf120de5979347ccc32f0ef41, written: 40200 } => S3Error { code: "AccessDenied", message: "Access Denied", resource: "/rusticle-123456789012-deep-cold/data/2e/2e2ad460b93c5c98eb969203d479d3c9f6e1fcccf120de5979347ccc32f0ef41", request_id: "L6LDC7Y1M7Y712PE" }
+
+
+Backtrace:
+disabled backtrace (set 'RUST_BACKTRACE="1"' environment variable to enable)
+
+[0m[0m[1m[31merror:[0m Not all snapshots were generated successfully!

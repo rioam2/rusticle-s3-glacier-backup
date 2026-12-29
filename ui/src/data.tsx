@@ -7,6 +7,14 @@ export function Panel({ children }: { children: ComponentChildren }) {
   return <div class="rounded-control border border-line bg-surface p-5">{children}</div>
 }
 
+/** One part of a section, ruled off from the one above. */
+export const Part = ({ title, children }: { title: string; children: ComponentChildren }) => (
+  <div class="mt-5 border-t border-line pt-4">
+    <h3 class="type-button mb-2">{title}</h3>
+    {children}
+  </div>
+)
+
 /** One plan, run or snapshot in a ruled list. margin is the note in the left column. */
 export function LedgerEntry({
   margin,

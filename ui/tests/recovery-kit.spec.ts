@@ -206,7 +206,7 @@ for (const colorScheme of ['dark', 'light'] as const) {
         if (process.env.SHOTS)
           await page.screenshot({ path: join(process.env.SHOTS, `${size}-${colorScheme}-${name}.png`) })
       }
-      await page.goto(service.url + '/settings')
+      await page.goto(service.url + (size === 'phone' ? '/settings/recovery-kit' : '/settings'))
       await button(page, 'Download the recovery kit').click()
       const typed = page.getByLabel('Admin password', { exact: true })
       await expect(typed).toBeVisible()

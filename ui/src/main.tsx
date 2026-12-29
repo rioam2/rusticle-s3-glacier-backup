@@ -9,7 +9,7 @@ import { duration } from './format'
 import { useLive } from './live'
 import { PlanForm } from './plan-form'
 import { PlanPage, Plans, RunPage } from './plans'
-import { runsKey } from './queries'
+import { alertsKey, runsKey } from './queries'
 import { getSession, type Session } from './session'
 import { Settings } from './settings'
 import { Setup } from './setup'
@@ -54,11 +54,15 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
   const ended = useCallback(() => onSessionEnd({ state: 'signedOut', ended: 'unknown' }), [onSessionEnd])
   const { state, lostAt } = useLive(onSessionEnd)
   const queryClient = useQueryClient()
-  // Live updates say that a run started, ended or waits. The pages then read it again.
+  // Live updates say that a run started, ended or waits, or that an alert failed. The pages then read it again.
   const runs = state && [state.lastEnded, ...state.running.map((r) => r.id), 'queued', ...state.queued].join()
+  const attention = state?.attention.map((a) => a.text).join()
   useEffect(() => {
     if (runs) queryClient.invalidateQueries({ queryKey: runsKey })
   }, [queryClient, runs])
+  useEffect(() => {
+    if (runs) queryClient.invalidateQueries({ queryKey: alertsKey })
+  }, [queryClient, runs, attention])
   const problem =
     state?.status === 'unhealthy'
       ? {
@@ -85,10 +89,7 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
       <div class="flex flex-col gap-4">
         {signOutError}
         {section === 'settings' ? (
-          <>
-            <h1>Settings</h1>
-            <Settings onSessionEnd={ended} />
-          </>
+          <Settings section={id} onSessionEnd={ended} />
         ) : section === 'runs' ? (
           <RunPage id={Number(id)} now={state?.time} onSessionEnd={ended} />
         ) : section === 'plans' && !id ? (

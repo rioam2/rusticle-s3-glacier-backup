@@ -29,7 +29,7 @@ func TestPlansFromBeforeSchedulesBecomeNightly(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	edit(t, filepath.Join(dir, "rusticle.db"), `DROP TRIGGER keep_running_plans; DROP TRIGGER deleted_plans_leave_queue; DROP TABLE queue;
+	edit(t, filepath.Join(dir, "rusticle.db"), undoAlerts+`DROP TRIGGER keep_running_plans; DROP TRIGGER deleted_plans_leave_queue; DROP TABLE queue;
 		ALTER TABLE plans DROP COLUMN schedule_day; ALTER TABLE plans DROP COLUMN schedule_time; ALTER TABLE plans DROP COLUMN enabled;
 		ALTER TABLE runs DROP COLUMN queued_at;
 		PRAGMA user_version = 5`)
