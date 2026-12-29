@@ -65,7 +65,7 @@ func (s *Service) run(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	found[0].StalledSince = s.stalledSince(id)
+	s.addStall(&found[0])
 	writeJSON(w, http.StatusOK, found[0])
 }
 

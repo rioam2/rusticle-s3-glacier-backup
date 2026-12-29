@@ -170,7 +170,7 @@ func (s *Service) history(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for n := range runs {
-		runs[n].StalledSince = s.stalledSince(runs[n].ID)
+		s.addStall(&runs[n])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs, "total": total})
 }

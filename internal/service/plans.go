@@ -113,7 +113,7 @@ func (s *Service) plans(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(plans[n].Runs) > 0 {
-			plans[n].Runs[0].StalledSince = s.stalledSince(plans[n].Runs[0].ID)
+			s.addStall(&plans[n].Runs[0])
 		}
 		if plans[n].Enabled {
 			plans[n].NextRunAt = new(plans[n].Schedule.next(s.now()))

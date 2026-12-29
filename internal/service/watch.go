@@ -182,6 +182,13 @@ func (s *Service) checkProgress() {
 	}
 }
 
+// addStall says since when a run is stalled. One that ended is not, although it stays active for a moment.
+func (s *Service) addStall(r *run) {
+	if r.Result == "running" {
+		r.StalledSince = s.stalledSince(r.ID)
+	}
+}
+
 // stalledSince is when a run last made progress, or nil if it is not stalled.
 func (s *Service) stalledSince(run int64) *int64 {
 	s.watch.Lock()
