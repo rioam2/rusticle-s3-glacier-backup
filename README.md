@@ -2,6 +2,9 @@
 
 Rusticle will back up a NAS to AWS Glacier storage classes and restore from them, using [rustic](https://rustic.cli.rs) underneath. It is at an early stage: you can set an admin password, connect it to AWS, save a recovery kit, create plans that back up on their own schedules, and get alerts when a backup goes wrong. It can't restore from its own pages yet; the recovery kit explains how to restore with rustic. The [design](docs/specs/2026-12-19-rusticle-design.md) describes what it will do.
 
+> [!WARNING]
+> **Rusticle isn't proven on real AWS yet, so keep another copy of your data.** Backups and the restore steps are tested against a local server that stands in for AWS, which [can't prove everything](docs/research/s3-test-server.md#what-the-test-server-cant-prove). The checks on real AWS, such as restoring from each storage class, are still open in [issue #49](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/49).
+
 Rusticle is an independent project. It is not affiliated with, or endorsed by, the rustic project.
 
 ## Run it
