@@ -1,5 +1,5 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/preact-query'
-import { useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import type { CheckItem } from './data'
 import { sentence } from './format'
 import type { Plan, PlanAnswer, PlanSettings, Run, Sources } from './plan-data'
@@ -208,15 +208,18 @@ export type Test = Partial<Update> & {
   refusal?: { field: 'settingsBlock' | 'keyId' | 'secretKey'; error: string }
 }
 
-/** Runs a connection test, which the service reports on check by check. */
+/** Runs a connection test, which the service reports on check by check. It stops, and saves nothing, when its component goes away. */
 export function useConnectionTest(path: string, onSessionEnd: () => void) {
   const queryClient = useQueryClient()
   const [progress, setProgress] = useState<Test>({})
+  const requestRef = useRef<AbortController>(null)
+  useEffect(() => () => requestRef.current?.abort(), [])
   const { data, isPending, isError, mutate, reset } = useMutation({
     mutationFn: async (body: Record<string, string>): Promise<Test> => {
       let last: Test = {}
       setProgress(last)
-      const res = await fetch(path, { method: 'POST', body: JSON.stringify(body) })
+      const { signal } = (requestRef.current = new AbortController())
+      const res = await fetch(path, { method: 'POST', body: JSON.stringify(body), signal })
       if (res.status === 401 || res.status === 409) {
         onSessionEnd() // or setup was finished in another tab
         return {}

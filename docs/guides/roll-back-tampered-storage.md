@@ -84,7 +84,7 @@ Files it hides count as deletions, so the mass-deletion alarm may send another e
 
 ## 5. Replace the key
 
-Unblock the user, create a new backup key and enter it in Rusticle:
+Unblock the user and create a new backup key. Then enter it in Rusticle's settings, under "Replace the backup key":
 
 ```sh replace
 aws iam delete-user-policy --user-name rusticle-backup --policy-name rusticle-blocked

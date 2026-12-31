@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'preact/hooks'
 import { Actions, Button, Checkbox, TextField } from './controls'
 import { Details, Panel } from './data'
-import { Banner, Dialog } from './feedback'
-import { Icon } from './icons'
+import { Banner, Dialog, Done } from './feedback'
 import { useRepositoryPassword } from './queries'
 import { saveFile } from './save-file'
 import { useAttempts } from './session'
@@ -25,13 +24,6 @@ async function copy(text: string) {
   focused?.focus()
   if (!copied) throw new Error('copy: refused')
 }
-
-const Done = ({ children }: { children: string }) => (
-  <span class="inline-flex items-center gap-1.5 text-ok">
-    <Icon name="check" />
-    {children}
-  </span>
-)
 
 /** The step of setup that shows the repository password. onStale asks the service again how far setup is. */
 export function KitForm({
