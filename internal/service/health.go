@@ -202,6 +202,11 @@ type told struct {
 
 // tellConcerns sends an alert about each new concern, and forgets those that are over.
 func (s *Service) tellConcerns() error {
+	// A schedule from after now is from when the clock was wrong, so its plan would not be late for as long.
+	now := s.now()
+	if _, err := s.db.Exec("UPDATE plans SET scheduled_at = ? WHERE scheduled_at > ?", now.Unix(), now.Add(lateGrace).Unix()); err != nil {
+		return err
+	}
 	concerns, err := s.concerns()
 	if err != nil {
 		return err

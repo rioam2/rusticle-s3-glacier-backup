@@ -247,6 +247,23 @@ func TestWhatCountsAsLate(t *testing.T) {
 			i.settle(t, 1)
 			i.wantHealth(t, "corrected", "late")
 		},
+		"a schedule from a clock that was wrong counts from when that is corrected": func(t *testing.T, c *clock, n *nightlyInstall, i *instance) {
+			i.advance(t, c, 5*365*day)
+			i.settle(t, 1)
+			i.edit(t, 1, map[string]any{"schedule": schedule{nil, "02:30"}})
+			n.unmount("A")
+			i.advance(t, c, -5*365*day)
+			i.settle(t, 1)
+			time.Sleep(1500 * time.Millisecond)
+			n.hook.wantLate(t, "corrected")
+			i.advance(t, c, toLate-time.Minute)
+			i.settle(t, 1)
+			time.Sleep(1500 * time.Millisecond)
+			n.hook.wantLate(t, "a minute early")
+			i.advance(t, c, 2*time.Minute)
+			i.wantHealth(t, "in time", "late")
+			n.hook.wantLate(t, "in time", "A")
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
