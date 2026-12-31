@@ -269,12 +269,24 @@ type attentionItem struct {
 	Text  string `json:"text"`
 }
 
+// bellItem is under the bell. Plan is the one to open, or 0.
+type bellItem struct {
+	attentionItem
+	Plan int64 `json:"plan"`
+}
+
 func (s *Service) state() map[string]any {
-	attention := []attentionItem{}
-	if title, problem := s.vault.exposure(); problem != "" {
-		attention = append(attention, attentionItem{title, problem})
+	attention := []bellItem{}
+	concerns, _ := s.concerns() // if they can't be read, the check below says so
+	for _, c := range concerns {
+		attention = append(attention, bellItem{c.attentionItem, c.plan})
 	}
-	attention = append(attention, s.alertFailures()...)
+	if title, problem := s.vault.exposure(); problem != "" {
+		attention = append(attention, bellItem{attentionItem{title, problem}, 0})
+	}
+	for _, a := range s.alertFailures() {
+		attention = append(attention, bellItem{a, 0})
+	}
 	body := map[string]any{"status": "ok", "rustic": s.rusticVersion, "time": s.now(), "attention": attention, "running": []runningItem{}, "queued": []int64{}, "lastEnded": 0}
 	if running, queued, lastEnded, err := s.db.runState(); err == nil {
 		for n, r := range running {

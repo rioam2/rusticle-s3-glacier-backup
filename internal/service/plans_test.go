@@ -36,6 +36,7 @@ type plan struct {
 
 	LastSnapshotAt *int64 `json:"lastSnapshotAt,omitempty"`
 	Drop           *int64 `json:"drop,omitempty"`
+	Health         string `json:"health,omitempty"`
 }
 
 // schedule repeats weekly on a day, where 0 is Sunday, or every night without one.

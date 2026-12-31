@@ -32,8 +32,11 @@ func edit(t *testing.T, path, query string) {
 	}
 }
 
-// undoMissing takes back the migration for missing files.
-const undoMissing = "ALTER TABLE queue DROP COLUMN allow_empty; ALTER TABLE runs DROP COLUMN found_empty; ALTER TABLE runs DROP COLUMN size; " +
+// undoLate takes back the migration for late plans, and later ones.
+const undoLate = "DROP TABLE told; ALTER TABLE plans DROP COLUMN scheduled_at; "
+
+// undoMissing takes back the migration for missing files, and later ones.
+const undoMissing = undoLate + "ALTER TABLE queue DROP COLUMN allow_empty; ALTER TABLE runs DROP COLUMN found_empty; ALTER TABLE runs DROP COLUMN size; " +
 	"ALTER TABLE runs DROP COLUMN drop_confirmed_at; ALTER TABLE runs DROP COLUMN dropped; "
 
 // undoCancelling takes back the migrations for cancelled runs and the upload limit, and later ones.
@@ -75,8 +78,8 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 
 	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 11 {
-		t.Errorf("database version = %d after start, want 11", v)
+	if v := schemaVersion(t, db); v != 12 {
+		t.Errorf("database version = %d after start, want 12", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)

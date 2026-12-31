@@ -62,7 +62,7 @@ func (r *resend) countTry(now time.Time) (giveUp bool) {
 
 // alert is the JSON body that the webhook gets. README.md documents it.
 type alert struct {
-	Event   string    `json:"event"` // run, stalled, database or test
+	Event   string    `json:"event"` // run, stalled, late, database or test
 	Install string    `json:"install"`
 	Time    time.Time `json:"time"`
 	Plan    string    `json:"plan,omitempty"`
@@ -71,6 +71,7 @@ type alert struct {
 	Title   string    `json:"title"`
 	Text    string    `json:"text"`
 	over    bool      // the problem ended before everyone was told
+	plan    int64     // unless the database knows it from the run
 }
 
 func utc(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
@@ -85,6 +86,12 @@ func (a alert) email() (subject, text string) {
 			subject = "Rusticle: a stalled backup is over"
 		}
 		text += fmt.Sprintf("Plan: %s\nRun: %d\n", a.Plan, a.Run)
+	case "late":
+		subject = "Rusticle: a backup is late"
+		if a.over {
+			subject = "Rusticle: a backup is no longer late"
+		}
+		text += fmt.Sprintf("Plan: %s\n", a.Plan)
 	case "database":
 		subject = "Rusticle: the database can't be written"
 		if a.over {
@@ -160,10 +167,24 @@ func (s *Service) sendNotices() (waiting bool) {
 		}
 		s.watch.Lock()
 		n.problems = problems
-		if n.answered(problems, now) {
-			s.notices = slices.DeleteFunc(s.notices, func(other *notice) bool { return other == n })
-		}
+		done := n.answered(problems, now)
 		s.watch.Unlock()
+		if n.lasting() {
+			if done { // or it was tried for long enough
+				for channel := range problems {
+					n.accepted[channel] = true
+				}
+			}
+			if err := s.db.saveTold(n.Event, n.plan, n.accepted); err != nil {
+				s.noteDatabase(err)
+				done = false // otherwise it would be sent again
+			}
+		}
+		if done {
+			s.watch.Lock()
+			s.notices = slices.DeleteFunc(s.notices, func(other *notice) bool { return other == n })
+			s.watch.Unlock()
+		}
 	}
 	s.watch.Lock()
 	defer s.watch.Unlock()
@@ -503,7 +524,7 @@ func (s *store) saveWebhook(v *vault, address string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec("DELETE FROM alert_deliveries WHERE channel = 'webhook'"); err != nil {
+	if _, err := tx.Exec("DELETE FROM alert_deliveries WHERE channel = 'webhook'; DELETE FROM told WHERE channel = 'webhook'"); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM secrets WHERE name = ?", webhookSecret); err != nil {
