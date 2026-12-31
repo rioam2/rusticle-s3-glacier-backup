@@ -134,11 +134,15 @@ test('setup finished during a connection test leads to the overview', async ({ p
   await page.getByLabel('Settings block').fill(settingsBlock)
   await page.getByLabel('Backup key ID').fill(keyId)
   await page.getByLabel('Backup secret key', { exact: true }).fill(secretKey)
-  await page.route('**/api/connection', async (route) => {
-    await service.confirmKit(page)
-    const body = 'data: {"error":"the recovery kit is already confirmed"}\n\n' // as the service's own test expects
-    await route.fulfill({ contentType: 'text/event-stream', body })
-  })
+  await page.route(
+    '**/api/connection',
+    async (route) => {
+      await service.confirmKit(page)
+      const body = 'data: {"error":"the recovery kit is already confirmed"}\n\n' // as the service's own test expects
+      await route.fulfill({ contentType: 'text/event-stream', body })
+    },
+    { times: 1 },
+  ) // the overview reads the connection later
   await button(page, 'Test connection').click()
   await expect(heading(page)).toHaveText('Nothing is backed up yet')
 })

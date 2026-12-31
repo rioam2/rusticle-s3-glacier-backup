@@ -578,6 +578,8 @@ func TestTheAlarmMattersFromTheFirstGoodBackupUntilItIsOnAndConfirmed(t *testing
 	n.aws.set(func() { n.aws.alarmOff, n.aws.firing, n.aws.confirmed, n.aws.pending = false, false, 1, 0 })
 	i.advance(t, c, day)
 	waitFor(t, "the daily check", func() bool { return about("a day later") == nil })
+	i.advance(t, c, time.Minute)
+	time.Sleep(1500 * time.Millisecond) // for the schedule to see that it is over
 	n.aws.set(func() { n.aws.alarmOff = true })
 	i.advance(t, c, day)
 	waitFor(t, "the next daily check", func() bool { return len(about("two days later")) == 1 })
