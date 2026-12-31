@@ -14,14 +14,15 @@ import (
 
 func openDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	// A service that runs may be writing.
+	db, err := sql.Open("sqlite", path+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return db
 }
 
-// edit changes a database file while no service uses it.
+// edit changes a database file.
 func edit(t *testing.T, path, query string) {
 	t.Helper()
 	db := openDB(t, path)

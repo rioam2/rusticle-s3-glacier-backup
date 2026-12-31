@@ -217,7 +217,7 @@ func TestAPlanCannotBeDeletedWhileItRuns(t *testing.T) {
 	release := l.hold(t)
 	defer release()
 	id := i.startRun(t, 1)
-	db := openDB(t, filepath.Join(dir, "rusticle.db")+"?_busy_timeout=5000")
+	db := openDB(t, filepath.Join(dir, "rusticle.db"))
 	defer db.Close()
 	if _, err := db.Exec("DELETE FROM plans"); err == nil || !strings.Contains(err.Error(), "while it is running") {
 		t.Errorf("delete a running plan = %v", err)
@@ -463,7 +463,7 @@ func TestADeletedPlanLeavesTheQueue(t *testing.T) {
 	defer release()
 	i.startRun(t, 1)
 	i.queue(t, 2)
-	db := openDB(t, filepath.Join(dir, "rusticle.db")+"?_busy_timeout=5000")
+	db := openDB(t, filepath.Join(dir, "rusticle.db"))
 	defer db.Close()
 	if _, err := db.Exec("DELETE FROM plans WHERE id = 2"); err != nil {
 		t.Fatal(err)

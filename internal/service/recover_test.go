@@ -338,7 +338,7 @@ func TestAPlanThatIsDisabledOrDeletedIsNotRetriedAndAlerts(t *testing.T) {
 
 	l.next(t, "break")
 	i.backUp(t, 2)
-	db := openDB(t, filepath.Join(o.ConfigDir, "rusticle.db")+"?_busy_timeout=5000")
+	db := openDB(t, filepath.Join(o.ConfigDir, "rusticle.db"))
 	defer db.Close()
 	if _, err := db.Exec("DELETE FROM plans WHERE id = 2"); err != nil {
 		t.Fatal(err)
