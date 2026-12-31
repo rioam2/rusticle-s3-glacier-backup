@@ -140,6 +140,7 @@ test('a phone lists the sections of the settings, and each has its own page', as
     'Connection to AWS',
     'Alerts',
     'Backups',
+    'Security',
     'Recovery kit',
   ])
   await page.getByRole('link', { name: 'Alerts' }).click()
