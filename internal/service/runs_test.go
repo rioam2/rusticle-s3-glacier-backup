@@ -38,6 +38,8 @@ type run struct {
 	Retry        int
 	RetryAt      *int64
 	StalledSince *int64
+	CancelledAt  *int64
+	Step         *int
 	// Only when one run is read.
 	UnreadFiles []struct{ Path, Reason string }
 }
@@ -290,11 +292,11 @@ func TestUnreadableFilesAreNamed(t *testing.T) {
 // None of these made a backup that can be trusted, whatever rustic's exit code says.
 func TestRunsThatDidNotWorkAreNeverHealthy(t *testing.T) {
 	t.Parallel()
-	const madeUp = `{"id": "0123456789012345678901234567890123456789012345678901234567890123", "label": "x", "summary": {"total_files_processed": 5}}`
+	const madeUp = `{"message_type":"summary","total_files_processed":5,"snapshot_id":"0123456789012345678901234567890123456789012345678901234567890123"}`
 	for name, c := range map[string]struct{ script, title string }{
 		"clean exit without a snapshot":    {`exit 0`, "No new snapshot was found"},
 		"a snapshot that isn't there":      {`echo '` + madeUp + `'; exit 0`, "No new snapshot was found"},
-		"warnings without a snapshot":      {`echo '[WARN] error: archival /source/a: Error: x' >&2; exit 3`, "No new snapshot was found"},
+		"warnings without a snapshot":      {`echo '{"message_type":"error","error":{"message":"Error: x"},"during":"archival","item":"/source/a"}' >&2; exit 3`, "No new snapshot was found"},
 		"output that is cut off":           {`real "$@" | head -c 40; exit 0`, "No new snapshot was found"},
 		"snapshot missing in the cold":     {`real "$@"; rm -f "$RUSTIC_REPOSITORY"/snapshots/*; exit 0`, "No new snapshot was found"},
 		"snapshot missing in the hot":      {`real "$@"; rm -f "$RUSTIC_REPO_HOT"/snapshots/*; exit 0`, "No new snapshot was found"},
@@ -332,14 +334,17 @@ func TestWarningsWithASnapshot(t *testing.T) {
 	t.Parallel()
 	// More than are kept, one name with a line break and one without a reason.
 	i, _, _, _ := planned(t, `if [ $backup ]; then real "$@"; {
-		printf '[WARN] error: archival /source/a/line\nbreak: Error: Failed\n: caused by: Permission denied (os error 13)\n'
-		n=0; while [ $n -lt 1200 ]; do n=$((n+1)); echo "[WARN] error: archival /source/a/$n: Error: Failed"; done; } >&2; exit 3; fi`)
+		printf '%s\n' '{"message_type":"error","error":{"message":"Error: Failed\ncaused by: Permission denied (os error 13)"},"during":"scan","item":"/source/a/line\nbreak"}'
+		n=0; while [ $n -lt 1200 ]; do n=$((n+1)); echo '{"message_type":"error","error":{"message":"Error: Failed"},"during":"archival","item":"/source/a/'$n'"}'; done; } >&2; exit 3; fi`)
 	r := i.backUp(t, 1)
 	if r.Result != "succeededWithWarnings" || r.Unread < 1200 || len(r.UnreadFiles) != 1000 {
 		t.Errorf("run = %s with %d of %d files", r.Result, len(r.UnreadFiles), r.Unread)
 	}
 	if !strings.Contains(r.Problem.Text, "in the run's list") || r.Output != "" {
 		t.Errorf("text = %q with output %q, want it to point to the list", r.Problem.Text, r.Output)
+	}
+	if first := r.UnreadFiles[0]; first.Path != "/source/a/line\nbreak" || first.Reason != "Permission denied" {
+		t.Errorf("first file = %+v", first)
 	}
 	if last := r.UnreadFiles[len(r.UnreadFiles)-1]; !strings.HasPrefix(last.Path, "/source/a/") || last.Reason != "" {
 		t.Errorf("last file = %+v", last)
@@ -566,8 +571,8 @@ func TestSecretsStayPrivateDuringABackup(t *testing.T) {
 		t.Fatalf("run = %+v", r)
 	}
 	// Then one that fails while rustic prints everything it was given.
-	writeProgram(t, w.rustic, "#!/bin/sh\nenv >&2\nexit 1\n")
-	if r := w.backUp(t, 1); r.Result != "failed" || !strings.Contains(r.Output, "RUSTIC_NO_PROGRESS") {
+	writeProgram(t, w.rustic, "#!/bin/sh\nenv >&2\nenv | grep RUSTIC >&2\nexit 1\n")
+	if r := w.backUp(t, 1); r.Result != "failed" || !strings.Contains(r.Output, "RUSTIC_PASSWORD=[hidden]") {
 		t.Fatalf("failing run = %+v", r)
 	}
 	profiles, err := filepath.Glob(filepath.Join(w.configDir, "*.toml"))

@@ -1,22 +1,36 @@
 import type { ComponentChildren } from 'preact'
 import { useState } from 'preact/hooks'
+import { CancelRun, LeaveQueue } from './cancel-run'
 import { Actions, Button, Switch } from './controls'
-import { Details, EmptyState, Panel, Progress, Row, Table } from './data'
+import { Details, EmptyState, Panel, Progress, Row, Stepper, Table } from './data'
 import { Banner } from './feedback'
 import { Crumbs } from './frame'
-import { count, duration, sentence, size, when } from './format'
+import { count, duration, sentence, size, timeLeft, when } from './format'
+import { percentOf, type ServiceState } from './live'
 import {
   beforeFirstUpload,
   classFacts,
   classOf,
   maxRetries,
+  neverStarted,
   planStatus,
   runningRun,
   runStatus,
+  runSteps,
   type Plan,
   type Run,
 } from './plan-data'
-import { useConnection, usePlans, useRun, useSetEnabled, useSourceSize, useSources, useStartRun } from './queries'
+import {
+  useConnection,
+  usePlans,
+  useRun,
+  useSetEnabled,
+  useSourceSize,
+  useSources,
+  useStartRun,
+  useUploadLimit,
+} from './queries'
+import { RunLog } from './run-log'
 import { saveFile } from './save-file'
 import { everyTime, nextRun, scheduleName, whenThere, zoneNote } from './schedule'
 import { NoAnswer } from './sign-in'
@@ -25,7 +39,7 @@ import { MetaChip, StatusChip, storageClasses, StorageClassName } from './status
 /** now is the service's clock, because this computer's may differ. */
 export type PageProps = { now?: string; onSessionEnd: () => void }
 
-const tones = { failed: 'danger', interrupted: 'warn', succeededWithWarnings: 'warn' } as const
+const tones = { failed: 'danger', interrupted: 'warn', succeededWithWarnings: 'warn', cancelled: 'info' } as const
 /** What went wrong in a run, if anything did. */
 function RunProblem({ run, actions }: { run: Run; actions?: ComponentChildren }) {
   if (!run.problem) return null
@@ -95,23 +109,29 @@ const startOf = ({ startedAt, queuedAt, queuedBehind }: Run) =>
     : '')
 
 /** For the chip. In whole hours, because a change on a run's page is read out. */
-const stalledFor = (now?: string, run?: Run) =>
+export const stalledFor = (now?: string, run?: Run) =>
   now && run?.stalledSince ? `${Math.floor((Date.parse(now) / 1000 - run.stalledSince) / 3600)} h` : undefined
 
-/** From here on, a first upload is worth a warning: about 4 hours at 50 Mbit/s. */
-const largeUpload = 100e9
+/** From here on, a first upload is worth a warning. In seconds. */
+const longUpload = 4 * 3600
+const exampleSpeed = 50 // Mbit/s
 
 /** Shown before a plan's first backup, which uploads everything. */
 export function LargeFirstUpload({ bytes = 0 }: { bytes?: number }) {
   const { data: connection } = useConnection()
+  const { data: limit } = useUploadLimit()
   const hours = connection?.limits.missedBackupHours.values?.[0]
-  if (bytes < largeUpload) return null
+  // A limit above the example says nothing about how fast the connection is.
+  const limited = !!limit && limit < exampleSpeed
+  const takes = (bytes * 8) / ((limited ? limit : exampleSpeed) * 1e6)
+  if (takes < longUpload) return null
   return (
     <Banner tone="warn" title={`The first upload is large: about ${size(bytes)}`}>
-      Backups run one at a time, so every other plan waits while this one uploads. At 50 Mbit/s, an example speed, this
-      takes about {duration((bytes * 8) / 50e6)}. A snapshot is only written when a backup ends, so if it takes longer
-      than your {hours && `${hours}-hour `}missed-backup window, AWS may send its missed-backup alarm. That is expected
-      here. To keep your small plans protected, run them first, then this one.
+      Backups run one at a time, so every other plan waits while this one uploads. At{' '}
+      {limited ? `your upload limit of ${limit} Mbit/s` : `${exampleSpeed} Mbit/s, an example speed`}, this takes about{' '}
+      {duration(takes)}. A snapshot is only written when a backup ends, so if it takes longer than your{' '}
+      {hours && `${hours}-hour `}missed-backup window, AWS may send its missed-backup alarm. That is expected here. To
+      keep your small plans protected, run them first, then this one.
     </Banner>
   )
 }
@@ -143,12 +163,12 @@ export function Columns({ aside, children }: { aside: ComponentChildren; childre
   )
 }
 
-export const NotFound = ({ what }: { what: string }) => (
+export const NotFound = ({ what }: { what: 'plan' | 'run' }) => (
   <>
     <h1>No such {what}</h1>
     <p>Nothing was deleted. The address may be wrong.</p>
     <Actions>
-      <Button href="/plans">See all plans</Button>
+      <Button href={`/${what}s`}>See all {what}s</Button>
     </Actions>
   </>
 )
@@ -205,6 +225,8 @@ function statusLine(plan: Plan, running?: Run) {
         text: `${run.problem!.title}. Everything else was backed up. See the run.`,
         look: 'font-semibold text-warn',
       }
+    case 'cancelled':
+      return { text: `You cancelled the backup ${when(run.cancelledAt! * 1000)}.${last}` }
     default:
       return {
         text: `${run.problem!.title}. Your stored backups are not affected.${last} ${run.retryAt ? `Rusticle tries again ${when(run.retryAt * 1000)}.` : 'Open the plan to see what to do.'}`,
@@ -339,7 +361,7 @@ const Fact = ({ name, value, note }: { name: string; value: string; note?: strin
   </div>
 )
 
-export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
+export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: number; live?: ServiceState }) {
   const { data: plans, isError, dataUpdatedAt, refetch } = usePlans()
   const { start, starting, problem } = useRunNow(onSessionEnd)
   const enabled = useEnabled(onSessionEnd)
@@ -364,6 +386,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
   const storageClass = classOf[plan.storageClass]
   const facts = Object.fromEntries(classFacts[storageClass])
   const running = runningRun(plans!)
+  const ahead = live?.running[0] && timeLeft(live.running[0])
   const reason = busyReason(plan, running)
   const next = plan.queuedAt
     ? waiting(running)
@@ -439,6 +462,19 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
             : 'Nothing is stored for it yet.'}
         </Banner>
       )}
+      {plan.queuedAt && (
+        <Banner
+          tone="info"
+          title={running ? `Waiting for the ${running.settings.name} backup` : 'Waiting for its turn'}
+          actions={<LeaveQueue plan={id} onSessionEnd={onSessionEnd} />}
+        >
+          Backups run one at a time. This one starts by itself
+          {running && live?.queued[0] === id
+            ? ` when the ${running.settings.name} backup ends${ahead ? `. ${ahead}` : ''}`
+            : ' when it is its turn'}
+          .
+        </Banner>
+      )}
       <LargeFirstUpload bytes={firstUpload} />
       {latest ? (
         <>
@@ -461,10 +497,10 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
                     'Result',
                     <span key="result" class="flex flex-wrap items-center gap-2">
                       <StatusChip status={runStatus(latest)} detail={stalledFor(now, latest)} />
-                      {latest.endedAt && `in ${duration(latest.endedAt - latest.startedAt)}`}
+                      {latest.endedAt && !neverStarted(latest) && `in ${duration(latest.endedAt - latest.startedAt)}`}
                     </span>,
                   ],
-                  ['Started', startOf(latest)],
+                  ...(neverStarted(latest) ? [] : ([['Started', startOf(latest)]] as [string, string][])),
                   ...(latest.snapshot
                     ? ([
                         ['Added', size(latest.added)],
@@ -533,7 +569,7 @@ export function PlanPage({ id, now, onSessionEnd }: PageProps & { id: number }) 
                 <td>
                   <StatusChip status={runStatus(r)} detail={stalledFor(now, r)} />
                 </td>
-                <td class="type-data">{r.endedAt ? duration(r.endedAt - r.startedAt) : '–'}</td>
+                <td class="type-data">{r.endedAt && !neverStarted(r) ? duration(r.endedAt - r.startedAt) : '–'}</td>
                 <td class="type-data">{r.snapshot ? size(r.added) : '–'}</td>
               </Row>
             ))}
@@ -562,7 +598,7 @@ const RunLink = ({ run }: { run: Run }) => (
   </a>
 )
 
-export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
+export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: number; live?: ServiceState }) {
   const { data: run, isError, dataUpdatedAt, refetch } = useRun(id)
   const { data: plans } = usePlans()
   const { start, starting, problem } = useRunNow(onSessionEnd)
@@ -582,27 +618,47 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
   const later = result === 'interrupted' ? plan?.runs.filter((r) => r.id > id && r.endedAt) : undefined
   const recovered = later?.findLast((r) => r.snapshot)
   const again = recovered ?? later?.at(-1)
+  const isRunning = result === 'running'
+  const active = isRunning ? live?.running.find((r) => r.id === id) : undefined
+  const percent = active && percentOf(active)
+  const next = plan?.nextRunAt && nextRun(plan.nextRunAt, now)
+  const step = run.snapshot ? runSteps.length : isRunning ? active?.progress.step : run.step
+  const cancel = isRunning && (
+    <CancelRun
+      run={id}
+      cancelling={!!run.cancelledAt || active?.cancelled}
+      next={next ? `The plan runs again ${next}.` : undefined}
+      onSessionEnd={onSessionEnd}
+    />
+  )
   const behind = plans?.filter((p) => p.queuedAt).map((p) => p.name)
   return (
     <Columns
       aside={
-        run.snapshot && (
-          <aside aria-labelledby="result">
-            <h2 id="result" class="type-overline mb-3 text-muted">
-              Result
+        (run.snapshot || next) && (
+          <aside class="flex flex-col gap-3" aria-labelledby="result">
+            <h2 id="result" class="type-overline text-muted">
+              {run.snapshot ? 'Result' : 'Plan'}
             </h2>
-            <h3 class="type-overline border-t border-line pt-3 text-muted">What it did</h3>
-            <p class="mt-1 wrap-anywhere">
-              Added one snapshot to {settings.name}. Rusticle found it in the repository afterwards.
-            </p>
+            {run.snapshot && (
+              <div class="border-t border-line pt-3">
+                <h3 class="type-overline text-muted">What it did</h3>
+                <p class="mt-1 wrap-anywhere">
+                  Added one snapshot to {settings.name}. Rusticle found it in the repository afterwards.
+                </p>
+              </div>
+            )}
+            {next && (
+              <div class="border-t border-line pt-3">
+                <h3 class="type-overline text-muted">Next</h3>
+                <p class="mt-1">{next}</p>
+              </div>
+            )}
           </aside>
         )
       }
     >
-      <Crumbs
-        trail={[plansCrumb, { name: plan?.name ?? settings.name, href: `/plans/${run.plan}` }]}
-        here={`Backup · ${started}`}
-      />
+      <Crumbs trail={[{ name: 'Runs', href: '/runs' }]} here={`Backup · ${started}`} />
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{settings.name}</h1>
         <span role="status">
@@ -625,11 +681,12 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
         <Banner
           tone="warn"
           title={`No progress for ${now ? duration(Date.parse(now) / 1000 - run.stalledSince) : 'over an hour'}`}
+          actions={cancel}
         >
           The run is still open, but it has made no progress since {when(run.stalledSince * 1000)}. Other plans wait
           behind it. Rusticle doesn’t stop it, and your stored backups are not affected. Check that the plan’s folders
-          can be opened and that this NAS reaches AWS. If the run doesn’t go on, restart the container. Rusticle then
-          runs the plan again.
+          can be opened and that this NAS reaches AWS. If the run doesn’t go on, cancel it. What it uploaded is kept.
+          {run.cancelledAt && ' If it doesn’t stop either, restart the container.'}
         </Banner>
       )}
       {recovered && (
@@ -694,20 +751,49 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
         </>
       )}
       <Panel>
-        {runStatus(run) === 'running' && (
-          <div class="mb-3">
-            <Progress
-              label="Backing up"
-              end={now && duration(Date.parse(now) / 1000 - startedAt)}
-              note="The page updates by itself. You can close it, and the backup goes on."
+        {step !== undefined && step !== null && (
+          <div class="mb-3 flex flex-col gap-3">
+            <Stepper
+              label="Backup steps"
+              steps={runSteps}
+              current={step}
+              ended={result === 'failed' || result === 'cancelled' ? result : undefined}
             />
+            {isRunning && !run.stalledSince && (
+              <Progress
+                label={active?.cancelled ? 'Cancelling' : 'Backing up'}
+                percent={percent}
+                end={now && duration(Date.parse(now) / 1000 - startedAt)}
+                note={`${
+                  percent === undefined
+                    ? 'The total is not known until the scan ends, so there is no percentage and no finish time.'
+                    : `${timeLeft(active!) ?? 'The time left shows once the speed is steady'}.`
+                } The page updates by itself. You can close it, and the backup goes on.`}
+              />
+            )}
+            {run.snapshot && <div class="h-2.5 rounded-control bg-ok" aria-hidden="true" />}
           </div>
         )}
         <Details
           rows={[
-            ['Started', startOf(run)],
-            ...(endedAt
-              ? ([['Finished', `${when(endedAt * 1000)}, took ${duration(endedAt - startedAt)}`]] as [string, string][])
+            [neverStarted(run) ? 'Cancelled' : 'Started', startOf(run)],
+            ...(active
+              ? ([
+                  ['Elapsed', now ? duration(Date.parse(now) / 1000 - startedAt) : '–'],
+                  [
+                    'Read or unchanged',
+                    `${size(active.progress.done)}${active.progress.total === null ? ' so far' : ` of ${size(active.progress.total)}`}`,
+                  ],
+                  ['Uploaded', `${size(active.progress.uploaded)} so far`],
+                ] as [string, string][])
+              : []),
+            ...(endedAt && !neverStarted(run)
+              ? ([
+                  [
+                    result === 'cancelled' ? 'Cancelled' : 'Finished',
+                    `${when(endedAt * 1000)}, took ${duration(endedAt - startedAt)}`,
+                  ],
+                ] as [string, string][])
               : []),
             ...(run.stalledSince
               ? ([
@@ -751,18 +837,18 @@ export function RunPage({ id, now, onSessionEnd }: PageProps & { id: number }) {
                   ['Added to repository', size(run.added)],
                   ['Snapshot', run.snapshot.slice(0, 8)],
                 ] as [string, string][])
-              : []),
+              : endedAt && !neverStarted(run)
+                ? ([['Uploaded', size(run.added)]] as [string, string][])
+                : []),
           ]}
         />
+        <div class="mt-3 flex flex-wrap items-start gap-3 border-t border-line pt-4">
+          <Button href="/runs">Back to Runs</Button>
+          {(!run.problem || run.snapshot || recovered) && <Button href={`/plans/${run.plan}`}>Open plan</Button>}
+          {!run.stalledSince && cancel}
+        </div>
       </Panel>
-      {run.output && (
-        <section>
-          <h2 class="type-overline mb-2 text-muted">Last messages from rustic</h2>
-          <pre class="type-data rounded-control border border-line bg-ground p-3 wrap-anywhere whitespace-pre-wrap">
-            {run.output}
-          </pre>
-        </section>
-      )}
+      {!neverStarted(run) && <RunLog run={id} lines={active?.progress.lines} output={run.output} />}
     </Columns>
   )
 }

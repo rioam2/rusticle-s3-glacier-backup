@@ -61,7 +61,9 @@ test('a webhook is added, tested, replaced and removed, and its address is never
   await expect(section(page).getByText('Stalled run', { exact: true })).toBeVisible()
   // Events of later versions, and formats that were decided against.
   await expect(section(page)).not.toContainText(/Late plan|Restore|ntfy|Discord/)
-  await expect(button(page, 'Save')).toHaveAccessibleDescription('No changes to the webhook.')
+  await expect(section(page).getByRole('button', { name: 'Save' })).toHaveAccessibleDescription(
+    'No changes to the webhook.',
+  )
   await button(page, 'Send a test alert').click()
   await expect(section(page)).toContainText('Test alert accepted by AWS. Check that it arrived')
   await expect(section(page)).toContainText('Last alert accepted')
@@ -73,7 +75,7 @@ test('a webhook is added, tested, replaced and removed, and its address is never
   await page.keyboard.press('Enter')
   await expect(address(page)).toHaveAccessibleDescription(/Enter a full address that starts with https/)
   await address(page).fill(hook.address)
-  await button(page, 'Save').click()
+  await section(page).getByRole('button', { name: 'Save' }).click()
   await expect(section(page)).toContainText('Webhook saved. Send a test alert to try it.')
   await expect(address(page)).toHaveValue('')
   await button(page, 'Send a test alert').click()
@@ -137,6 +139,7 @@ test('a phone lists the sections of the settings, and each has its own page', as
   await expect(page.getByRole('main').getByRole('listitem').filter({ visible: true })).toHaveText([
     'Connection to AWS',
     'Alerts',
+    'Backups',
     'Recovery kit',
   ])
   await page.getByRole('link', { name: 'Alerts' }).click()

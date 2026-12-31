@@ -21,7 +21,8 @@ type run struct {
 	// The one backup that the plan waited for. Empty if it didn't wait, or for several.
 	QueuedBehind string         `json:"queuedBehind"`
 	Ended        *int64         `json:"endedAt"`
-	Result       string         `json:"result"` // running, succeeded, succeededWithWarnings, failed or interrupted
+	Cancelled    *int64         `json:"cancelledAt"` // when the user cancelled it. It stays running until rustic has stopped
+	Result       string         `json:"result"`      // running, succeeded, succeededWithWarnings, failed, cancelled or interrupted
 	Problem      *attentionItem `json:"problem"`
 	Snapshot     string         `json:"snapshot"`
 	Files        int64          `json:"files"`
@@ -29,6 +30,7 @@ type run struct {
 	Added        int64          `json:"added"`
 	Unread       int            `json:"unread"`
 	Output       string         `json:"output"`
+	Step         *int           `json:"step"`    // how far it got if it failed or was cancelled, or null if unknown
 	Retry        int            `json:"retry"`   // which one it is after a failed run, or 0
 	RetryAt      *int64         `json:"retryAt"` // null unless it failed and is tried again
 	// When it last made progress. Null unless it is stalled.
@@ -43,6 +45,9 @@ type runningItem struct {
 	Name    string `json:"name"`
 	Started int64  `json:"startedAt"`
 	Stalled bool   `json:"stalled"`
+	// The user cancelled it, and rustic has not stopped yet.
+	Cancelled bool        `json:"cancelled"`
+	Progress  progressNow `json:"progress"`
 }
 
 func (s *Service) run(w http.ResponseWriter, r *http.Request) {
@@ -53,14 +58,14 @@ func (s *Service) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(found) == 0 {
-		refuse(w, http.StatusNotFound, "there is no such run")
+		refuse(w, http.StatusNotFound, noRun)
 		return
 	}
 	if found[0].UnreadFiles, err = s.db.unreadFiles(id); err != nil {
 		s.fail(w, err)
 		return
 	}
-	found[0].StalledSince = s.stalledSince(id)
+	s.addStall(&found[0])
 	writeJSON(w, http.StatusOK, found[0])
 }
 
@@ -93,6 +98,45 @@ func (s *Service) startRun(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// cancelRun stops the running backup. It is saved first, so that a restart doesn't run the plan again.
+func (s *Service) cancelRun(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	refused, err := s.db.cancelRun(id, s.now().Unix())
+	switch {
+	case err != nil:
+		s.fail(w, err)
+	case refused == noRun:
+		refuse(w, http.StatusNotFound, refused)
+	case refused != "":
+		refuse(w, http.StatusConflict, refused)
+	default:
+		s.mu.Lock() // a run that starts is saved before it is active
+		s.watch.Lock()
+		if s.active != nil && s.active.id == id && s.active.uploading.Err() == nil {
+			s.rustic.progress.say("You cancelled it")
+			s.active.cancel()
+		}
+		s.watch.Unlock()
+		s.mu.Unlock()
+		writeJSON(w, http.StatusAccepted, struct{}{})
+	}
+}
+
+// leaveQueue cancels a backup that waits for its turn, and answers with the run that records it.
+func (s *Service) leaveQueue(w http.ResponseWriter, r *http.Request) {
+	plan, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, err := s.db.leaveQueue(plan, s.now().Unix())
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		refuse(w, http.StatusConflict, "the plan is not queued")
+	case err != nil:
+		s.fail(w, err)
+	default:
+		s.wakeAlerts() // a failure that is not retried anymore
+		writeJSON(w, http.StatusOK, map[string]int64{"id": id})
+	}
+}
+
 var errStopping = errors.New("Rusticle is stopping")
 
 // startNext adds plans to the queue, then starts the first one in it unless a backup is running.
@@ -118,9 +162,11 @@ func (s *Service) startNext(add ...int64) (started *startedRun, refused string, 
 		s.noteDatabase(err)
 	}
 	if started != nil {
-		s.setActive(&activeRun{id: started.ID, plan: started.Settings.Name, progressed: s.now()})
+		ctx, cancel := context.WithCancel(s.runsContext)
+		s.setActive(&activeRun{id: started.ID, plan: started.Settings.Name, progressed: s.now(), uploading: ctx, cancel: cancel})
 		s.runs.Go(func() {
-			s.backUp(s.runsContext, *started)
+			defer cancel()
+			s.backUp(ctx, *started)
 			s.setActive(nil)
 			s.startNext() // if that fails, the schedule tries again
 		})
@@ -135,22 +181,39 @@ type startedRun struct {
 	first bool // no snapshot in this storage class yet, so there may be no repository
 }
 
-func (s *Service) backUp(ctx context.Context, r startedRun) {
+// backUp makes a backup. uploading ends when the user cancels it, or with the service.
+func (s *Service) backUp(uploading context.Context, r startedRun) {
+	ctx := s.runsContext
 	s.log.Printf("backup of %q started, run %d", r.Settings.Name, r.ID)
-	result, err := s.makeBackup(ctx, r)
+	log := s.rustic.progress
+	log.say("The backup of %s started%s", r.Settings.Name, tries(r.Retry))
+	result, err := s.makeBackup(uploading, r)
 	if ctx.Err() != nil && result.snapshot == "" {
-		return // the next start marks it as interrupted
+		return // the next start marks it as interrupted, or as cancelled
 	}
-	if err != nil {
+	cancelled := uploading.Err() != nil && result.snapshot == ""
+	if cancelled {
+		result.problem, result.output = &attentionItem{cancelledTitle, cancelledText(result.added)}, ""
+	} else if err != nil {
 		s.log.Printf("run %d: %v", r.ID, err)
 		result = backupResult{problem: &attentionItem{"The backup could not be made",
 			"Rusticle ran into a problem of its own. " + storedSafe + " The container log says what happened. Correct it, then run the plan again."}}
 	}
 	r.Result = "succeeded"
-	if result.snapshot == "" {
+	if cancelled {
+		r.Result = "cancelled"
+	} else if result.snapshot == "" {
 		r.Result = "failed"
 	} else if result.problem != nil {
 		r.Result = "succeededWithWarnings"
+	}
+	switch {
+	case cancelled:
+		log.say("The backup was cancelled")
+	case r.Result == "failed":
+		log.say("ERROR %s", result.problem.Title)
+	default:
+		log.say("The backup made the snapshot %s", result.snapshot)
 	}
 	// Until it is saved, the run counts as running, and never as a success.
 	for {
@@ -177,9 +240,30 @@ func (s *Service) backUp(ctx context.Context, r startedRun) {
 	}
 	s.log.Printf("backup of %q ended, run %d: %s", r.Settings.Name, r.ID, r.Result)
 	s.wakeAlerts()
+	s.forgetOldRuns()
 }
 
-func (s *Service) makeBackup(ctx context.Context, r startedRun) (backupResult, error) {
+func tries(retry int) string {
+	if retry == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" as retry %d of %d", retry, len(retryDelays))
+}
+
+const cancelledTitle = "You cancelled this backup"
+
+// cancelledText says what became of what a cancelled backup uploaded. rustic saves its index every 5 minutes,
+// and uses again only what is in there.
+func cancelledText(uploaded int64) string {
+	kept := "What it uploaded before that stays on AWS,"
+	if uploaded > 0 {
+		kept = fmt.Sprintf("It uploaded %.1f GB before that, which stays on AWS,", float64(uploaded)/1e9)
+	}
+	return "No new snapshot was confirmed. " + storedSafe + " " + kept + " and the next backup uses it, except for up to about the last 5 minutes. " +
+		"Rusticle doesn't try this backup again before the plan's next time."
+}
+
+func (s *Service) makeBackup(uploading context.Context, r startedRun) (backupResult, error) {
 	for _, folder := range r.Settings.Folders {
 		err := s.checkFolder(folder)
 		if err == errMissing {
@@ -210,7 +294,14 @@ func (s *Service) makeBackup(ctx context.Context, r startedRun) (backupResult, e
 	if err != nil {
 		return backupResult{}, err
 	}
-	return s.rustic.backup(ctx, rusticRepository{block.Repositories[n], block.Region, c.key, password}, r.label, r.Settings, r.first)
+	limit, err := s.db.uploadLimit()
+	if err != nil {
+		return backupResult{}, err
+	}
+	if limit > 0 {
+		s.rustic.progress.say("It uploads at most %d Mbit/s", limit)
+	}
+	return s.rustic.backup(s.runsContext, uploading, rusticRepository{block.Repositories[n], block.Region, c.key, password, limit}, r.label, r.Settings, r.first)
 }
 
 // startNext adds plans to the queue. If nothing is running, it then takes the first one out and
@@ -246,68 +337,139 @@ func (s *store) startNext(at int64, add []int64) (started *startedRun, refused s
 			}
 		}
 	}
-	r := startedRun{}
-	err = tx.QueryRow("SELECT plan, queued_at, label, " + runSettingsColumns + " FROM queue JOIN plans ON plans.id = plan WHERE NOT EXISTS (SELECT * FROM runs WHERE result = 'running') ORDER BY position LIMIT 1").
-		Scan(append([]any{&r.Plan, &r.Queued, &r.label}, r.Settings.columns()...)...)
+	started, err = takeFromQueue(tx, at, "running", "NOT EXISTS (SELECT * FROM runs WHERE result = 'running') ORDER BY position LIMIT 1")
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, refused, tx.Commit()
 	}
 	if err != nil {
 		return nil, "", err
 	}
-	err = tx.QueryRow("SELECT NOT EXISTS (SELECT * FROM runs WHERE snapshot IS NOT NULL AND storage_class = ?)", r.Settings.StorageClass).Scan(&r.first)
+	err = tx.QueryRow("SELECT NOT EXISTS (SELECT * FROM runs WHERE snapshot IS NOT NULL AND storage_class = ?)", started.Settings.StorageClass).Scan(&started.first)
 	if err != nil {
-		return nil, "", err
-	}
-	// Whatever starts the plan while a retry waits is that retry, and a try that was cut off is made again. If such
-	// runs started a new count, a plan that always fails might never send an alert.
-	err = tx.QueryRow("SELECT CASE WHEN retry_at IS NOT NULL THEN retry + 1 WHEN result = 'interrupted' THEN retry ELSE 0 END FROM runs WHERE plan = ? ORDER BY id DESC LIMIT 1", r.Plan).Scan(&r.Retry)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, "", err
-	}
-	if _, err := tx.Exec("UPDATE runs SET retry_at = NULL WHERE plan = ? AND retry_at IS NOT NULL", r.Plan); err != nil {
-		return nil, "", err
-	}
-	err = tx.QueryRow("INSERT INTO runs (plan, queued_at, started_at, result, retry, "+runSettingsColumns+") VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?) RETURNING id",
-		append([]any{r.Plan, r.Queued, at, r.Retry}, r.Settings.columns()...)...).Scan(&r.ID)
-	if err != nil {
-		return nil, "", err
-	}
-	if _, err := tx.Exec("DELETE FROM queue WHERE plan = ?", r.Plan); err != nil {
 		return nil, "", err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, "", err
 	}
-	return &r, refused, nil
+	return started, refused, nil
+}
+
+// takeFromQueue takes the plan that matches a condition out of the queue, and records its run.
+func takeFromQueue(tx *sql.Tx, at int64, result, where string, args ...any) (*startedRun, error) {
+	r := &startedRun{}
+	err := tx.QueryRow("SELECT plan, queued_at, label, "+runSettingsColumns+" FROM queue JOIN plans ON plans.id = plan WHERE "+where, args...).
+		Scan(append([]any{&r.Plan, &r.Queued, &r.label}, r.Settings.columns()...)...)
+	if err != nil {
+		return nil, err
+	}
+	// Whatever starts the plan while a retry waits is that retry, and a try that was cut off is made again. If such
+	// runs started a new count, a plan that always fails might never send an alert.
+	err = tx.QueryRow("SELECT CASE WHEN retry_at IS NOT NULL THEN retry + 1 WHEN result = 'interrupted' THEN retry ELSE 0 END FROM runs WHERE plan = ? ORDER BY id DESC LIMIT 1", r.Plan).Scan(&r.Retry)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if _, err := tx.Exec("UPDATE runs SET retry_at = NULL WHERE plan = ? AND retry_at IS NOT NULL", r.Plan); err != nil {
+		return nil, err
+	}
+	cancelledAt := sql.NullInt64{Int64: at, Valid: result == "cancelled"} // then it ended without a start
+	err = tx.QueryRow("INSERT INTO runs (plan, queued_at, started_at, cancelled_at, ended_at, result, retry, "+runSettingsColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+		append([]any{r.Plan, r.Queued, at, cancelledAt, cancelledAt, result, r.Retry}, r.Settings.columns()...)...).Scan(&r.ID)
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec("DELETE FROM queue WHERE plan = ?", r.Plan)
+	return r, err
+}
+
+const noRun = "there is no such run"
+
+// cancelRun saves that the user cancelled a run, before anything stops it. Cancelling it again changes nothing.
+func (s *store) cancelRun(id, at int64) (refused string, err error) {
+	tx, err := s.begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var running bool
+	err = tx.QueryRow("SELECT result = 'running' FROM runs WHERE id = ?", id).Scan(&running)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return noRun, nil
+	case err != nil:
+		return "", err
+	case !running:
+		return "the run has already ended", nil
+	}
+	if _, err := tx.Exec("UPDATE runs SET cancelled_at = ? WHERE id = ? AND cancelled_at IS NULL", at, id); err != nil {
+		return "", err
+	}
+	return "", tx.Commit()
+}
+
+// leaveQueue records a run that was cancelled before it started. Without one, the next start of Rusticle would
+// make up for it.
+func (s *store) leaveQueue(plan, at int64) (run int64, err error) {
+	tx, err := s.begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	r, err := takeFromQueue(tx, at, "cancelled", "plan = ?", plan)
+	if err != nil {
+		return 0, err
+	}
+	_, err = tx.Exec("UPDATE runs SET problem_title = ?, problem_text = ? WHERE id = ?", "You cancelled this backup before it started",
+		"It was still waiting for its turn, so it uploaded nothing. "+storedSafe+" Rusticle doesn't try this backup again before the plan's next time.", r.ID)
+	if err != nil {
+		return 0, err
+	}
+	if err := failureIsFinal(tx, r.ID); err != nil {
+		return 0, err
+	}
+	return r.ID, tx.Commit()
+}
+
+// failureIsFinal makes the alert due about the failure that a cancelled retry was for, because no retry remains.
+func failureIsFinal(tx *sql.Tx, cancelled int64) error {
+	_, err := tx.Exec(`UPDATE runs SET alert_due = 1 WHERE id = (SELECT max(failed.id) FROM runs AS failed JOIN runs AS cancelled ON cancelled.id = ?
+		WHERE cancelled.retry > 0 AND failed.plan = cancelled.plan AND failed.id < cancelled.id AND failed.result = 'failed')`, cancelled)
+	return err
 }
 
 // endRun saves how a run ended. An alert is due unless it succeeded or is tried again at retryAt, which a
-// plan that was disabled meanwhile is not.
+// plan that was disabled meanwhile and a run that was cancelled are not.
 func (s *store) endRun(r run, at int64, retryAt *int64, b backupResult) error {
 	tx, err := s.begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var title, text, snapshot any
+	var title, text, snapshot, step any
+	if r.Result == "failed" || r.Result == "cancelled" {
+		step = b.step
+	}
 	if b.problem != nil {
 		title, text = b.problem.Title, b.problem.Text
 	}
 	if b.snapshot != "" {
 		snapshot = b.snapshot
 	}
-	var enabled bool
-	if err := tx.QueryRow("SELECT enabled FROM plans WHERE id = ?", r.Plan).Scan(&enabled); err != nil {
+	var again bool // the user may have cancelled it just after it failed
+	if err := tx.QueryRow("SELECT enabled AND cancelled_at IS NULL FROM plans JOIN runs ON plans.id = plan WHERE runs.id = ?", r.ID).Scan(&again); err != nil {
 		return err
 	}
-	if !enabled {
+	if !again {
 		retryAt = nil
 	}
-	_, err = tx.Exec("UPDATE runs SET result = ?, ended_at = ?, problem_title = ?, problem_text = ?, snapshot = ?, files = ?, changed = ?, added = ?, unread = ?, output = ?, retry_at = ?, alert_due = ? WHERE id = ?",
-		r.Result, at, title, text, snapshot, b.files, b.changed, b.added, b.unread, b.output, retryAt, r.Result != "succeeded" && retryAt == nil, r.ID)
+	_, err = tx.Exec("UPDATE runs SET result = ?, ended_at = ?, problem_title = ?, problem_text = ?, snapshot = ?, files = ?, changed = ?, added = ?, unread = ?, output = ?, step = ?, retry_at = ?, alert_due = ? WHERE id = ?",
+		r.Result, at, title, text, snapshot, b.files, b.changed, b.added, b.unread, b.output, step, retryAt, r.Result != "succeeded" && r.Result != "cancelled" && retryAt == nil, r.ID)
 	if err != nil {
 		return err
+	}
+	if r.Result == "cancelled" {
+		if err := failureIsFinal(tx, r.ID); err != nil {
+			return err
+		}
 	}
 	for n, f := range b.unreadFiles {
 		if _, err := tx.Exec("INSERT INTO unread_files (run, position, path, reason) VALUES (?, ?, ?, ?)", r.ID, n, f.Path, f.Reason); err != nil {
@@ -318,13 +480,23 @@ func (s *store) endRun(r run, at int64, retryAt *int64, b backupResult) error {
 }
 
 // interruptRuns marks the run that was cut off when Rusticle stopped, and queues its plan again. That goes
-// to the end of the queue, so a backup that always stops Rusticle doesn't hold up the other plans.
+// to the end of the queue, so a backup that always stops Rusticle doesn't hold up the other plans. A run that
+// the user had cancelled by then stays cancelled, and its plan is not queued.
 func (s *store) interruptRuns(at int64) error {
 	tx, err := s.begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var cancelled int64
+	err = tx.QueryRow("UPDATE runs SET result = 'cancelled', ended_at = ?, problem_title = ?, problem_text = ? WHERE result = 'running' AND cancelled_at IS NOT NULL RETURNING id",
+		at, cancelledTitle, cancelledText(0)).Scan(&cancelled)
+	if err == nil {
+		err = failureIsFinal(tx, cancelled)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	if _, err := tx.Exec("INSERT INTO queue (plan, queued_at) SELECT plans.id, ? FROM runs JOIN plans ON plans.id = plan WHERE result = 'running' AND enabled ON CONFLICT DO NOTHING", at); err != nil {
 		return err
 	}
@@ -364,7 +536,7 @@ func (s *store) runState() (running []runningItem, queued []int64, lastEnded int
 }
 
 func (s *store) running() ([]runningItem, error) {
-	rows, err := s.Query("SELECT id, plan, name, started_at FROM runs WHERE result = 'running'")
+	rows, err := s.Query("SELECT id, plan, name, started_at, cancelled_at IS NOT NULL FROM runs WHERE result = 'running'")
 	if err != nil {
 		return nil, err
 	}
@@ -372,7 +544,7 @@ func (s *store) running() ([]runningItem, error) {
 	running := []runningItem{}
 	for rows.Next() {
 		var r runningItem
-		if err := rows.Scan(&r.ID, &r.Plan, &r.Name, &r.Started); err != nil {
+		if err := rows.Scan(&r.ID, &r.Plan, &r.Name, &r.Started, &r.Cancelled); err != nil {
 			return nil, err
 		}
 		running = append(running, r)
@@ -382,10 +554,11 @@ func (s *store) running() ([]runningItem, error) {
 
 // runs reads the runs that match a condition.
 func (s *store) runs(where string, args ...any) ([]run, error) {
-	// Only a backup that ran when the plan joined the queue, with none after it, was all that it waited for.
-	const behind = `coalesce((SELECT name FROM runs AS ahead WHERE ahead.id = (SELECT max(id) FROM runs AS earlier WHERE earlier.id < runs.id)
+	// Only a backup that ran when the plan joined the queue, with none after it, was all that it waited for. One that
+	// was cancelled in the queue held up nobody.
+	const behind = `coalesce((SELECT name FROM runs AS ahead WHERE ahead.id = (SELECT max(id) FROM runs AS earlier WHERE earlier.id < runs.id AND earlier.cancelled_at IS NOT earlier.started_at)
 		AND ahead.started_at <= runs.queued_at AND runs.queued_at <= ahead.ended_at AND runs.queued_at < runs.started_at), '')`
-	rows, err := s.Query("SELECT id, plan, queued_at, "+behind+", started_at, ended_at, result, problem_title, problem_text, coalesce(snapshot, ''), files, changed, added, unread, output, retry, retry_at, "+runSettingsColumns+" FROM runs WHERE "+where, args...)
+	rows, err := s.Query("SELECT id, plan, queued_at, "+behind+", started_at, ended_at, cancelled_at, result, problem_title, problem_text, coalesce(snapshot, ''), files, changed, added, unread, output, step, retry, retry_at, "+runSettingsColumns+" FROM runs WHERE "+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -394,8 +567,8 @@ func (s *store) runs(where string, args ...any) ([]run, error) {
 	for rows.Next() {
 		var r run
 		var title, text sql.NullString
-		if err := rows.Scan(append([]any{&r.ID, &r.Plan, &r.Queued, &r.QueuedBehind, &r.Started, &r.Ended, &r.Result, &title, &text, &r.Snapshot,
-			&r.Files, &r.Changed, &r.Added, &r.Unread, &r.Output, &r.Retry, &r.RetryAt}, r.Settings.columns()...)...); err != nil {
+		if err := rows.Scan(append([]any{&r.ID, &r.Plan, &r.Queued, &r.QueuedBehind, &r.Started, &r.Ended, &r.Cancelled, &r.Result, &title, &text, &r.Snapshot,
+			&r.Files, &r.Changed, &r.Added, &r.Unread, &r.Output, &r.Step, &r.Retry, &r.RetryAt}, r.Settings.columns()...)...); err != nil {
 			return nil, err
 		}
 		if title.Valid {

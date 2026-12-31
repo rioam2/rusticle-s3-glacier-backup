@@ -70,11 +70,18 @@ Setup generates the repository password, which encrypts your backups, and ends o
 
 To download it again, open Settings and enter the admin password.
 
+### Watch, limit and cancel backups
+
+- **Runs lists every backup** with its result, duration, data added and log. Runs are kept for a year and full logs for 30 days. The logs are in the `logs` folder of the config folder.
+- **A running backup shows how far it is.** The time left only shows once the speed has been steady for about 10 minutes, because unchanged files go by much faster than uploads.
+- **You can cancel a backup** that runs or waits. Your stored backups are not affected, and what was already uploaded is used by the next backup, except for up to about the last 5 minutes. Rusticle doesn't try a cancelled backup again before the plan's next time.
+- **To limit the upload speed**, open Settings, Backups. One limit applies to the whole install, from the next backup on. About the first 64 MiB still go out at full speed, and so may that much after a pause.
+
 ### When a backup doesn't finish
 
 - **A backup that fails is tried again** after 5 minutes, then 15 minutes, then an hour. The failure shows at once, and the alert is sent when no retry is left. If the plan runs for another reason meanwhile, that counts as the retry. Rusticle doesn't retry what that can't fix: a missing folder, or a key that AWS rejects.
 - **Backups that were missed or cut off while Rusticle was stopped** are made up for when it starts, once for each plan. You get an alert about one that was cut off.
-- **A backup that makes no progress for an hour is stalled:** it reads and sends nothing, or none of its uploads arrives. You get an alert, and Rusticle doesn't stop it. Restart the container if it doesn't go on.
+- **A backup that makes no progress for an hour is stalled:** it reads and sends nothing, or none of its uploads arrives. You get an alert, and Rusticle doesn't stop it. Cancel it if it doesn't go on, because other backups wait behind it.
 - **If Rusticle can't write to its database**, for example because the disk is full, it starts no backup, reports itself unhealthy and sends an alert. Once it can write again, it goes on by itself.
 
 ### Alerts from Rusticle

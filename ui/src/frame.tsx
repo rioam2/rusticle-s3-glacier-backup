@@ -9,6 +9,7 @@ export type Section = { name: string; href: string; /** Dimmed and not a link, a
 /** Each section has its own address, which the service answers with this same page. */
 export const sections = [
   { name: 'Overview', href: '/' },
+  { name: 'Runs', href: '/runs' },
   { name: 'Plans', href: '/plans' },
   { name: 'Settings', href: '/settings' },
 ]

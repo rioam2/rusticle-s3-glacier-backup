@@ -339,7 +339,7 @@ test('a failed run says what happened and what to do', async ({ page, service })
   await expect(page.getByRole('alert')).toContainText('The backup failed')
   await expect(page.getByRole('alert')).toContainText('Your stored backups are not affected')
   await link(page, 'See the run').first().click()
-  await expect(main(page).getByText('error: it broke')).toBeVisible()
+  await expect(main(page).getByText('ERROR it broke')).toBeVisible()
 })
 
 test('a failed backup shows when it is tried again, and which tries belong together', async ({ page, service }) => {
@@ -383,7 +383,16 @@ async function stall(page: Page) {
     rustic: '0.12.0',
     attention: [],
     time: new Date(now).toISOString(),
-    running: [{ id: 1, name: 'Appdata', startedAt: stalledSince - 600, stalled: true }],
+    running: [
+      {
+        id: 1,
+        name: 'Appdata',
+        startedAt: stalledSince - 600,
+        stalled: true,
+        cancelled: false,
+        progress: { step: 2, done: 4e9, total: 9e9, uploaded: 1e9, remaining: null, lines: 3 },
+      },
+    ],
     queued: [2],
     lastEnded: 0,
   }
@@ -418,7 +427,7 @@ test('a stalled backup says since when, and what waits behind it', async ({ page
   await expect(main(page).getByText('Stalled · 1 h', { exact: true })).toBeVisible()
   await expect(main(page).getByText('No progress for 1 h 5 min')).toBeVisible()
   await expect(main(page).getByRole('definition').filter({ hasText: 'Photos' }).first()).toBeVisible()
-  await expect(button(page, 'Cancel run')).toHaveCount(0) // a later ticket
+  await expect(button(page, 'Cancel run')).toHaveCount(1)
   await page.unrouteAll({ behavior: 'ignoreErrors' }) // the service stops first
 })
 
@@ -449,8 +458,8 @@ test('files that could not be read are listed and can be downloaded', async ({ p
   chmodSync(secret, 0)
   await page.goto(`${service.url}/runs/${await backUp(page, service, 1)}`)
   await expect(main(page).getByText('Succeeded with warnings')).toBeVisible()
-  await expect(main(page).getByText(secret)).toBeVisible()
-  await expect(main(page).getByText('Permission denied')).toBeVisible()
+  await expect(main(page).getByText(secret, { exact: true })).toBeVisible()
+  await expect(main(page).getByText('Permission denied', { exact: true })).toBeVisible()
   const started = page.waitForEvent('download')
   await button(page, 'Download the list').click()
   expect(readFileSync(await (await started).path(), 'utf8')).toBe(`${secret}\tPermission denied\n`)
@@ -539,10 +548,10 @@ test('unread files show a reason only if rustic gave one, and fit on a phone', a
   await createPlan(page, service, 'Photos', ['photos'])
   const long = '/source/photos/' + 'a-long-folder-name/'.repeat(8) + 'file'
   const warn = (text: string) => service.rustic(`real "$@"; [ -z "$backup" ] || { echo '${text}' >&2; exit 3; }`)
-  warn(`[WARN] error: archival ${long}: Error: Failed`)
+  warn(JSON.stringify({ message_type: 'error', error: { message: 'Error: Failed' }, during: 'archival', item: long }))
   await page.goto(`${service.url}/runs/${await backUp(page, service, 1)}`)
   for (const text of [long, 'rustic gave no reason']) {
-    const item = main(page).getByText(text)
+    const item = main(page).getByText(text, { exact: true })
     await item.scrollIntoViewIfNeeded()
     await expect(item).toBeInViewport({ ratio: 1 })
   }
@@ -550,7 +559,7 @@ test('unread files show a reason only if rustic gave one, and fit on a phone', a
 
   warn('[WARN] skipped something')
   await page.goto(`${service.url}/runs/${await backUp(page, service, 1)}`)
-  await expect(main(page).getByText('[WARN] skipped something')).toBeVisible()
+  await expect(main(page).getByText('WARN skipped something')).toBeVisible()
   await expect(button(page, 'Download the list')).toHaveCount(0)
 })
 

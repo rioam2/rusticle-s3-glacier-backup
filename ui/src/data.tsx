@@ -1,4 +1,5 @@
 import type { ComponentChildren } from 'preact'
+import { useLayoutEffect, useRef } from 'preact/hooks'
 import { Button } from './controls'
 import { Icon, type IconName } from './icons'
 import { StatusChip, StorageClassName, type Status, type StorageClass } from './status'
@@ -168,36 +169,48 @@ export function Stepper({
   steps,
   current,
   icon = 'play',
+  ended,
 }: {
   label: string
   steps: string[]
   current: number
   icon?: IconName
+  /** Set if it ended at the current step. */
+  ended?: 'failed' | 'cancelled'
 }) {
+  const now = { failed: 'text-danger', cancelled: 'text-muted' }
   return (
     <div>
       <ol class="flex flex-wrap gap-x-4 gap-y-1.5 max-desktop:hidden" aria-label={label}>
         {steps.map((step, i) => (
           <li
             key={step}
-            class={`flex items-center gap-1.5 ${i < current ? 'text-ok' : i === current ? 'font-semibold text-info' : 'text-muted'}`}
+            class={`flex items-center gap-1.5 ${i < current ? 'text-ok' : i === current ? `font-semibold ${ended ? now[ended] : 'text-info'}` : 'text-muted'}`}
             aria-current={i === current ? 'step' : undefined}
           >
             {i <= current ? (
-              <Icon name={i < current ? 'check' : icon} />
+              <Icon
+                name={i < current ? 'check' : ended ? ({ failed: 'cross', cancelled: 'slash' } as const)[ended] : icon}
+              />
             ) : (
               <span class="m-px size-3.5 rounded-full border border-field" />
             )}
             {step}
             {i < current && <span class="sr-only">, done</span>}
+            {i === current && ended && <span class="sr-only">, {ended} here</span>}
           </li>
         ))}
       </ol>
       <p class="text-muted desktop:hidden">
         Step {Math.min(current + 1, steps.length)} of {steps.length}: {steps[Math.min(current, steps.length - 1)]}
+        {ended && `, ${ended} here`}
       </p>
       <span class="sr-only" role="status">
-        {current < steps.length ? `Now: ${steps[current]}` : 'All steps done'}
+        {ended
+          ? `It ${ended === 'failed' ? 'failed' : 'was cancelled'} at: ${steps[current]}`
+          : current < steps.length
+            ? `Now: ${steps[current]}`
+            : 'All steps done'}
       </span>
     </div>
   )
@@ -254,9 +267,19 @@ const logTones = { warn: 'text-warn', error: 'text-danger' }
 
 export type LogLine = { time: string; text: string; level?: 'warn' | 'error' }
 
+/** Starts at the end, and stays there while lines are added unless the reader scrolled away. */
 export function Log({ label, lines }: { label: string; lines: LogLine[] }) {
+  const boxRef = useRef<HTMLElement>(null)
+  const atEndRef = useRef(true)
+  useLayoutEffect(() => {
+    if (atEndRef.current) boxRef.current!.scrollTop = boxRef.current!.scrollHeight
+  }, [lines])
   return (
     <section
+      ref={boxRef}
+      onScroll={({ currentTarget: e }) => {
+        atEndRef.current = e.scrollHeight - e.scrollTop - e.clientHeight < 8
+      }}
       class="type-data max-h-[480px] overflow-auto rounded-control border border-line bg-ground p-3"
       aria-label={label}
       // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- so that the keyboard can scroll it
@@ -264,7 +287,7 @@ export function Log({ label, lines }: { label: string; lines: LogLine[] }) {
     >
       {lines.map(({ time, text, level }, i) => (
         <div key={i} class={`flex gap-3 ${level ? logTones[level] : ''}`}>
-          <span class="text-muted">{time}</span>
+          <span class="flex-none text-muted">{time}</span>
           <span class="min-w-0 wrap-anywhere">
             {level && `${level.toUpperCase()} `}
             {text}

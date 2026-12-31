@@ -31,7 +31,7 @@ test('the app shows the service, and fetches nothing from other sites', async ({
   await expect(page.getByText('Using rustic 0.12.0')).toBeVisible()
   await expect(page.getByRole('contentinfo')).toContainText('Plain HTTP')
   // Only sections that exist are offered.
-  await expect(page.getByRole('navigation').getByRole('link')).toHaveText(['Overview', 'Plans', 'Settings'])
+  await expect(page.getByRole('navigation').getByRole('link')).toHaveText(['Overview', 'Runs', 'Plans', 'Settings'])
 })
 
 test('a lost connection is shown, and clears by itself', async ({ page, service }) => {

@@ -1,3 +1,5 @@
+import type { LiveRun } from './live'
+
 export const when = (time: string | number | Date, timeZone?: string) =>
   new Date(time).toLocaleString([], {
     timeZone,
@@ -22,6 +24,12 @@ export function duration(seconds: number) {
   const minutes = Math.round(seconds / 60)
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }
+
+/** For a running backup, or undefined while that can't be told. */
+export const timeLeft = ({ stalled, cancelled, progress }: LiveRun) =>
+  progress.remaining === null || stalled || cancelled
+    ? undefined
+    : `About ${duration(Math.max(60, progress.remaining))} left`
 
 export const hours = (n: number) => (n % 24 ? `${n} h` : n === 24 ? '1 day' : `${n / 24} days`)
 
