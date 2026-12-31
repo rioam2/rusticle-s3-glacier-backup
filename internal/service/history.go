@@ -216,7 +216,7 @@ func (s *store) recentRuns(after int64) (map[string]bool, error) {
 }
 
 // forgetRuns removes the runs that started before a time, unless something still depends on them: an alert or a
-// retry that is due, a plan's schedule and last snapshot, or that a storage class already has a repository.
+// retry that is due, a plan's schedule, last snapshot and last one that passed, or that a storage class already has a repository.
 func (s *store) forgetRuns(before int64) error {
 	tx, err := s.begin()
 	if err != nil {
@@ -226,7 +226,8 @@ func (s *store) forgetRuns(before int64) error {
 	for _, query := range []string{
 		`DELETE FROM runs WHERE started_at < ? AND result <> 'running' AND alert_due = 0 AND retry_at IS NULL
 			AND id NOT IN (SELECT max(id) FROM runs GROUP BY plan)
-			AND id NOT IN (SELECT max(id) FROM runs WHERE snapshot IS NOT NULL GROUP BY plan, storage_class)`,
+			AND id NOT IN (SELECT max(id) FROM runs WHERE snapshot IS NOT NULL GROUP BY plan, storage_class)
+			AND id NOT IN (SELECT max(id) FROM runs WHERE ` + passed + ` GROUP BY plan)`,
 		"DELETE FROM unread_files WHERE run NOT IN (SELECT id FROM runs)",
 		"DELETE FROM alert_deliveries WHERE run NOT IN (SELECT id FROM runs) AND problem IS NOT NULL",
 		"UPDATE alert_deliveries SET run = NULL WHERE run NOT IN (SELECT id FROM runs)", // still says when the channel worked

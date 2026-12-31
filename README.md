@@ -79,16 +79,29 @@ To download it again, open Settings and enter the admin password.
 
 ### When a backup doesn't finish
 
-- **A backup that fails is tried again** after 5 minutes, then 15 minutes, then an hour. The failure shows at once, and the alert is sent when no retry is left. If the plan runs for another reason meanwhile, that counts as the retry. Rusticle doesn't retry what that can't fix: a missing folder, or a key that AWS rejects.
+- **A backup that fails is tried again** after 5 minutes, then 15 minutes, then an hour. The failure shows at once, and the alert is sent when no retry is left. If the plan runs for another reason meanwhile, that counts as the retry. Rusticle doesn't retry what that can't fix: a missing or empty folder, or a key that AWS rejects.
 - **Backups that were missed or cut off while Rusticle was stopped** are made up for when it starts, once for each plan. You get an alert about one that was cut off.
 - **A backup that makes no progress for an hour is stalled:** it reads and sends nothing, or none of its uploads arrives. You get an alert, and Rusticle doesn't stop it. Cancel it if it doesn't go on, because other backups wait behind it.
 - **If Rusticle can't write to its database**, for example because the disk is full, it starts no backup, reports itself unhealthy and sends an alert. Once it can write again, it goes on by itself.
+
+### When files go missing
+
+A disk that isn't mounted often leaves an empty folder behind. So that this never counts as a good backup, Rusticle checks twice:
+
+- **Before a backup, every folder of the plan must be there.** The backup fails if one is missing, doesn't answer within a minute, or is empty although the previous snapshot has files in it. If the folder is meant to be empty, choose **Back up anyway**. That counts for one run: its retries and later scheduled backups are checked again.
+- **After a backup, a drop of 10% or more is a warning.** Rusticle compares the number of files and their total size with the plan's last snapshot that passed this check, and either drop is enough. The snapshot is kept, and you get an alert.
+
+A plan with a large drop must not lose older snapshots, so its retention stops. It may go on once you confirm the drop or a later backup has the files again. Another backup with the same files missing changes nothing. This version doesn't remove snapshots yet, so for now nothing else happens.
+
+The first backup after you change a plan's folders or exclusions isn't compared, and later ones are compared with it. The first one after upgrading from a version without this check compares only the number of files.
+
+**Why 10%:** it notices one missing disk out of ten that hold about the same. Few people delete that much between two backups, and a false alarm costs one click. Smaller losses go unnoticed, and so does a slow loss over many backups. Files that can't be read count as missing.
 
 ### Alerts from Rusticle
 
 Rusticle sends an alert when a backup fails, ends with warnings, is cut off or stalls, and when it can't write to its database. Alerts go to the same AWS email as [those from AWS](#alerts-from-aws), and to a webhook if you enter one under Settings, Alerts. Send a test alert there before you need one. It says whether AWS and the webhook accepted it, which doesn't prove that it arrived.
 
-- **An alert about the same problem of the same plan is sent again after 3 days at the earliest.** Another error, or a file that wasn't skipped before, is a new problem and is sent at once. So is a failure after a backup that worked, and warnings after a backup without any.
+- **An alert about the same problem of the same plan is sent again after 3 days at the earliest.** Another error, a file that wasn't skipped before, or a drop in files that got larger is a new problem and is sent at once. So is a failure after a backup that worked, and warnings after a backup without any.
 - An alert that isn't accepted is sent again after 1, 5 and 15 minutes, and then every hour for 3 days. If a backup goes on or the database can be written again before that, the alert says that the problem is over. Until an alert is accepted, the failure shows under the bell and in the settings. Backups never wait for alerts.
 - Alerts name the install by the container's host name, which is `hostname` in [compose.yaml](compose.yaml).
 - Besides AWS, Rusticle contacts only the webhook. It sends no telemetry.

@@ -130,6 +130,7 @@ type message struct {
 
 	Snapshot string `json:"snapshot_id"`
 	Files    int64  `json:"total_files_processed"`
+	Size     int64  `json:"total_bytes_processed"`
 	New      int64  `json:"files_new"`
 	Changed  int64  `json:"files_changed"`
 	Added    int64  `json:"data_added_packed"`
@@ -242,14 +243,15 @@ type unreadFile struct {
 
 // backupResult is what a run records. Without a snapshot, the problem says why there is none.
 type backupResult struct {
-	snapshot              string
-	files, changed, added int64
-	unread                int // also counts files that are not listed
-	unreadFiles           []unreadFile
-	output                string // the end of it, unless a snapshot and the list say everything
-	problem               *attentionItem
-	final                 bool // trying again can't help
-	step                  int  // how far it got
+	snapshot                    string
+	files, size, changed, added int64
+	unread                      int // also counts files that are not listed
+	unreadFiles                 []unreadFile
+	output                      string // the end of it, unless a snapshot and the list say everything
+	problem                     *attentionItem
+	final                       bool // trying again can't help
+	step                        int  // how far it got
+	foundEmpty                  bool // a folder is empty that had files
 }
 
 const (
@@ -392,7 +394,7 @@ func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, la
 		return result, nil
 	}
 	result.snapshot = made.Snapshot
-	result.files, result.changed, result.added = made.Files, made.New+made.Changed, made.Added
+	result.files, result.size, result.changed, result.added = made.Files, made.Size, made.New+made.Changed, made.Added
 	if n := result.unread; n == 0 {
 		result.output = ""
 	} else {
@@ -433,6 +435,40 @@ func (r rustic) has(ctx context.Context, repo rusticRepository, label, id string
 		}
 	}
 	return false, nil
+}
+
+var notInSnapshot = regexp.MustCompile("Node `.*` not found in tree")
+
+// hadFiles says whether a snapshot has files in a folder, at any depth. It stops at the first one.
+func (r rustic) hadFiles(ctx context.Context, repo rusticRepository, snapshot, folder string) (had bool, err error) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	cmd, err := r.command(ctx, repo, "ls", "--long", "--recursive", "--cache-dir", filepath.Join(r.configDir, "cache"), "--", snapshot+":"+folder)
+	if err != nil {
+		return false, err
+	}
+	var read sync.WaitGroup
+	var stderr bytes.Buffer
+	fromStdout, stdout := io.Pipe()
+	cmd.Stdout, cmd.Stderr = stdout, &stderr
+	read.Go(func() {
+		readLines(fromStdout, func(line []byte) {
+			if len(line) > 0 && line[0] != 'd' { // as in ls -l
+				had = true
+				stop()
+			}
+		})
+	})
+	err = runLowPriority(cmd, r.pid)
+	stdout.Close()
+	read.Wait()
+	if had || err != nil && notInSnapshot.Match(stderr.Bytes()) {
+		return had, nil
+	}
+	if err != nil {
+		err = fmt.Errorf("%w: %s", err, strings.NewReplacer(repo.password, "[hidden]", repo.key.Secret, "[hidden]").Replace(stderr.String()))
+	}
+	return false, err
 }
 
 // output is what rustic says while it works.

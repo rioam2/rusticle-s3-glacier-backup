@@ -33,6 +33,12 @@ export type Run = {
   cancelledAt: number | null
   /** The place in runSteps where it failed or was cancelled, or null if unknown. */
   step: number | null
+  /** Whether it failed because a folder is empty that had files. */
+  foundEmpty: boolean
+  /** Whether much less is in its snapshot than in the last one that passed. */
+  dropped: boolean
+  /** When the user confirmed that, or null. */
+  dropConfirmedAt: number | null
   /** How many failed runs right before it this one makes up for. */
   retry: number
   /** When it is tried again, or null. */
@@ -43,7 +49,10 @@ export type Run = {
 }
 export type Plan = PlanSettings & {
   id: number
+  /** The last good one. A large drop in files counts once it is confirmed. */
   lastSnapshotAt: number | null
+  /** The run whose large drop in files nobody confirmed yet, or null. It has the newest snapshot. */
+  drop: number | null
   /** With the offset of the container's time zone, or null if the plan is disabled. */
   nextRunAt: string | null
   /** Since when it waits for its turn, or null. */

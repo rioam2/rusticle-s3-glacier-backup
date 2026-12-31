@@ -40,6 +40,10 @@ type run struct {
 	StalledSince *int64
 	CancelledAt  *int64
 	Step         *int
+	FoundEmpty   bool
+	Dropped      bool
+
+	DropConfirmedAt *int64
 	// Only when one run is read.
 	UnreadFiles []struct{ Path, Reason string }
 }

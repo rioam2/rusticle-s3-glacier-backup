@@ -139,7 +139,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	s.runsContext, s.stopRuns = context.WithCancel(context.Background())
 	// After listening, so that starting Rusticle twice by mistake doesn't end the other one's run. If this
 	// fails, the service still starts, because only then can it say what is wrong. The schedule tries again.
-	s.startNext()
+	s.startNext(false)
 	if _, problem := s.vault.exposure(); problem != "" {
 		s.log.Print(problem)
 	}
@@ -167,6 +167,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	signedIn.HandleFunc("GET /api/runs/{id}/log", s.runLog)
 	signedIn.HandleFunc("GET /api/runs/{id}/log.txt", s.fullLog)
 	signedIn.HandleFunc("POST /api/runs/{id}/cancel", s.cancelRun)
+	signedIn.HandleFunc("POST /api/runs/{id}/confirm-drop", s.confirmDrop)
 	signedIn.HandleFunc("GET /api/upload-limit", s.uploadLimit)
 	signedIn.HandleFunc("PUT /api/upload-limit", s.setUploadLimit)
 	signedIn.HandleFunc("GET /api/alerts", s.alerts)
