@@ -59,6 +59,19 @@ export type Plan = PlanSettings & {
   queuedAt: number | null
   /** The latest ones, newest first. */
   runs: Run[]
+  /** Whether it is protected. Waiting means that its schedule is newer than its last backup. */
+  health: Extract<
+    Status,
+    | 'healthy'
+    | 'onTimeWithWarnings'
+    | 'late'
+    | 'failed'
+    | 'interrupted'
+    | 'stalled'
+    | 'waiting'
+    | 'noBackupYet'
+    | 'disabled'
+  >
 }
 /** plan is the one that the folder belongs to, or 0. reason is why it can't be chosen. */
 export type Sources = { folders: { path: string; plan: number; reason: string }[]; classes: ApiClass[] }

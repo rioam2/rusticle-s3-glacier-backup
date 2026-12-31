@@ -14,8 +14,10 @@ export const keyId = 'AKIAIOSFODNN7EXAMPLE'
 export const secretKey = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
 
 /** CBOR, which CloudWatch answers in. Only what an alarm needs. */
-const cbor = (value: string | object): Buffer => {
+const cbor = (value: string | number | boolean | object): Buffer => {
   const head = (type: number, n: number) => Buffer.from([(type << 5) | 25, n >> 8, n & 255])
+  if (typeof value === 'boolean') return Buffer.from([value ? 0xf5 : 0xf4])
+  if (typeof value === 'number') return head(0, value)
   if (typeof value === 'string') return Buffer.concat([head(3, Buffer.byteLength(value)), Buffer.from(value)])
   if (Array.isArray(value)) return Buffer.concat([head(4, value.length), ...value.map(cbor)])
   const entries = Object.entries(value)
@@ -34,10 +36,18 @@ export class StandInAWS {
   readonly emails: string[] = []
   /** Refuses alerts by email. */
   refusesAlerts = false
+  /** Whether the missed-backup alarm is on, and how many of its addresses are confirmed. */
+  alarmOn = true
+  confirmed = 1
+  /** Refuses to say anything about alarms. */
+  refusesAlarms = false
+  /** Everything it was asked. */
+  asked = 0
   private server?: Server
 
   async start() {
     const server = (this.server = createServer(async (req, res) => {
+      this.asked++
       while (this.waiting) await new Promise((resolve) => setTimeout(resolve, 50))
       const url = new URL(req.url!, 'http://aws')
       const [, bucket, key] = url.pathname.split('/')
@@ -45,14 +55,33 @@ export class StandInAWS {
         res.writeHead(status, { 'Content-Type': 'application/xml' }).end(body)
       }
       if (url.pathname.endsWith('/operation/DescribeAlarms')) {
-        const AlarmActions = ['arn:aws:sns:eu-north-1:123456789012:rusticle-alerts']
+        const missedBackup = {
+          AlarmName: 'rusticle-missed-backup',
+          AlarmActions: ['arn:aws:sns:eu-north-1:123456789012:rusticle-alerts'],
+          ActionsEnabled: this.alarmOn,
+          StateValue: 'OK',
+          Period: 3600,
+          EvaluationPeriods: 48,
+        }
+        if (this.refusesAlarms) {
+          res.writeHead(403, { 'Smithy-Protocol': 'rpc-v2-cbor', 'Content-Type': 'application/cbor' })
+          res.end(cbor({ __type: 'AccessDenied' }))
+          return
+        }
         res.writeHead(200, { 'Smithy-Protocol': 'rpc-v2-cbor', 'Content-Type': 'application/cbor' })
-        res.end(cbor({ MetricAlarms: [{ AlarmName: 'rusticle-missed-backup', AlarmActions }] }))
+        res.end(cbor({ MetricAlarms: [missedBackup] }))
         return
       }
       if (req.method === 'POST' && url.pathname === '/') {
         let form = ''
         for await (const chunk of req) form += chunk
+        if (new URLSearchParams(form).get('Action') === 'GetTopicAttributes') {
+          const entry = (key: string, value: number) => `<entry><key>${key}</key><value>${value}</value></entry>`
+          return answer(
+            200,
+            `<GetTopicAttributesResponse><GetTopicAttributesResult><Attributes>${entry('SubscriptionsConfirmed', this.confirmed)}${entry('SubscriptionsPending', 1 - this.confirmed)}</Attributes></GetTopicAttributesResult></GetTopicAttributesResponse>`,
+          )
+        }
         if (this.refusesAlerts)
           return answer(403, '<ErrorResponse><Error><Code>AuthorizationError</Code></Error></ErrorResponse>')
         this.emails.push(new URLSearchParams(form).get('Subject')!)

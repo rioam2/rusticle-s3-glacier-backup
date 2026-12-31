@@ -62,7 +62,7 @@ func (r *resend) countTry(now time.Time) (giveUp bool) {
 
 // alert is the JSON body that the webhook gets. README.md documents it.
 type alert struct {
-	Event   string    `json:"event"` // run, stalled, late, database or test
+	Event   string    `json:"event"` // run, stalled, late, alarm, address, database or test
 	Install string    `json:"install"`
 	Time    time.Time `json:"time"`
 	Plan    string    `json:"plan,omitempty"`
@@ -92,6 +92,16 @@ func (a alert) email() (subject, text string) {
 			subject = "Rusticle: a backup is no longer late"
 		}
 		text += fmt.Sprintf("Plan: %s\n", a.Plan)
+	case "alarm":
+		subject = "Rusticle: the missed-backup alarm is off"
+		if a.over {
+			subject = "Rusticle: the missed-backup alarm is on again"
+		}
+	case "address":
+		subject = "Rusticle: confirm the address for AWS alerts"
+		if a.over {
+			subject = "Rusticle: the address for AWS alerts is confirmed"
+		}
 	case "database":
 		subject = "Rusticle: the database can't be written"
 		if a.over {

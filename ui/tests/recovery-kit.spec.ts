@@ -124,7 +124,7 @@ test('setup finished in another tab leads to the overview', async ({ page, servi
   await openKit(page, service)
   await service.confirmKit(page)
   await button(page, 'Download recovery kit').click()
-  await expect(heading(page)).toHaveText('Overview')
+  await expect(heading(page)).toHaveText('Nothing is backed up yet')
 })
 
 test('setup finished during a connection test leads to the overview', async ({ page, service }) => {
@@ -140,7 +140,7 @@ test('setup finished during a connection test leads to the overview', async ({ p
     await route.fulfill({ contentType: 'text/event-stream', body })
   })
   await button(page, 'Test connection').click()
-  await expect(heading(page)).toHaveText('Overview')
+  await expect(heading(page)).toHaveText('Nothing is backed up yet')
 })
 
 test('a password that cannot be read says so and can be read again', async ({ page, service }) => {

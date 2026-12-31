@@ -59,8 +59,9 @@ test('a webhook is added, tested, replaced and removed, and its address is never
   await expect(section(page)).toContainText('Not tried yet')
   await expect(section(page).getByText('Failed run', { exact: true })).toBeVisible()
   await expect(section(page).getByText('Stalled run', { exact: true })).toBeVisible()
+  await expect(section(page).getByText('Late plan', { exact: true })).toBeVisible()
   // Events of later versions, and formats that were decided against.
-  await expect(section(page)).not.toContainText(/Late plan|Restore|ntfy|Discord/)
+  await expect(section(page)).not.toContainText(/Restore|ntfy|Discord/)
   await expect(section(page).getByRole('button', { name: 'Save' })).toHaveAccessibleDescription(
     'No changes to the webhook.',
   )

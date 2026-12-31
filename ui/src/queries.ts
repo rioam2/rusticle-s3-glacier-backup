@@ -190,7 +190,9 @@ export type Connection = {
   keyId: string
   testedAt: string
   problem: { title: string; text: string } | null
-  limits: Record<'lockDays' | 'recoveryDays' | 'missedBackupHours' | 'massDeletion', Limit>
+  /** missedBackupAlarm is [on, firing] with 1 for yes, and alertAddresses is [confirmed, not confirmed yet]. */
+  limits: Record<'lockDays' | 'recoveryDays' | 'missedBackupHours' | 'massDeletion', Limit> &
+    Partial<Record<'missedBackupAlarm' | 'alertAddresses', Limit>>
 }
 
 const connectionKey = ['connection']
@@ -200,7 +202,23 @@ async function getConnection(): Promise<Connection> {
   return res.json()
 }
 
-export const useConnection = () => useQuery({ queryKey: connectionKey, queryFn: getConnection })
+// The service also reads the values from AWS while a page is open.
+export const useConnection = () =>
+  useQuery({ queryKey: connectionKey, queryFn: getConnection, refetchInterval: 5 * 60_000 })
+
+/** Has the service read the values from AWS now. Those that can't be read are marked as failed. */
+export function useRefreshAWS(onSessionEnd: () => void) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async () => {
+      // The service gives AWS 30 seconds.
+      const res = await fetch('/api/connection/refresh', { method: 'POST', signal: AbortSignal.timeout(40_000) })
+      if (res.status === 401) onSessionEnd()
+      else if (!res.ok) throw new Error(`refresh: ${res.status}`)
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: connectionKey }),
+  })
+}
 
 type Update = { checks: CheckItem[]; problem: { title: string; text: string } | null; passed: boolean }
 /** error is set if setup was finished in another tab during the test. */

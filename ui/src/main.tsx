@@ -2,11 +2,12 @@ import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/prea
 import { render } from 'preact'
 import { useCallback, useEffect, useState } from 'preact/hooks'
 import './base.css'
-import { Actions, Button } from './controls'
+import { Button } from './controls'
 import { Banner } from './feedback'
 import { Frame, sections } from './frame'
 import { duration, timeLeft } from './format'
 import { percentOf, useLive, type LiveRun } from './live'
+import { Overview } from './overview'
 import { runSteps } from './plan-data'
 import { PlanForm } from './plan-form'
 import { PlanPage, Plans, RunPage } from './plans'
@@ -56,7 +57,7 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
   const ended = useCallback(() => onSessionEnd({ state: 'signedOut', ended: 'unknown' }), [onSessionEnd])
   const { state, lostAt } = useLive(onSessionEnd)
   const queryClient = useQueryClient()
-  // Live updates say that a run started, stalled, was cancelled, ended or waits, or that an alert failed. The pages then read it again.
+  // Live updates say that a run started, stalled, was cancelled, ended or waits, or that something needs attention. The pages then read it again.
   const runs =
     state &&
     [
@@ -68,7 +69,7 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
   const attention = state?.attention.map((a) => a.text).join()
   useEffect(() => {
     if (runs) queryClient.invalidateQueries({ queryKey: runsKey })
-  }, [queryClient, runs])
+  }, [queryClient, runs, attention])
   useEffect(() => {
     if (runs) queryClient.invalidateQueries({ queryKey: alertsKey })
   }, [queryClient, runs, attention])
@@ -83,7 +84,13 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
     <Frame
       sections={sections}
       current={current}
-      attention={[...(problem ? [problem] : []), ...(state?.attention ?? [])]}
+      attention={[
+        ...(problem ? [problem] : []),
+        ...(state?.attention ?? []).map((a) => ({
+          ...a,
+          action: a.plan ? { label: 'Open plan', href: `/plans/${a.plan}` } : undefined,
+        })),
+      ]}
       running={state?.running.map((r) => ({
         title: `Backup · ${r.name}`,
         status: r.stalled ? 'stalled' : 'running',
@@ -114,24 +121,7 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
         ) : section === 'plans' ? (
           <PlanPage id={Number(id)} live={state} now={state?.time} onSessionEnd={ended} />
         ) : (
-          <>
-            <h1>Overview</h1>
-            <p>This page only shows that the service runs. Your backups and their results are under Runs.</p>
-            <Actions>
-              <Button href="/runs">Open Runs</Button>
-            </Actions>
-            {problem ? (
-              <Banner tone="danger" title={problem.title} takeFocus>
-                {problem.text}
-              </Banner>
-            ) : state ? (
-              <Banner tone="ok" title="The service is running">
-                Using rustic {state.rustic}.
-              </Banner>
-            ) : (
-              <p role="status">Checking the service…</p>
-            )}
-          </>
+          <Overview live={state} lost={lostAt !== undefined} now={state?.time} onSessionEnd={ended} />
         )}
       </div>
     </Frame>

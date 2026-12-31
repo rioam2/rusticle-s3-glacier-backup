@@ -155,6 +155,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	signedIn.HandleFunc("POST /api/connection", s.connect)
 	signedIn.HandleFunc("POST /api/connection/test", s.retest)
 	signedIn.HandleFunc("POST /api/connection/key", s.replaceKey)
+	signedIn.HandleFunc("POST /api/connection/refresh", s.refresh)
 	signedIn.HandleFunc("POST /api/repository-password", s.repositoryPassword)
 	signedIn.HandleFunc("POST /api/recovery-kit", s.recoveryKit)
 	signedIn.HandleFunc("POST /api/recovery-kit/confirmation", s.confirmKit)
@@ -199,6 +200,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	}()
 	s.runs.Go(s.followSchedules)
 	s.runs.Go(s.followAlerts)
+	s.runs.Go(s.followAWS)
 	return s, nil
 }
 

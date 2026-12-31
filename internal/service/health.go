@@ -13,12 +13,16 @@ const lateGrace = 12 * time.Hour
 
 // fresh says whether a backup from a time is still within the plan's interval and the grace period.
 func (p plan) fresh(from int64, now time.Time) bool {
-	days := 1
-	if p.Schedule.Day != nil {
-		days = 7
-	}
 	// By the calendar, because a day has 23 or 25 hours when clocks change.
-	return !now.After(time.Unix(from, 0).In(now.Location()).AddDate(0, 0, days).Add(lateGrace))
+	return !now.After(time.Unix(from, 0).In(now.Location()).AddDate(0, 0, p.days()).Add(lateGrace))
+}
+
+// days is the plan's interval.
+func (p plan) days() int {
+	if p.Schedule.Day != nil {
+		return 7
+	}
+	return 1
 }
 
 // upToDate says whether the last good backup is fresh. One from after now doesn't count: the clock was wrong then.
@@ -81,18 +85,90 @@ func (s *Service) concerns() (all []concern, err error) {
 		return nil, err
 	}
 	for _, p := range plans {
-		if !p.late(now) {
-			continue
-		}
-		why, err := s.whyLate(p)
+		latest, err := s.db.runs("plan = ? AND result <> 'cancelled' ORDER BY id DESC LIMIT 1", p.ID)
 		if err != nil {
 			return nil, err
 		}
-		// After the NAS was off, every plan is late, but is made up for at once. That needs no alert unless it takes long.
-		all = append(all, concern{attentionItem{p.Name + " is late", why}, "late", p.ID, p.Name, p.trying(now)})
+		// Runs send alerts of their own.
+		c := concern{event: "run", plan: p.ID, name: p.Name, silent: true}
+		switch p.health(now, len(latest) > 0 && s.stalledSince(latest[0].ID) != nil) {
+		case "late":
+			why, err := s.whyLate(p)
+			if err != nil {
+				return nil, err
+			}
+			// After the NAS was off, every plan is late, but is made up for at once. That needs no alert unless it takes long.
+			c.attentionItem, c.event, c.silent = attentionItem{p.Name + " is late", why}, "late", p.trying(now)
+		case "stalled":
+			c.attentionItem = attentionItem{p.Name + ": the backup makes no progress", "Other backups wait until it ends. " + storedSafe + " Open the plan to see it, and cancel it if it doesn't go on."}
+		case "failed":
+			c.attentionItem = attentionItem{p.Name + ": the latest backup failed", storedSafe + " Open the plan to see why, and what to do."}
+		case "interrupted":
+			c.attentionItem = attentionItem{p.Name + ": the latest backup was interrupted", storedSafe + " Open the plan to see whether it runs again."}
+		default:
+			continue
+		}
+		all = append(all, c)
+	}
+	aws, err := s.awsConcerns(plans)
+	return append(all, aws...), err
+}
+
+// awsConcerns are about the alarm that AWS sends when the whole NAS goes quiet. It uses the values that were read last.
+func (s *Service) awsConcerns(plans []plan) (all []concern, err error) {
+	limits, err := s.db.limits()
+	if err != nil {
+		return nil, err
+	}
+	add := func(event string, silent bool, title, text string) {
+		all = append(all, concern{attentionItem: attentionItem{title, text}, event: event, silent: silent})
+	}
+	if window := limits["missedBackupHours"].Values; window != nil && len(plans) > 0 {
+		shortest := 0 // hours between backups
+		for _, p := range plans {
+			if hours := 24 * p.days(); p.Enabled && (shortest == 0 || hours < shortest) {
+				shortest = hours
+			}
+		}
+		// A backup that ends a little later than the last one would already be too late, so equal isn't enough.
+		if fires := fmt.Sprintf("The missed-backup alarm on AWS fires after %d hours without a new snapshot from any plan. ", window[0]); shortest == 0 {
+			add("window", true, "No plan is enabled", fires+"Nothing is backed up until you enable a plan. "+storedSafe)
+		} else if shortest >= window[0] {
+			fix := "Let one plan run every day."
+			if shortest == 24 {
+				fix = "Raise missed_backup_window_hours in Terraform, for example to 48."
+			}
+			add("window", true, "No plan runs often enough for the missed-backup alarm", fires+
+				fmt.Sprintf("Your most frequent enabled plan runs every %d hours, so the alarm would also fire when nothing is wrong. ", shortest)+fix)
+		}
+	}
+	last, err := s.db.lastSuccess()
+	if err != nil || last == nil {
+		return all, err // a new alarm is off, and fires until the first backup
+	}
+	const again = " Then refresh the values from AWS on the overview."
+	switch alarm := limits["missedBackupAlarm"]; {
+	case alarm.Values == nil && alarm.Failed:
+		add("alarm", true, "Rusticle can't see whether the missed-backup alarm is on", "It could not be read from AWS yet. Rusticle tries again by itself. If this stays, test the connection in Settings.")
+		return all, nil
+	case alarm.Values == nil: // it is read in a moment
+		return all, nil
+	case alarm.Values[0] == 0:
+		add("alarm", false, "The missed-backup alarm is off", "If this NAS stops working, nobody tells you that backups stopped. Set missed_backup_alarm_enabled = true in Terraform and run “terraform apply”."+again)
+	case alarm.Values[1] == 1 && alarm.ReadAt.Sub(time.Unix(*last, 0)) > alarmDelay:
+		add("alarm", true, "The missed-backup alarm is firing", fmt.Sprintf("On %s, AWS had seen no new snapshot from any plan for too long. It ends by itself after the next good backup.", utc(*alarm.ReadAt)))
+	}
+	switch addresses := limits["alertAddresses"]; {
+	case addresses.Values == nil && addresses.Failed:
+		add("address", true, "Rusticle can't see whether the address for AWS alerts is confirmed", "It could not be read from AWS yet. Rusticle tries again by itself. If this stays, test the connection in Settings.")
+	case addresses.Values != nil && (addresses.Values[0] == 0 || addresses.Values[1] > 0):
+		add("address", false, "The address for AWS alerts is not confirmed", "AWS sends no alerts to it until you click the link in the email “AWS Notification - Subscription Confirmation”. If the link is gone or no longer works, run “terraform apply -replace=aws_sns_topic_subscription.alert_email” to get a new one."+again)
 	}
 	return all, nil
 }
+
+// alarmDelay is how long the alarm may take to notice a new snapshot.
+const alarmDelay = time.Hour
 
 func (s *Service) whyLate(p plan) (string, error) {
 	text := "No backup of this plan has succeeded yet. Nothing is stored for it."
@@ -157,7 +233,7 @@ func (s *Service) tellConcerns() error {
 	}
 	for _, n := range s.notices {
 		if n.lasting() && !n.over && !open(n.Event, n.plan) {
-			s.over(n.Event, n.plan, n.Title+", but no longer", fmt.Sprintf("This is over since %s. %s", utc(s.now()), storedSafe))
+			s.over(n.Event, n.plan, "No longer a problem: "+n.Title, fmt.Sprintf("This is over since %s. %s", utc(s.now()), storedSafe))
 		}
 	}
 	for t := range known {
@@ -168,6 +244,12 @@ func (s *Service) tellConcerns() error {
 		}
 	}
 	return nil
+}
+
+// lastSuccess is when the latest snapshot of any plan was finished, or nil.
+func (s *store) lastSuccess() (at *int64, err error) {
+	err = s.QueryRow("SELECT max(ended_at) FROM runs WHERE snapshot IS NOT NULL").Scan(&at)
+	return at, err
 }
 
 // told says which channels know of which concern.

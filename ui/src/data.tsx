@@ -37,12 +37,15 @@ export function LedgerEntry({
   title,
   status,
   meta,
+  action,
   children,
 }: {
   margin: ComponentChildren
-  title: string
+  title: ComponentChildren
   status?: ComponentChildren
   meta?: ComponentChildren
+  /** Below the text. */
+  action?: ComponentChildren
   children?: ComponentChildren
 }) {
   return (
@@ -55,6 +58,7 @@ export function LedgerEntry({
           <span class="flex flex-wrap items-center gap-x-2.5 gap-y-2 desktop:ml-auto">{meta}</span>
         </div>
         {children && <p class="mt-2 text-muted [&_strong]:text-danger">{children}</p>}
+        {action && <div class="mt-3 flex flex-col items-start gap-3 empty:hidden">{action}</div>}
       </div>
     </article>
   )

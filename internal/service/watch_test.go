@@ -88,7 +88,7 @@ func TestNothingRunsWhileTheDatabaseCannotBeWrittenAndTheAlertIsSent(t *testing.
 	if r := i.backUp(t, 1); r.Result != "succeeded" {
 		t.Errorf("run afterwards = %+v", r)
 	}
-	if got := i.attention(t); got != "[]" {
+	if got := i.attention(t); strings.Contains(got, "Alerts by") {
 		t.Errorf("under the bell = %s", got)
 	}
 }
@@ -341,7 +341,7 @@ func TestAnAlertThatNobodyGotIsStillSentOnceTheProblemIsOver(t *testing.T) {
 		if h := hook.alerts(); len(h) != emails || strings.Contains(h[emails-1].Title, "for a while") {
 			t.Errorf("%s: posts = %+v, want only the one from when it began", what, h)
 		}
-		if got := i.attention(t); got != "[]" {
+		if got := i.attention(t); strings.Contains(got, "Alerts by") {
 			t.Errorf("%s: under the bell = %s", what, got)
 		}
 		aws.set(func() { aws.refused = []string{"Publish"} })
