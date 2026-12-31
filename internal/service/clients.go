@@ -133,3 +133,9 @@ func (a *attempts) forget(addr netip.Addr) {
 	key, _ := a.entry(addr)
 	delete(a.clients, key)
 }
+
+func (a *attempts) forgetAll() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	clear(a.clients)
+}

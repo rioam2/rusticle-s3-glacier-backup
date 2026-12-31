@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
@@ -78,50 +79,81 @@ func passwordMatches(password, stored string) (bool, error) {
 	return subtle.ConstantTimeCompare(argon2id(password, salt, time, memory, threads), hash) == 1, nil
 }
 
-// sessions are kept in memory only, so that using the UI doesn't wake the disks.
+// sessions are kept in memory only, so that using the UI doesn't wake the disks. Each belongs to one stored
+// password and ends with it, because the command line can reset that while the service runs.
 type sessions struct {
 	now      func() time.Time
+	db       *store
+	attempts *attempts
 	mu       sync.Mutex
-	lastUsed map[string]time.Time // by token; ended ones stay until the next sign-in
+	password string             // the last stored hash that could be read
+	byToken  map[string]session // ended ones stay until the next sign-in
 }
 
-func (s *sessions) start() (token string) {
+type session struct {
+	password string // the stored hash that it began with
+	lastUsed time.Time
+}
+
+// adminPassword is the stored hash. A new one lifts the pauses for wrong guesses at the old one.
+func (s *sessions) adminPassword() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for token, used := range s.lastUsed {
-		if s.now().Sub(used) >= sessionIdle {
-			delete(s.lastUsed, token)
+	return s.read()
+}
+
+// read needs the lock.
+func (s *sessions) read() (string, error) {
+	hash, err := s.db.adminPassword()
+	if err == nil && hash != s.password {
+		s.password = hash
+		s.attempts.forgetAll()
+	}
+	return hash, err
+}
+
+func (s *sessions) start(password string) (token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read()
+	for token, session := range s.byToken {
+		if session.password != s.password || s.now().Sub(session.lastUsed) >= sessionIdle {
+			delete(s.byToken, token)
 		}
 	}
 	token = rand.Text()
-	s.lastUsed[token] = s.now()
+	s.byToken[token] = session{password, s.now()}
 	return token
 }
 
 func (s *sessions) end(token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.lastUsed, token)
+	delete(s.byToken, token)
 }
 
 // keepAlive counts as activity, but doesn't bring back a session that is over.
 func (s *sessions) keepAlive(token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if used, known := s.lastUsed[token]; known && s.now().Sub(used) < sessionIdle {
-		s.lastUsed[token] = s.now()
+	if known, ok := s.byToken[token]; ok && s.now().Sub(known.lastUsed) < sessionIdle {
+		s.byToken[token] = session{known.password, s.now()}
 	}
 }
 
-// check also says whether a session that is over ended by inactivity.
+// check also says whether a session that is over ended by inactivity. While the database can't be read, the
+// last known password counts, so that a page can still show what is wrong.
 func (s *sessions) check(token string) (signedIn, inactive bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	used, known := s.lastUsed[token]
-	if !known {
+	known, ok := s.byToken[token]
+	if !ok {
 		return false, false
 	}
-	if s.now().Sub(used) >= sessionIdle {
+	if s.read(); known.password != s.password {
+		return false, false
+	}
+	if s.now().Sub(known.lastUsed) >= sessionIdle {
 		return false, true
 	}
 	return true, false
@@ -143,6 +175,8 @@ func (s *Service) sessionToken(r *http.Request) string {
 	return c.Value
 }
 
+const signInFirst = "sign in first" // the page tells it from a wrong password
+
 // signedInOnly guards the API. Only actions are activity here, because pages also read by
 // themselves. They report through session that someone opened them.
 func (s *Service) signedInOnly(h http.Handler) http.Handler {
@@ -152,7 +186,7 @@ func (s *Service) signedInOnly(h http.Handler) http.Handler {
 			s.sessions.keepAlive(token)
 		}
 		if signedIn, _ := s.sessions.check(token); !signedIn {
-			refuse(w, http.StatusUnauthorized, "sign in first")
+			refuse(w, http.StatusUnauthorized, signInFirst)
 			return
 		}
 		h.ServeHTTP(w, r)
@@ -162,7 +196,7 @@ func (s *Service) signedInOnly(h http.Handler) http.Handler {
 // session is what the page asks when someone opens it or returns to it, which is activity.
 // It adds "passive" when it asks by itself, because its live updates stopped.
 func (s *Service) session(w http.ResponseWriter, r *http.Request) {
-	hash, err := s.db.adminPassword()
+	hash, err := s.sessions.adminPassword()
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -219,11 +253,12 @@ func (s *Service) setup(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if utf8.RuneCountInString(password) < minPasswordSize {
-		refuse(w, http.StatusBadRequest, fmt.Sprintf("the admin password needs at least %d characters", minPasswordSize))
+	if tooShort(password) {
+		refuse(w, http.StatusBadRequest, errTooShort.Error())
 		return
 	}
-	created, err := s.db.createAdmin(hashPassword(password))
+	hash := hashPassword(password)
+	created, err := s.db.createAdmin(hash)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -232,15 +267,19 @@ func (s *Service) setup(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusConflict, alreadyClaimed)
 		return
 	}
-	s.startSession(w, r)
+	s.startSession(w, r, hash)
 }
+
+var errTooShort = fmt.Errorf("the admin password needs at least %d characters", minPasswordSize)
+
+func tooShort(password string) bool { return utf8.RuneCountInString(password) < minPasswordSize }
 
 func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Password string }
 	if !readJSON(w, r, &in) {
 		return
 	}
-	hash, err := s.db.adminPassword()
+	hash, err := s.sessions.adminPassword()
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -250,13 +289,63 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.attempt(w, r, func() (bool, error) { return passwordMatches(in.Password, hash) }) {
-		s.startSession(w, r)
+		s.startSession(w, r, hash)
 	}
 }
 
-func (s *Service) startSession(w http.ResponseWriter, r *http.Request) {
+// changePassword needs the current password, because someone else may use a session that was left open or stolen.
+func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Current, New string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if tooShort(in.New) {
+		refuse(w, http.StatusBadRequest, errTooShort.Error())
+		return
+	}
+	old, err := s.sessions.adminPassword()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !s.attempt(w, r, func() (bool, error) { return passwordMatches(in.Current, old) }) {
+		return
+	}
+	hash := hashPassword(in.New)
+	changed, err := s.db.changePassword(old, hash)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !changed { // it was changed elsewhere meanwhile, which ended this session
+		refuse(w, http.StatusUnauthorized, signInFirst)
+		return
+	}
+	s.startSession(w, r, hash) // a new one, in case the cookie was copied
+}
+
+// ResetPassword replaces a forgotten admin password. A running service notices it, and ends every session.
+func ResetPassword(configDir, password string) error {
+	const longest = 1000 // characters. The API refuses requests with much more
+	switch {
+	case tooShort(password):
+		return errTooShort
+	case utf8.RuneCountInString(password) > longest:
+		return fmt.Errorf("the admin password can have at most %d characters", longest)
+	case !utf8.ValidString(password) || strings.ContainsFunc(password, unicode.IsControl):
+		return errors.New("it holds something that can't be typed on the sign-in page, such as an arrow key")
+	}
+	reset, err := resetPassword(configDir, hashPassword(password))
+	if err == nil && !reset {
+		err = errors.New("setup is not finished, so there is none yet; open Rusticle's page and choose one there")
+	}
+	return err
+}
+
+// startSession takes the stored hash that the password was checked against.
+func (s *Service) startSession(w http.ResponseWriter, r *http.Request, password string) {
 	s.sessions.end(s.sessionToken(r))
-	s.setCookie(w, r, http.Cookie{Value: s.sessions.start()})
+	s.setCookie(w, r, http.Cookie{Value: s.sessions.start(password)})
 	w.WriteHeader(http.StatusNoContent)
 }
 

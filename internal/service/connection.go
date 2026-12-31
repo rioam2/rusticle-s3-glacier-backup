@@ -21,6 +21,7 @@ type lastTest struct {
 type connection struct {
 	settingsBlock string // as printed by Terraform
 	key           backupKey
+	sealedKey     []byte // as stored. Sealing the same key again gives another value
 	lastTest      lastTest
 }
 
@@ -59,47 +60,102 @@ func (s *Service) connect(w http.ResponseWriter, r *http.Request) {
 	if !s.kitUnconfirmed(w) {
 		return
 	}
-	refuseField := func(field, reason string) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"field": field, "error": reason + " Nothing was saved."})
-	}
 	block, plain, err := parseSettingsBlock(in.SettingsBlock)
-	c := connection{settingsBlock: plain, key: backupKey{strings.TrimSpace(in.KeyID), strings.TrimSpace(in.SecretKey)}}
-	switch {
-	case err != nil:
-		refuseField("settingsBlock", err.Error())
-	case c.key.ID == "":
-		refuseField("keyId", "Enter the backup key ID.")
-	case c.key.Secret == "":
-		refuseField("secretKey", "Enter the backup secret key.")
-	default:
-		t := &connectionTest{block: block, safe: "Nothing was saved and no data was changed."}
-		s.test(w, r, &c, t, setupChecks, func() error {
-			if c.lastTest.Problem != nil {
-				return nil
-			}
-			return s.db.saveConnection(s.vault, c)
-		})
+	if err != nil {
+		refuseField(w, "settingsBlock", err.Error())
+		return
 	}
+	key, ok := typedKey(w, in.KeyID, in.SecretKey)
+	if !ok {
+		return
+	}
+	c := connection{settingsBlock: plain, key: key}
+	t := &connectionTest{block: block, safe: "Nothing was saved and no data was changed."}
+	s.test(w, r, &c, t, setupChecks, func() error {
+		if c.lastTest.Problem != nil {
+			return nil
+		}
+		return s.db.saveConnection(s.vault, c)
+	})
+}
+
+func refuseField(w http.ResponseWriter, field, reason string) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"field": field, "error": reason + " Nothing was saved."})
+}
+
+// typedKey answers the request unless ok.
+func typedKey(w http.ResponseWriter, id, secret string) (key backupKey, ok bool) {
+	key = backupKey{strings.TrimSpace(id), strings.TrimSpace(secret)}
+	switch {
+	case key.ID == "":
+		refuseField(w, "keyId", "Enter the backup key ID.")
+	case key.Secret == "":
+		refuseField(w, "secretKey", "Enter the backup secret key.")
+	default:
+		return key, true
+	}
+	return key, false
 }
 
 // retest tests the stored connection.
 func (s *Service) retest(w http.ResponseWriter, r *http.Request) {
-	c, err := s.db.connection(s.vault)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	if c == nil {
-		refuse(w, http.StatusConflict, notConnected)
-		return
-	}
-	block, _, err := parseSettingsBlock(c.settingsBlock)
-	if err != nil {
-		s.fail(w, err)
+	c, block, ok := s.storedConnection(w)
+	if !ok {
 		return
 	}
 	t := &connectionTest{block: block, safe: "Your stored backups are not affected."}
-	s.test(w, r, c, t, storedChecks, func() error { return s.db.saveLastTest(c.lastTest) })
+	s.test(w, r, c, t, storedChecks, func() error { return s.db.saveLastTest(*c) })
+}
+
+// replaceKey tests another backup key, and saves it only if every check passes. A backup that is running goes on
+// with the old key, because rustic got it when it started.
+func (s *Service) replaceKey(w http.ResponseWriter, r *http.Request) {
+	var in struct{ KeyID, SecretKey string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	key, ok := typedKey(w, in.KeyID, in.SecretKey)
+	if !ok {
+		return
+	}
+	c, block, ok := s.storedConnection(w)
+	if !ok {
+		return
+	}
+	if key.ID == c.key.ID { // the page would next say how to delete it
+		refuseField(w, "keyId", "Rusticle already uses this key. Create a new one.")
+		return
+	}
+	c.key = key
+	t := &connectionTest{block: block, safe: "Rusticle keeps the current key, and no data was changed."}
+	s.test(w, r, c, t, storedChecks, func() error {
+		if c.lastTest.Problem != nil {
+			return nil
+		}
+		if err := s.db.replaceKey(s.vault, *c); err != nil {
+			return err
+		}
+		s.knownConnection() // alerts keep it for when the database can't be read
+		return nil
+	})
+}
+
+// storedConnection answers the request unless ok.
+func (s *Service) storedConnection(w http.ResponseWriter) (c *connection, block settingsBlock, ok bool) {
+	c, err := s.db.connection(s.vault)
+	if err != nil {
+		s.fail(w, err)
+		return nil, block, false
+	}
+	if c == nil {
+		refuse(w, http.StatusConflict, notConnected)
+		return nil, block, false
+	}
+	if block, _, err = parseSettingsBlock(c.settingsBlock); err != nil {
+		s.fail(w, err)
+		return nil, block, false
+	}
+	return c, block, true
 }
 
 // test answers with a stream that repeats the state of all checks after each change. The last
@@ -197,11 +253,10 @@ const backupKeySecret = "backup-key"
 // connection returns nil before setup has connected Rusticle.
 func (s *store) connection(v *vault) (*connection, error) {
 	var c connection
-	var sealed []byte
 	var testedAt int64
 	var title, text sql.NullString
 	err := s.QueryRow("SELECT settings_block, tested_at, problem_title, problem_text, value FROM connection JOIN secrets ON name = ?", backupKeySecret).
-		Scan(&c.settingsBlock, &testedAt, &title, &text, &sealed)
+		Scan(&c.settingsBlock, &testedAt, &title, &text, &c.sealedKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -212,7 +267,7 @@ func (s *store) connection(v *vault) (*connection, error) {
 	if title.Valid {
 		c.lastTest.Problem = &attentionItem{title.String, text.String}
 	}
-	key, err := v.open(backupKeySecret, sealed)
+	key, err := v.open(backupKeySecret, c.sealedKey)
 	if err != nil {
 		return nil, fmt.Errorf("the stored backup key: %w", err)
 	}
@@ -291,13 +346,42 @@ func (s *store) saveConnection(v *vault, c connection) error {
 	return tx.Commit()
 }
 
-func (s *store) saveLastTest(t lastTest) error {
+// replaceKey fails if the key that c was read with is no longer the stored one.
+func (s *store) replaceKey(v *vault, c connection) error {
+	key, err := json.Marshal(c.key)
+	if err != nil {
+		return err
+	}
+	tx, err := s.begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE secrets SET value = ? WHERE name = ? AND value = ?", v.seal(backupKeySecret, key), backupKeySecret, c.sealedKey)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(err, errors.New("the backup key was replaced elsewhere during the test, so this one was not saved"))
+	}
+	if err := writeLastTest(tx, c.lastTest); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// saveLastTest leaves out a result about a key that was replaced during the test.
+func (s *store) saveLastTest(c connection) error {
 	tx, err := s.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := writeLastTest(tx, t); err != nil {
+	var current bool
+	if err := tx.QueryRow("SELECT EXISTS (SELECT * FROM secrets WHERE name = ? AND value = ?)", backupKeySecret, c.sealedKey).Scan(&current); err != nil || !current {
+		return err
+	}
+	if err := writeLastTest(tx, c.lastTest); err != nil {
 		return err
 	}
 	return tx.Commit()

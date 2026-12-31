@@ -203,6 +203,22 @@ func TestPasswordAndEncryptionKeyStayPrivate(t *testing.T) {
 	w.send(t, "POST", "/api/session", body{"password": second})
 	w.send(t, "GET", "/api/session", nil)
 	w.follow(t)()
+	const third, fourth = "the third password", `the "fourth" password`
+	w.changePassword(t, typo, third)
+	w.changePassword(t, second, "tiny pass")
+	if a := w.changePassword(t, second, third); a.status != 204 {
+		t.Fatalf("change = %+v", a)
+	}
+	for _, input := range []string{"tiny pass", fourth} {
+		said, err := resetPassword(t, w.configDir, input)
+		if (err == nil) != (input == fourth) {
+			t.Fatalf("reset = %v, %s", err, said)
+		}
+		w.log.Write([]byte(said))
+	}
+	if status := w.signIn(t, fourth); status != 204 {
+		t.Fatalf("sign in after the reset = %d", status)
+	}
 	key, err := os.ReadFile(filepath.Join(w.configDir, "encryption.key"))
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +231,7 @@ func TestPasswordAndEncryptionKeyStayPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.wantNoLeaks(t, second, typo, strings.TrimSpace(string(key)), string(rawKey))
+	w.wantNoLeaks(t, second, typo, third, fourth, "tiny pass", strings.TrimSpace(string(key)), string(rawKey))
 }
 
 // The check above is only worth something if it can fail.

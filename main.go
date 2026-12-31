@@ -1,8 +1,11 @@
-// Command rusticle runs the Rusticle service, or checks a running one with "rusticle healthcheck".
+// Command rusticle runs the Rusticle service. "rusticle healthcheck" checks a running one, and "rusticle
+// reset-password" replaces a forgotten admin password.
 package main
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,8 +15,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/term"
 
 	"github.com/rioam2/rusticle-s3-glacier-backup/internal/service"
 )
@@ -44,6 +50,10 @@ func main() {
 		})
 	case "healthcheck":
 		err = healthcheck(*listen)
+	case "reset-password":
+		if err = resetPassword(*configDir, flag.NArg() > 1); err != nil {
+			err = fmt.Errorf("the admin password was not changed: %w", err)
+		}
 	default:
 		err = fmt.Errorf("unknown command %q", flag.Arg(0))
 	}
@@ -80,5 +90,45 @@ func healthcheck(listen string) error {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		return fmt.Errorf("%s: %s", res.Status, body)
 	}
+	return nil
+}
+
+// resetPassword asks for the new password in a terminal. Without one, it reads a line, such as from a pipe.
+func resetPassword(configDir string, inCommand bool) error {
+	if inCommand {
+		return errors.New("don't make the password part of the command, where others can read it; leave it out, and Rusticle asks for it")
+	}
+	var password string
+	if stdin := int(os.Stdin.Fd()); term.IsTerminal(stdin) {
+		ask := func(prompt string) (string, error) {
+			fmt.Fprint(os.Stderr, prompt)
+			typed, err := term.ReadPassword(stdin)
+			fmt.Fprintln(os.Stderr)
+			return string(typed), err
+		}
+		var err error
+		if password, err = ask("New admin password, which is not shown: "); err != nil {
+			return err
+		}
+		repeated, err := ask("Repeat it: ")
+		if err != nil {
+			return err
+		}
+		if repeated != password {
+			return errors.New("the two passwords differ")
+		}
+	} else {
+		line, err := bufio.NewReader(io.LimitReader(os.Stdin, 4096)).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if password = strings.TrimRight(line, "\r\n"); password == "" {
+			return errors.New("there is no terminal to ask for it; use \"docker exec -it\", or send it as one line to \"docker exec -i\"")
+		}
+	}
+	if err := service.ResetPassword(configDir, password); err != nil {
+		return err
+	}
+	fmt.Println("The admin password was changed, and every browser is signed out.")
 	return nil
 }
