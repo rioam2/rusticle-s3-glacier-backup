@@ -113,7 +113,7 @@ To download it again, open Settings and enter the admin password.
 A disk that isn't mounted often leaves an empty folder behind. So that this never counts as a good backup, Rusticle checks twice:
 
 - **Before a backup, every folder of the plan must be there.** The backup fails if one is missing, doesn't answer within a minute, or is empty although the previous snapshot has files in it. If the folder is meant to be empty, choose **Back up anyway**. That counts for one run: its retries and later scheduled backups are checked again.
-- **After a backup, a drop of 10% or more is a warning.** Rusticle compares the number of files and their total size with the plan's last snapshot that passed this check, and either drop is enough. The snapshot is kept, and you get an alert.
+- **After a backup, a drop of 10% or more is a warning.** Rusticle compares the number of files and their total size with the plan's last snapshot that passed this check, and either drop is enough. The snapshot is kept, you get an alert, and the drop stays under the bell until it is settled.
 
 A plan with a large drop must not lose older snapshots, so its retention stops. It may go on once you confirm the drop or a later backup has the files again. Another backup with the same files missing changes nothing. This version doesn't remove snapshots yet, so for now nothing else happens.
 

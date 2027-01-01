@@ -46,7 +46,7 @@ function verdict(plans: Plan[], concerns: number, now: string): { title: Compone
   const lead = (...first: string[]) => [...first, ...rest].join(' ')
   if (bad.length === 1) {
     const [plan] = bad
-    const safe = plan.lastSnapshotAt ? 'Your stored backups are not affected.' : 'Nothing is stored for it yet.'
+    const safe = plan.lastBackupAt ? 'Your stored backups are not affected.' : 'Nothing is stored for it yet.'
     const late = lateFor(plan, now)
     const title =
       plan.health === 'late' ? (
@@ -255,7 +255,11 @@ export function Overview({ live, lost, now, onSessionEnd }: PageProps & { live?:
                       Enable plan
                     </Button>
                   ) : plan.health === 'noBackupYet' && !plan.queuedAt && running?.plan !== plan.id ? (
-                    <Button icon="run" busy={runNow.starting === plan.id} onClick={() => runNow.start(plan.id)}>
+                    <Button
+                      icon="run"
+                      busy={runNow.starting === plan.id}
+                      onClick={() => runNow.start({ plan: plan.id })}
+                    >
                       Run now
                     </Button>
                   ) : plan.health === 'onTimeWithWarnings' ? (

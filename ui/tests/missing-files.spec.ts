@@ -50,7 +50,7 @@ test('an empty folder fails the backup, and can be let through once', async ({ p
   await page.getByRole('button', { name: back }).click()
   await dialog.getByRole('button', { name: back }).click()
   await expect(page).toHaveURL(/runs\/3$/)
-  await expect(page.getByText('Large drop in files')).toBeVisible({ timeout: 15_000 }) // the page updates every 5 seconds
+  await expect(page.getByRole('main').getByText('Large drop in files')).toBeVisible({ timeout: 15_000 }) // the page updates every 5 seconds
   // Only the plan's latest run offers it.
   await page.goto(service.url + '/runs/2')
   await expect(page.getByRole('button', { name: 'Run plan now' })).toBeVisible()
@@ -74,7 +74,7 @@ test('a large drop in files is confirmed on the backup that has it', async ({ pa
   await page.goto(service.url + '/plans')
   await expect(page.getByText('Large drop in files. Check that every disk is mounted. See the run.')).toBeVisible()
   await page.goto(service.url + '/plans/1')
-  await expect(page.getByText('Large drop in files')).toBeVisible()
+  await expect(page.getByRole('main').getByText('Large drop in files')).toBeVisible()
   await page.route('**/api/runs/3/confirm-drop', (route) =>
     route.fulfill({ status: 409, json: { error: 'a newer backup was made in the meantime, so look at that one' } }),
   )
@@ -106,6 +106,10 @@ test('a drop stays in sight when a later backup fails', async ({ page, service }
   await run()
   await page.goto(service.url + '/plans/1')
   await expect(page.getByText('The backup failed')).toBeVisible()
+  const bell = page.getByRole('button', { name: /^Needs attention/ })
+  await bell.click()
+  await expect(page.getByText('Photos: a large drop in files')).toBeVisible()
+  await bell.click()
   await page.getByRole('link', { name: 'See the backup with the drop' }).click()
   await expect(page).toHaveURL(/runs\/2$/)
   await expect(page.getByRole('button', { name: 'Confirm the drop' })).toBeVisible()
@@ -124,7 +128,12 @@ for (const [size, viewport] of [
       await run()
       const check = async (path: string, name: string, shown: string) => {
         if (path) await page.goto(service.url + path)
-        await expect(page.getByText(shown).first()).toBeVisible()
+        await expect(
+          page
+            .getByRole(path ? 'main' : 'dialog')
+            .getByText(shown)
+            .first(),
+        ).toBeVisible()
         await expectAccessible(page)
         if (process.env.SHOTS)
           await page.screenshot({

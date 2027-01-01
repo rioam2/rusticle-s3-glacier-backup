@@ -308,15 +308,7 @@ func (s *Service) readAWS(ctx context.Context) error {
 	if ctx.Err() != nil || reflect.DeepEqual(old, c.lastTest.Limits) {
 		return ctx.Err()
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := writeLimits(tx, c.lastTest.Limits); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.db.ifCurrent(*c, func(tx *sql.Tx) error { return writeLimits(tx, c.lastTest.Limits) })
 }
 
 func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
@@ -452,8 +444,12 @@ func (s *store) replaceKey(v *vault, c connection) error {
 	return tx.Commit()
 }
 
-// saveLastTest leaves out a result about a key that was replaced during the test.
 func (s *store) saveLastTest(c connection) error {
+	return s.ifCurrent(c, func(tx *sql.Tx) error { return writeLastTest(tx, c.lastTest) })
+}
+
+// ifCurrent saves what AWS answered, unless the key that asked was replaced meanwhile.
+func (s *store) ifCurrent(c connection, write func(*sql.Tx) error) error {
 	tx, err := s.Begin()
 	if err != nil {
 		return err
@@ -463,7 +459,7 @@ func (s *store) saveLastTest(c connection) error {
 	if err := tx.QueryRow("SELECT EXISTS (SELECT * FROM secrets WHERE name = ? AND value = ?)", backupKeySecret, c.sealedKey).Scan(&current); err != nil || !current {
 		return err
 	}
-	if err := writeLastTest(tx, c.lastTest); err != nil {
+	if err := write(tx); err != nil {
 		return err
 	}
 	return tx.Commit()

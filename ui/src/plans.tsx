@@ -119,9 +119,9 @@ const startOf = ({ startedAt, queuedAt, queuedBehind }: Run) =>
 export const stalledFor = (now?: string, run?: Run) =>
   now && run?.stalledSince ? `${Math.floor((Date.parse(now) / 1000 - run.stalledSince) / 3600)} h` : undefined
 
-/** How long ago the last good backup ended, or undefined without one. */
-export const lateFor = ({ lastSnapshotAt }: Plan, now: string) =>
-  lastSnapshotAt ? count(Math.max(1, Math.floor((Date.parse(now) / 1000 - lastSnapshotAt) / 86_400)), 'day') : undefined
+/** How long ago the last backup that succeeded ended, or undefined without one. */
+export const lateFor = ({ lastBackupAt }: Plan, now: string) =>
+  lastBackupAt ? count(Math.max(1, Math.floor((Date.parse(now) / 1000 - lastBackupAt) / 86_400)), 'day') : undefined
 
 /** What the plan does now or how its last run ended, but never instead of being late. */
 const PlanChip = ({ plan, now }: { plan: Plan; now?: string }) =>

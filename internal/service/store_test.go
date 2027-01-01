@@ -276,10 +276,10 @@ func TestPlansFromBeforeLateAlertsAreJudgedByTheirOldRuns(t *testing.T) {
 	dir := t.TempDir()
 	db := filepath.Join(dir, "rusticle.db")
 	files, err := filepath.Glob("migrations/*.sql")
-	if err != nil || len(files) < 11 {
+	if err != nil || len(files) < 12 {
 		t.Fatalf("migrations = %v, %v", files, err)
 	}
-	for _, name := range files[:10] {
+	for _, name := range files[:11] {
 		text, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -295,7 +295,7 @@ func TestPlansFromBeforeLateAlertsAreJudgedByTheirOldRuns(t *testing.T) {
 		INSERT INTO runs (id, plan, name, folders, exclusions, storage_class, started_at, ended_at, result, snapshot, files, changed, added, unread, output, queued_at, alert_due, retry) VALUES
 			(3, 1, 'Old', '["/source/a"]', '[]', 'GLACIER', 1892689000, 1892689445, 'succeeded', 'abc', 5, 4, 3, 0, '', 1892689000, 0, 0),
 			(4, 2, 'Recent', '["/source/b"]', '[]', 'GLACIER', 1893549000, 1893549845, 'succeeded', 'def', 5, 4, 3, 0, '', 1893549000, 0, 0);
-		PRAGMA user_version = 10`)
+		PRAGMA user_version = 11`)
 	i := start(t, options(dir, newClock())).claim(t)
 	var got []string
 	for _, p := range i.plans(t) {

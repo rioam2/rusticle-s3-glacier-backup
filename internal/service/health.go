@@ -25,14 +25,14 @@ func (p plan) days() int {
 	return 1
 }
 
-// upToDate says whether the last good backup is fresh. One from after now doesn't count: the clock was wrong then.
+// upToDate says whether the last backup that succeeded is fresh, with a large drop in files or not. One from after now doesn't count: the clock was wrong then.
 func (p plan) upToDate(now time.Time) bool {
-	return p.LastSnapshotAt != nil && time.Unix(*p.LastSnapshotAt, 0).Sub(now) < lateGrace && p.fresh(*p.LastSnapshotAt, now)
+	return p.LastBackupAt != nil && time.Unix(*p.LastBackupAt, 0).Sub(now) < lateGrace && p.fresh(*p.LastBackupAt, now)
 }
 
 // late leaves out a first backup that is running, because it can take days and nothing gets out of date meanwhile.
 func (p plan) late(now time.Time) bool {
-	return p.Enabled && !p.upToDate(now) && !p.fresh(p.scheduled, now) && (p.LastSnapshotAt != nil || !p.running)
+	return p.Enabled && !p.upToDate(now) && !p.fresh(p.scheduled, now) && (p.LastBackupAt != nil || !p.running)
 }
 
 // trying says whether a backup that may end the lateness began or joined the queue not long ago.
@@ -85,6 +85,10 @@ func (s *Service) concerns() (all []concern, err error) {
 		return nil, err
 	}
 	for _, p := range plans {
+		if p.Drop != nil {
+			all = append(all, concern{event: "run", plan: p.ID, name: p.Name, silent: true, attentionItem: attentionItem{p.Name + ": a large drop in files",
+				"Retention removes none of the plan's snapshots until you confirm the drop or a later backup has the files. " + storedSafe + " Open the plan to see it, and check that every disk is mounted."}})
+		}
 		latest, err := s.db.runs("plan = ? AND result <> 'cancelled' ORDER BY id DESC LIMIT 1", p.ID)
 		if err != nil {
 			return nil, err
@@ -172,8 +176,8 @@ const alarmDelay = time.Hour
 
 func (s *Service) whyLate(p plan) (string, error) {
 	text := "No backup of this plan has succeeded yet. Nothing is stored for it."
-	if p.LastSnapshotAt != nil {
-		text = fmt.Sprintf("No backup of this plan has succeeded since %s. %s", utc(time.Unix(*p.LastSnapshotAt, 0)), storedSafe)
+	if p.LastBackupAt != nil {
+		text = fmt.Sprintf("No backup of this plan has succeeded since %s. %s", utc(time.Unix(*p.LastBackupAt, 0)), storedSafe)
 	}
 	running, err := s.db.running()
 	if err != nil {

@@ -182,3 +182,30 @@ func TestATestOfTheOldKeyThatEndsLaterDoesNotCount(t *testing.T) {
 		t.Errorf("connection = %+v", a)
 	}
 }
+
+func TestARefreshWithTheOldKeyThatEndsLaterDoesNotCount(t *testing.T) {
+	t.Parallel()
+	aws := startStandIn(t)
+	i := connected(t, awsOptions(t.TempDir(), aws))
+	replaced, began := make(chan struct{}), make(chan struct{}, 100)
+	aws.set(func() {
+		aws.before = func(r *http.Request) {
+			if signedWith(r, backupKeyID) {
+				began <- struct{}{}
+				<-replaced
+			}
+		}
+	})
+	var slow sync.WaitGroup
+	slow.Go(func() { i.refresh(t) })
+	<-began
+	if r := i.replaceKey(t); !r.Passed {
+		t.Errorf("replace = %+v", r)
+	}
+	aws.set(func() { aws.refused = []string{"DescribeAlarms"} })
+	close(replaced)
+	slow.Wait()
+	if l := i.send(t, "GET", "/api/connection", nil).Limits["missedBackupAlarm"]; l.Failed || len(l.Values) == 0 {
+		t.Errorf("alarm = %+v, want what the new key read", l)
+	}
+}

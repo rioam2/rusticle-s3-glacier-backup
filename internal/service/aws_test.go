@@ -247,10 +247,11 @@ func (a *standIn) describeAlarms(w http.ResponseWriter) {
 }
 
 func (a *standIn) publish(t *testing.T, w http.ResponseWriter, r *http.Request) {
-	if !signedWith(r, cmp.Or(a.key, backupKeyID)) || !strings.Contains(r.Header.Get("Authorization"), "/eu-north-1/sns/aws4_request") {
+	reads := r.FormValue("Action") == "GetTopicAttributes" // also with a new key that is being tested
+	if !reads && !signedWith(r, cmp.Or(a.key, backupKeyID)) || !strings.Contains(r.Header.Get("Authorization"), "/eu-north-1/sns/aws4_request") {
 		t.Errorf("signature = %q", r.Header.Get("Authorization"))
 	}
-	if r.FormValue("Action") == "GetTopicAttributes" && r.FormValue("Version") == "2010-03-31" && r.FormValue("TopicArn") == alertTopic {
+	if reads && r.FormValue("Version") == "2010-03-31" && r.FormValue("TopicArn") == alertTopic {
 		if slices.Contains(a.refused, "GetTopicAttributes") {
 			w.WriteHeader(403)
 			fmt.Fprint(w, `<ErrorResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/"><Error><Type>Sender</Type><Code>AuthorizationError</Code></Error></ErrorResponse>`)

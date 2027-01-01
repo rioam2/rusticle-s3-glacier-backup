@@ -183,6 +183,30 @@ func TestWhatCountsAsLate(t *testing.T) {
 			i.wantHealth(t, "weekly again", "failed")
 			n.hook.wantLate(t, "in time", "A")
 		},
+		"a backup with a large drop in files is on time, also while nobody confirms it": func(t *testing.T, c *clock, n *nightlyInstall, i *instance) {
+			folder := filepath.Join(n.options.SourceDir, "A")
+			numbered(t, folder, 1, 20)
+			n.next(t, "work")
+			i.backUp(t, 1)
+			clearFolder(t, folder)
+			numbered(t, folder, 1, 2)
+			for range 3 {
+				i.advance(t, c, day)
+				i.settle(t, 1)
+			}
+			i.wantHealth(t, "three nights later", "onTimeWithWarnings")
+			if i.drop(t, 1) == 0 {
+				t.Error("the drop was settled by itself")
+			}
+			n.hook.wantLate(t, "three nights later")
+			n.unmount("A")
+			i.jump(t, c, toLate+time.Minute, 1)
+			i.wantHealth(t, "without more backups", "late")
+			n.hook.wantLate(t, "without more backups", "A")
+			if got := i.attention(t); !strings.Contains(got, "has succeeded since 2030-01-05") || !strings.Contains(got, "A: a large drop in files") {
+				t.Errorf("under the bell = %s", got)
+			}
+		},
 		"a weekly plan has a week": func(t *testing.T, c *clock, n *nightlyInstall, i *instance) {
 			i.edit(t, 1, map[string]any{"schedule": schedule{new(3), "03:00"}})
 			i.backUp(t, 1)
@@ -454,6 +478,25 @@ func TestEveryUnhealthyConditionShowsAndAlerts(t *testing.T) {
 		{"failed run", backUp("fail upload-denied"), "failed", "A: the latest backup failed", "run failed"},
 		{"failed run that is tried again", backUp("break"), "failed", "A: the latest backup failed", ""},
 		{"run with warnings", backUp("skip a"), "onTimeWithWarnings", "", "run succeededWithWarnings"},
+		{"missing folder", func(t *testing.T, x *install) {
+			x.unmount("A")
+			x.instance.backUp(t, 1)
+		}, "failed", "A: the latest backup failed", "run failed"},
+		{"empty folder", func(t *testing.T, x *install) {
+			folder := filepath.Join(x.options.SourceDir, "A")
+			numbered(t, folder, 1, 20)
+			backUp("work")(t, x)
+			clearFolder(t, folder)
+			x.instance.backUp(t, 1)
+		}, "failed", "A: the latest backup failed", "run failed"},
+		{"large drop in files", func(t *testing.T, x *install) {
+			folder := filepath.Join(x.options.SourceDir, "A")
+			numbered(t, folder, 1, 20)
+			backUp("work")(t, x)
+			clearFolder(t, folder)
+			numbered(t, folder, 1, 2)
+			x.instance.backUp(t, 1)
+		}, "onTimeWithWarnings", "A: a large drop in files", "run succeededWithWarnings"},
 		{"interrupted run", func(t *testing.T, x *install) {
 			t.Cleanup(x.hold(t))
 			x.next(t, "hold work")
