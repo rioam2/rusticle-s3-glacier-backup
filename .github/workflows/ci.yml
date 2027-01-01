@@ -15,8 +15,8 @@ jobs:
   # The only check that pull requests require.
   ci-passed:
     needs: checks
-    # Without always(), a failure skips this job, and GitHub counts a skipped required check as passing.
-    if: !cancelled()
+    # Without this condition, a failure skips this job, and GitHub counts a skipped required check as passing.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
