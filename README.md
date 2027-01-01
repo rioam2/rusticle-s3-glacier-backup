@@ -101,9 +101,14 @@ To download it again, open Settings and enter the admin password.
 - **You can cancel a backup** that runs or waits. Your stored backups are not affected, and what was already uploaded is used by the next backup, except for up to about the last 5 minutes. Rusticle doesn't try a cancelled backup again before the plan's next time.
 - **To limit the upload speed**, open Settings, Backups. One limit applies to the whole install, from the next backup on. About the first 64 MiB still go out at full speed, and so may that much after a pause.
 
+### Stop containers during a backup
+
+Databases should not write while they are copied. If you give Rusticle access to Docker, a plan can stop containers for its backup and start them again in the right order. This is off by default. Use a restricted socket proxy and not the raw Docker socket, which would give Rusticle control over the whole NAS. [Stop containers during a backup](docs/guides/stop-containers.md) has the proxy's configuration and what to expect.
+
 ### When a backup doesn't finish
 
 - **A backup that fails is tried again** after 5 minutes, then 15 minutes, then an hour. The failure shows at once, and the alert is sent when no retry is left. If the plan runs for another reason meanwhile, that counts as the retry. Rusticle doesn't retry what that can't fix: a missing or empty folder, or a key that AWS rejects.
+- **Plans that [stop containers](docs/guides/stop-containers.md) are never retried or made up for**, so that nothing goes down in the daytime. They wait for their next time.
 - **Backups that were missed or cut off while Rusticle was stopped** are made up for when it starts, once for each plan. You get an alert about one that was cut off.
 - **A backup that makes no progress for an hour is stalled:** it reads and sends nothing, or none of its uploads arrives. You get an alert, and Rusticle doesn't stop it. Cancel it if it doesn't go on, because other backups wait behind it.
 - **If Rusticle can't write to its database**, for example because the disk is full, it starts no backup, reports itself unhealthy and sends an alert. Once it can write again, it goes on by itself.
@@ -139,7 +144,7 @@ Rusticle sends an alert when a backup fails, ends with warnings, is cut off or s
 - **An alert about a late plan, or about the alarm on AWS, is sent only once,** and again only if the problem comes back after it was over.
 - An alert that isn't accepted is sent again after 1, 5 and 15 minutes, and then every hour for 3 days. If a backup goes on or the database can be written again before that, the alert says that the problem is over. Until an alert is accepted, the failure shows under the bell and in the settings. Backups never wait for alerts.
 - Alerts name the install by the container's host name, which is `hostname` in [compose.yaml](compose.yaml).
-- Besides AWS, Rusticle contacts only the webhook. It sends no telemetry.
+- Besides AWS, Rusticle contacts only the webhook and, if you supply one, the Docker endpoint. It sends no telemetry.
 
 The webhook gets a `POST` request with this JSON body, and accepts it by answering with any status from 200 to 299 within 10 seconds:
 
@@ -340,9 +345,10 @@ The container tests also need Docker, and take about a minute because they watch
 ```sh
 docker build -t rusticle .
 RUSTICLE_IMAGE=rusticle go test -tags container -count=1 -v .
+RUSTICLE_IMAGE=rusticle go test -tags container -count=1 -v -run TestContainer ./internal/service
 ```
 
-They check health, setup, sign-in, capabilities, idle memory (under 50 MB) and that an idle service writes nothing to disk.
+They check health, setup, sign-in, capabilities, idle memory (under 50 MB) and that an idle service writes nothing to disk. The second command covers a full disk, a service that is killed, and stopping real containers through the socket proxy from the [guide](docs/guides/stop-containers.md).
 
 To run the service without Docker, use the pinned rustic, because Rusticle depends on that version's output:
 

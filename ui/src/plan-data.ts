@@ -7,7 +7,12 @@ export type RunSettings = { name: string; folders: string[]; exclusions: string[
 /** In the container's time zone. day 0 is Sunday, and null is every day. */
 export type Schedule = { day: number | null; time: string }
 /** Everything the user chooses for a plan. */
-export type PlanSettings = RunSettings & { schedule: Schedule; enabled: boolean }
+export type PlanSettings = RunSettings & {
+  schedule: Schedule
+  enabled: boolean
+  /** The names of those that stop during its backups. */
+  containers: string[]
+}
 /** One backup. Times are in Unix seconds. */
 export type Run = {
   id: number
@@ -46,6 +51,8 @@ export type Run = {
   /** When it last made progress, or null unless it is stalled. */
   stalledSince: number | null
   unreadFiles?: { path: string; reason: string }[]
+  /** What it stopped, in that order. problem says why one did not start again. */
+  containers?: { name: string; stoppedAt: number; startedAt: number | null; problem: string }[]
 }
 export type Plan = PlanSettings & {
   id: number
@@ -77,6 +84,18 @@ export type Plan = PlanSettings & {
 }
 /** plan is the one that the folder belongs to, or 0. reason is why it can't be chosen. */
 export type Sources = { folders: { path: string; plan: number; reason: string }[]; classes: ApiClass[] }
+
+/** One that a plan can stop. */
+export type Container = {
+  name: string
+  running: boolean
+  /** Those that have to run before it does, so that it stops first. */
+  needs: string[]
+  /** The one whose network it shares, or empty. */
+  networkOf: string
+  /** Whether Rusticle reaches Docker through it. */
+  proxy: boolean
+}
 
 /** What the service said about a plan that was saved. */
 export type PlanAnswer = {

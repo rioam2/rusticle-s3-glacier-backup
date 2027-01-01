@@ -308,7 +308,8 @@ checksum_algorithm = "crc32c"
 // backup makes one snapshot of the folders. create is for a storage class that has no snapshot
 // yet: after that, a repository that is gone must fail instead of being replaced by an empty one.
 // uploading may end before ctx, when the user cancels the backup. A snapshot that rustic made by then still counts.
-func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, label string, p runSettings, create bool) (backupResult, error) {
+// copied is called as soon as rustic no longer reads the folders.
+func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, label string, p runSettings, create bool, copied func()) (backupResult, error) {
 	args := []string{
 		"backup", "--json-progress", "--progress-interval", updateInterval.String(), "--cache-dir", filepath.Join(r.configDir, "cache"), "--label", label, "--host", snapshotHost,
 		"--group-by", "label", // otherwise new folders would start a new history
@@ -346,6 +347,7 @@ func (r rustic) backup(ctx, uploading context.Context, repo rusticRepository, la
 	read.Go(func() { made = r.progress.read(fromStdout) })
 	read.Go(func() { said.read(fromStderr, r.progress) })
 	err = runLowPriority(cmd, r.pid)
+	copied()
 	toLog.Close()
 	stdout.Close()
 	stderr.Close()

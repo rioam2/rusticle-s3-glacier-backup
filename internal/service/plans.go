@@ -38,9 +38,16 @@ func (p *runSettings) columns() []any {
 // planSettings is everything the user chooses for a plan.
 type planSettings struct {
 	runSettings
-	Schedule schedule `json:"schedule"`
-	Enabled  bool     `json:"enabled"`
+	Schedule   schedule `json:"schedule"`
+	Enabled    bool     `json:"enabled"`
+	Containers list     `json:"containers"` // the names of those that stop during its backups
 }
+
+// planContainers reads plan_containers for the plan of a query.
+const planContainers = "(SELECT json_group_array(name ORDER BY name) FROM plan_containers WHERE plan = plans.id)"
+
+// stopsContainers says whether the plan of a query does. Its backups run only at its times, and are never retried.
+const stopsContainers = "EXISTS (SELECT * FROM plan_containers WHERE plan = plans.id)"
 
 const planSettingsColumns = runSettingsColumns + ", schedule_day, schedule_time, enabled"
 
@@ -51,10 +58,10 @@ func (p *planSettings) columns() []any {
 // changed applies a request to the settings of a plan, or to the defaults without one. What the
 // request leaves out keeps its value.
 func changed(old *plan, request json.RawMessage) (planSettings, error) {
-	p := planSettings{Schedule: nightly, Enabled: true}
+	p := planSettings{Schedule: nightly, Enabled: true, Containers: list{}}
 	if old != nil {
 		p = old.planSettings
-		p.Folders, p.Exclusions = slices.Clone(p.Folders), slices.Clone(p.Exclusions) // reading JSON writes into them
+		p.Folders, p.Exclusions, p.Containers = slices.Clone(p.Folders), slices.Clone(p.Exclusions), slices.Clone(p.Containers) // reading JSON writes into them
 		if p.Schedule.Day != nil {
 			p.Schedule.Day = new(*p.Schedule.Day)
 		}
@@ -71,6 +78,8 @@ func (p *planSettings) tidy() {
 		}
 	}
 	p.Exclusions = patterns
+	slices.Sort(p.Containers)
+	p.Containers = slices.Compact(p.Containers)
 }
 
 // list is stored as a JSON array.
@@ -281,8 +290,8 @@ type refusal struct {
 	Missing string            `json:"missing,omitempty"`
 }
 
-// checkPlan checks what doesn't depend on other plans. old is the plan before an edit.
-func (s *Service) checkPlan(p planSettings, old *plan, classes []string) refusal {
+// checkPlan checks what doesn't depend on other plans. old is the plan before an edit, and docker the endpoint.
+func (s *Service) checkPlan(p planSettings, old *plan, classes []string, docker string) refusal {
 	refused := refusal{Errors: map[string]string{}}
 	name := strings.TrimSpace(p.Name)
 	switch {
@@ -320,6 +329,13 @@ func (s *Service) checkPlan(p planSettings, old *plan, classes []string) refusal
 	}
 	if !slices.Contains(classes, p.StorageClass) {
 		refused.Errors["storageClass"] = "Choose a storage class."
+	}
+	for _, name := range p.Containers {
+		if !containerName.MatchString(name) {
+			refused.Errors["containers"] = fmt.Sprintf("%q is not the name of a container.", name)
+		} else if docker == "" && (old == nil || !slices.Contains(old.Containers, name)) {
+			refused.Errors["containers"] = "Docker access is off. Add a Docker endpoint in Settings to choose containers."
+		}
 	}
 	if problem := p.Schedule.problem(); problem != "" {
 		refused.Errors["schedule"] = problem
@@ -363,6 +379,11 @@ func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
 		s.fail(w, err)
 		return
 	}
+	docker, err := s.db.dockerEndpoint()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	plans, err := s.db.plans()
 	if err != nil {
 		s.fail(w, err)
@@ -383,7 +404,7 @@ func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	// This looks at folders, which may be slow, so it comes before the transaction.
-	refused := s.checkPlan(settings, old, classes)
+	refused := s.checkPlan(settings, old, classes, docker)
 	if len(refused.Errors) == 0 && refused.Missing == "" {
 		saved, field, problem, err := s.db.savePlan(id, request, s.now())
 		if err != nil {
@@ -418,7 +439,7 @@ func readPlans(q querier) ([]plan, error) {
 	const lastPassed = "(SELECT ended_at FROM runs WHERE plan = plans.id AND " + passed + " ORDER BY id DESC LIMIT 1)"
 	const lastMade = "(SELECT ended_at FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL ORDER BY id DESC LIMIT 1)"
 	rows, err := q.Query("SELECT id, " + lastPassed + ", " + lastMade + ", (SELECT queued_at FROM queue WHERE plan = plans.id), " + drop + ", " + seen +
-		", (SELECT retry_at FROM runs WHERE plan = plans.id AND retry_at IS NOT NULL), scheduled_at, EXISTS (SELECT * FROM runs WHERE plan = plans.id AND result = 'running'), " + lastResult + ", " + planSettingsColumns + " FROM plans ORDER BY id")
+		", (SELECT retry_at FROM runs WHERE plan = plans.id AND retry_at IS NOT NULL), scheduled_at, EXISTS (SELECT * FROM runs WHERE plan = plans.id AND result = 'running'), " + lastResult + ", " + planContainers + ", " + planSettingsColumns + " FROM plans ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +447,7 @@ func readPlans(q querier) ([]plan, error) {
 	plans := []plan{}
 	for rows.Next() {
 		var p plan
-		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt, &p.LastBackupAt, &p.QueuedAt, &p.Drop, &p.seen, &p.retryAt, &p.scheduled, &p.running, &p.lastResult}, p.columns()...)...); err != nil {
+		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt, &p.LastBackupAt, &p.QueuedAt, &p.Drop, &p.seen, &p.retryAt, &p.scheduled, &p.running, &p.lastResult, &p.Containers}, p.columns()...)...); err != nil {
 			return nil, err
 		}
 		plans = append(plans, p)
@@ -488,10 +509,21 @@ func (s *store) savePlan(id int64, request json.RawMessage, now time.Time) (save
 	if err != nil {
 		return 0, "", "", err
 	}
+	stops := max(id, saved)
+	if _, err := tx.Exec("DELETE FROM plan_containers WHERE plan = ?", stops); err != nil {
+		return 0, "", "", err
+	}
+	for _, name := range settings.Containers {
+		if _, err := tx.Exec("INSERT INTO plan_containers (plan, name) VALUES (?, ?)", stops, name); err != nil {
+			return 0, "", "", err
+		}
+	}
 	if !settings.Enabled {
 		if _, err := tx.Exec("DELETE FROM queue WHERE plan = ?", id); err != nil {
 			return 0, "", "", err
 		}
+	}
+	if !settings.Enabled || len(settings.Containers) > 0 {
 		// Without a retry, the failure is final.
 		if _, err := tx.Exec("UPDATE runs SET retry_at = NULL, alert_due = 1 WHERE plan = ? AND retry_at IS NOT NULL", id); err != nil {
 			return 0, "", "", err

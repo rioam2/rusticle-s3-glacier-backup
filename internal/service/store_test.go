@@ -33,8 +33,11 @@ func edit(t *testing.T, path, query string) {
 	}
 }
 
+// undoContainers takes back the migration for containers that stop during backups, and later ones.
+const undoContainers = "DROP TABLE docker; DROP TRIGGER deleted_plans_stop_no_containers; DROP TABLE plan_containers; DROP TABLE stopped_containers; "
+
 // undoLate takes back the migration for late plans, and later ones.
-const undoLate = "DROP TABLE told; ALTER TABLE plans DROP COLUMN scheduled_at; "
+const undoLate = undoContainers + "DROP TABLE told; ALTER TABLE plans DROP COLUMN scheduled_at; "
 
 // undoMissing takes back the migration for missing files, and later ones.
 const undoMissing = undoLate + "ALTER TABLE queue DROP COLUMN allow_empty; ALTER TABLE runs DROP COLUMN found_empty; ALTER TABLE runs DROP COLUMN size; " +
@@ -79,8 +82,8 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 
 	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 12 {
-		t.Errorf("database version = %d after start, want 12", v)
+	if v := schemaVersion(t, db); v != 13 {
+		t.Errorf("database version = %d after start, want 13", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)

@@ -45,7 +45,7 @@ func main() {
 			log.Fatal(nameErr)
 		}
 		err = serve(service.Options{
-			Listen: *listen, ConfigDir: *configDir, SourceDir: filepath.Clean(*sourceDir), Rustic: *rustic, KeyFile: *keyFile, TrustedProxies: trusted, AWSEndpoint: *awsEndpoint, Install: install,
+			Listen: *listen, ConfigDir: *configDir, SourceDir: filepath.Clean(*sourceDir), Rustic: *rustic, KeyFile: *keyFile, TrustedProxies: trusted, AWSEndpoint: *awsEndpoint, Install: install, Container: service.OwnContainer(),
 			Now: time.Now, Log: log.Default(),
 		})
 	case "healthcheck":

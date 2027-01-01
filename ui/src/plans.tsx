@@ -23,6 +23,7 @@ import {
 } from './plan-data'
 import {
   useConnection,
+  useDocker,
   usePlans,
   useRun,
   useSetEnabled,
@@ -55,8 +56,59 @@ function RunProblem({ run, plan, actions }: { run: Run; plan?: Plan; actions?: C
       {settled}
       {run.retryAt && ` Rusticle also tries again by itself ${when(run.retryAt * 1000)}.`}
       {run.result === 'failed' && run.retry === maxRetries && ` All ${maxRetries} retries failed.`}
+      {run.result === 'failed' &&
+        !!plan?.containers.length &&
+        ' Rusticle doesn’t try it again before the plan’s next time, because the plan stops containers.'}
     </Banner>
   )
+}
+
+/** Says which containers are still down, or may be. */
+function ContainersDown({ containers = [], result }: Run) {
+  const failed = containers.filter((c) => c.problem)
+  const unknown = result === 'running' ? [] : containers.filter((c) => !c.problem && !c.startedAt)
+  return (
+    <>
+      {failed.length > 0 && (
+        <Banner
+          tone="danger"
+          title={
+            failed.length === 1
+              ? `The container ${failed[0].name} did not start again`
+              : `${failed.length} containers did not start again`
+          }
+        >
+          <ul>
+            {failed.map((c) => (
+              <li key={c.name}>
+                {c.name}: {c.problem}
+              </li>
+            ))}
+          </ul>
+          Your stored backups are not affected. Correct that, then start them yourself.
+        </Banner>
+      )}
+      {unknown.length > 0 && (
+        <Banner tone="warn" title="Some containers may still be stopped">
+          Rusticle stopped before it had started these again: {unknown.map((c) => c.name).join(', ')}. Your stored
+          backups are not affected. Check that they run.
+        </Banner>
+      )}
+    </>
+  )
+}
+
+/** What became of the containers that a run stopped, or undefined if it stopped none. */
+function containersNote({ containers = [], result }: Run) {
+  if (!containers.length) return
+  const since = containers[0].stoppedAt
+  const started = containers.flatMap((c) => c.startedAt ?? [])
+  if (result === 'running' && !started.length)
+    return `${containers.length} stopped since ${when(since * 1000)}. They start again as soon as the backup ends.`
+  const last = Math.max(...started)
+  if (started.length === containers.length)
+    return `${started.length} stopped for ${duration(last - since)} and restarted. ${['It was', 'Both were'][started.length - 1] ?? 'All were'} running again on ${when(last * 1000)}.`
+  return `${containers.length} stopped on ${when(since * 1000)}, ${started.length} restarted.`
 }
 
 /** Starts a plan, and says so if that failed. */
@@ -385,6 +437,7 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
   const { start, starting, problem } = useRunNow(onSessionEnd)
   const enabled = useEnabled(onSessionEnd)
   const { data: sources } = useSources()
+  const { data: docker } = useDocker()
   const [helpOpen, setHelpOpen] = useState(false)
   const plan = plans?.find((p) => p.id === id)
   const { data: firstUpload } = useSourceSize(plan?.enabled && beforeFirstUpload(plan) ? plan.folders : [])
@@ -594,6 +647,19 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
                 </>,
               ],
               [
+                'Stop containers',
+                <>
+                  {plan.containers.length ? folders(plan.containers) : 'None'}
+                  {docker === null && (
+                    <span class="type-caption mt-1 block text-muted">
+                      {plan.containers.length
+                        ? 'Docker access is off, so the backups of this plan fail. Turn it on in Settings, or edit the plan.'
+                        : 'Docker access is off, so no containers are stopped.'}
+                    </span>
+                  )}
+                </>,
+              ],
+              [
                 'Storage class',
                 <>
                   <StorageClassName of={storageClass} />
@@ -676,11 +742,12 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
       onSessionEnd={onSessionEnd}
     />
   )
+  const stopped = containersNote(run)
   const behind = plans?.filter((p) => p.queuedAt).map((p) => p.name)
   return (
     <Columns
       aside={
-        (run.snapshot || next) && (
+        (run.snapshot || next || stopped) && (
           <aside class="flex flex-col gap-3" aria-labelledby="result">
             <h2 id="result" class="type-overline text-muted">
               {run.snapshot ? 'Result' : 'Plan'}
@@ -697,6 +764,12 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
               <div class="border-t border-line pt-3">
                 <h3 class="type-overline text-muted">Next</h3>
                 <p class="mt-1">{next}</p>
+              </div>
+            )}
+            {stopped && (
+              <div class="border-t border-line pt-3">
+                <h3 class="type-overline text-muted">Containers</h3>
+                <p class="mt-1">{stopped}</p>
               </div>
             )}
           </aside>
@@ -722,6 +795,7 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
       </div>
       {isError && <NotRead title="Could not load the run" readAt={dataUpdatedAt} onRetry={refetch} />}
       {problem}
+      <ContainersDown {...run} />
       {run.stalledSince && (
         <Banner
           tone="warn"

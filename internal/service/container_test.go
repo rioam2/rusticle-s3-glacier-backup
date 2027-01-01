@@ -6,12 +6,14 @@
 package service_test
 
 import (
+	"crypto/rand"
 	"fmt"
 	"net"
 	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -221,4 +223,83 @@ func TestContainerWhoseDiskFillsDuringABackup(t *testing.T) {
 		t.Errorf("run once it can be saved = %+v", r)
 	}
 	waitFor(t, "a healthy service", func() bool { return i.health(t) == 200 })
+}
+
+// The only test against the real Docker, through the proxy that the guide sets up.
+func TestContainerStopsOthersThroughTheProxyFromTheGuide(t *testing.T) {
+	t.Parallel()
+	guide, err := os.ReadFile("../../docs/guides/stop-containers.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := regexp.MustCompile(`image: (\S+)`).FindSubmatch(guide)
+	rules := regexp.MustCompile(`(?m)^      - (-\S+)$`).FindAllSubmatch(guide, -1)
+	if image == nil || len(rules) != 4 {
+		t.Fatalf("the guide has the image %q and the rules %q", image, rules)
+	}
+	id := strings.ToLower(rand.Text()[:8])
+	run := func(name string, args ...string) {
+		t.Helper()
+		docker(t, append([]string{"run", "--quiet", "-d", "--init", "--name", id + name}, args...)...)
+		t.Cleanup(func() { docker(t, "rm", "-f", id+name) })
+	}
+	proxy := []string{"--user", "0:0", "-v", "/var/run/docker.sock:/var/run/docker.sock:ro", "-p", "127.0.0.1:0:2375", string(image[1])}
+	for _, rule := range rules {
+		proxy = append(proxy, strings.Replace(string(rule[1]), "-allowfrom=rusticle", "-allowfrom=0.0.0.0/0", 1))
+	}
+	run("-proxy", proxy...)
+	project := []string{"--label", "com.docker.compose.project=" + id}
+	run("-db", append(project, "--label", "com.docker.compose.service=db", helperImage, "sleep", "infinity")...)
+	run("-vpn", append(project, "--label", "com.docker.compose.service=vpn", "--label", "com.docker.compose.depends_on=db:service_started:false", helperImage, "sleep", "infinity")...)
+	run("-torrent", "--network", "container:"+id+"-vpn", helperImage, "sleep", "infinity")
+	run("-other", helperImage, "sleep", "infinity")
+
+	c := inContainer(t, wait)
+	release := c.l.hold(t)
+	defer release()
+	i := c.start(t)
+	endpoint := "tcp://" + docker(t, "port", id+"-proxy", "2375")
+	if a := i.testDocker(t, endpoint); a.Problem != "" || a.Unrestricted || a.Containers < 5 {
+		t.Fatalf("test of the endpoint = %+v", a)
+	}
+	if status := i.api(t, "PUT", "/api/docker", map[string]string{"endpoint": endpoint}, nil); status != 204 {
+		t.Fatalf("save the endpoint = %d", status)
+	}
+	own := strings.TrimPrefix(docker(t, "inspect", "-f", "{{.Name}}", c.id), "/")
+	offered := map[string]string{}
+	for _, o := range i.offers(t).Containers {
+		offered[o.Name] = fmt.Sprintf("running %t, proxy %t, network of %s", o.Running, o.Proxy, strings.TrimPrefix(o.NetworkOf, id))
+	}
+	if _, itself := offered[own]; itself || offered[id+"-torrent"] != "running true, proxy false, network of -vpn" || offered[id+"-proxy"] != "running true, proxy true, network of " {
+		t.Errorf("offered = %q, want all but %s", offered, own)
+	}
+	i.edit(t, 1, map[string]any{"containers": []string{id + "-db", id + "-vpn"}})
+
+	state := func() (states string) {
+		for _, name := range []string{"-db", "-vpn", "-torrent", "-other"} {
+			states += docker(t, "inspect", "-f", "{{.State.Running}} ", id+name)
+		}
+		return strings.TrimSpace(states)
+	}
+	run1 := i.startRun(t, 1)
+	waitFor(t, "rustic to start", func() bool { return c.backups(t) == 1 })
+	if got := state(); got != "falsefalsefalsetrue" {
+		t.Errorf("running during the backup = %s, want only the last", got)
+	}
+	release()
+	r := i.finish(t, run1)
+	if got := state(); got != "truetruetruetrue" || r.Result != "succeeded" {
+		t.Errorf("running after the backup = %s, run = %+v", got, r)
+	}
+	var order []string
+	for _, c := range r.Containers {
+		order = append(order, strings.TrimPrefix(c.Name, id))
+	}
+	if got := strings.Join(order, " "); got != "-torrent -vpn -db" {
+		t.Errorf("stopped in the order %s", got)
+	}
+	// It has the network of the new start, and not the one that is gone.
+	if networks := docker(t, "exec", id+"-torrent", "ip", "-o", "address"); !strings.Contains(networks, "eth0") {
+		t.Errorf("networks of the dependent = %s", networks)
+	}
 }

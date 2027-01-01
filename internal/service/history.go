@@ -229,6 +229,7 @@ func (s *store) forgetRuns(before int64) error {
 			AND id NOT IN (SELECT max(id) FROM runs WHERE snapshot IS NOT NULL GROUP BY plan, storage_class)
 			AND id NOT IN (SELECT max(id) FROM runs WHERE ` + passed + ` GROUP BY plan)`,
 		"DELETE FROM unread_files WHERE run NOT IN (SELECT id FROM runs)",
+		"DELETE FROM stopped_containers WHERE run NOT IN (SELECT id FROM runs)",
 		"DELETE FROM alert_deliveries WHERE run NOT IN (SELECT id FROM runs) AND problem IS NOT NULL",
 		"UPDATE alert_deliveries SET run = NULL WHERE run NOT IN (SELECT id FROM runs)", // still says when the channel worked
 	} {
