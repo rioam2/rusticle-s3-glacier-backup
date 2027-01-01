@@ -16,7 +16,7 @@ jobs:
   ci-passed:
     needs: checks
     # Without always(), a failure skips this job, and GitHub counts a skipped required check as passing.
-    if: always()
+    if: !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
