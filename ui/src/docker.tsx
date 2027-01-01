@@ -1,4 +1,4 @@
-import { Button, FolderPicker, Switch, TextField } from './controls'
+import { Button, FolderPicker, Select, Switch, TextField } from './controls'
 import { Part } from './data'
 import { Banner } from './feedback'
 import { count, sentence } from './format'
@@ -107,11 +107,15 @@ export function StopContainers({
   id,
   chosen,
   onChange,
+  runLate,
+  onRunLate,
   error,
 }: {
   id: string
   chosen?: string[]
   onChange: (chosen?: string[]) => void
+  runLate: boolean
+  onRunLate: (late: boolean) => void
   error?: string
 }) {
   const { data, isError, isFetching, refetch } = useContainers()
@@ -197,9 +201,25 @@ export function StopContainers({
             first upload can take days. They restart as soon as it ends, even if it fails. If Rusticle is killed
             meanwhile, start them yourself. Rusticle and containers that share its network are not listed.
           </p>
+          <div class="max-w-[420px]">
+            <Select
+              label="If another backup is running at its time"
+              value={runLate ? 'late' : 'skip'}
+              options={[
+                { value: 'skip', label: 'Skip to the next time' },
+                { value: 'late', label: 'Wait and run late' },
+              ]}
+              onChange={(value) => onRunLate(value === 'late')}
+              hint={
+                runLate
+                  ? 'The containers stop whenever it is its turn, which may be in the daytime.'
+                  : 'It waits for 5 minutes. After that it is skipped, and its runs say so. Choose a time when no other backup runs.'
+              }
+            />
+          </div>
           <p class="max-w-[600px] text-muted">
-            Plans that stop containers are never retried or caught up outside their schedule. If another backup is
-            running at that time, this one waits for it.
+            Plans that stop containers are never retried or caught up outside their schedule. A backup that you start
+            yourself always waits for its turn.
           </p>
         </>
       )}

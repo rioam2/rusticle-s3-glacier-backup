@@ -123,6 +123,13 @@ ${script}
     db.close()
   }
 
+  /** Makes a plan that waits look as if its schedule had queued it, this many minutes ago. */
+  due(plan: number, minutes: number) {
+    const db = new DatabaseSync(join(this.config, 'rusticle.db'), { timeout: 5_000 }) // the service uses it too
+    db.prepare('UPDATE queue SET due_at = ? WHERE plan = ?').run(Math.floor(Date.now() / 1000) - minutes * 60, plan)
+    db.close()
+  }
+
   /** Stops answering without closing connections, like a NAS that hangs. */
   pause(paused: boolean) {
     this.process!.kill(paused ? 'SIGSTOP' : 'SIGCONT')

@@ -12,6 +12,8 @@ export type PlanSettings = RunSettings & {
   enabled: boolean
   /** The names of those that stop during its backups. */
   containers: string[]
+  /** Whether it starts late if another backup runs at its time. Without containers, it always does. */
+  runLate: boolean
 }
 /** One backup. Times are in Unix seconds. */
 export type Run = {
@@ -34,7 +36,7 @@ export type Run = {
   added: number
   unread: number
   output: string
-  /** When the user cancelled it, or null. It stays running until rustic has stopped. */
+  /** When the user cancelled it, or null. It stays running until rustic has stopped. A cancelled run without it was skipped. */
   cancelledAt: number | null
   /** The place in runSteps where it failed or was cancelled, or null if unknown. */
   step: number | null
@@ -66,6 +68,8 @@ export type Plan = PlanSettings & {
   nextRunAt: string | null
   /** Since when it waits for its turn, or null. */
   queuedAt: number | null
+  /** When it gives up waiting, or null unless it does. */
+  skipsAt: number | null
   /** The latest ones, newest first. */
   runs: Run[]
   /** Whether it is protected. Waiting means that its schedule is newer than its last backup. */
@@ -136,11 +140,12 @@ export const classFacts: Record<StorageClass, [string, string][]> = {
 
 export const runSteps = ['Starting', 'Scanning files', 'Uploading', 'Writing snapshot', 'Finished']
 
-/** Whether it was cancelled while it waited for its turn. The service then records no other times. */
+/** Whether it was cancelled or skipped while it waited for its turn. The service then records no other times. */
 export const neverStarted = (run: Run) =>
   run.result === 'cancelled' && run.step === null && run.endedAt === run.startedAt
 
-export const runStatus = (run: Run): Status => (run.stalledSince ? 'stalled' : run.result)
+export const runStatus = (run: Run): Status =>
+  run.stalledSince ? 'stalled' : run.result === 'cancelled' && !run.cancelledAt ? 'skipped' : run.result
 
 /** How often the service tries a failed backup again: the number of its retryDelays. */
 export const maxRetries = 3
@@ -151,9 +156,11 @@ export const planStatus = (plan: Plan): Status =>
     ? runStatus(plan.runs[0])
     : plan.queuedAt
       ? 'queued'
-      : plan.enabled
-        ? (plan.runs[0]?.result ?? 'noBackupYet')
-        : 'disabled'
+      : !plan.enabled
+        ? 'disabled'
+        : plan.runs[0]
+          ? runStatus(plan.runs[0])
+          : 'noBackupYet'
 
 /** Whether a plan still has everything to upload, and has not begun. */
 export const beforeFirstUpload = (plan: Plan) =>

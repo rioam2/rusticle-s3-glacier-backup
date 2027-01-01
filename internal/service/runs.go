@@ -23,7 +23,7 @@ type run struct {
 	// The one backup that the plan waited for. Empty if it didn't wait, or for several.
 	QueuedBehind  string         `json:"queuedBehind"`
 	Ended         *int64         `json:"endedAt"`
-	Cancelled     *int64         `json:"cancelledAt"` // when the user cancelled it. It stays running until rustic has stopped
+	Cancelled     *int64         `json:"cancelledAt"` // when the user cancelled it. It stays running until rustic has stopped. Null for a cancelled one that Rusticle skipped
 	Result        string         `json:"result"`      // running, succeeded, succeededWithWarnings, failed, cancelled or interrupted
 	Problem       *attentionItem `json:"problem"`
 	Snapshot      string         `json:"snapshot"`
@@ -92,7 +92,7 @@ func (s *Service) startRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	started, refused, err := s.startNext(r.URL.Query().Get("allowEmpty") == "true", plan)
+	started, refused, err := s.startNext(r.URL.Query().Get("allowEmpty") == "true", joining{plan: plan})
 	switch {
 	case err == errStopping:
 		refuse(w, http.StatusServiceUnavailable, err.Error())
@@ -150,10 +150,17 @@ func (s *Service) leaveQueue(w http.ResponseWriter, r *http.Request) {
 
 var errStopping = errors.New("Rusticle is stopping")
 
+// joining is a plan that joins the queue. due is when Rusticle wanted it to start, in Unix seconds, or nil if the
+// user starts it.
+type joining struct {
+	plan int64
+	due  *int64
+}
+
 // startNext adds plans to the queue, then starts the first one in it unless a backup is running.
 // Every backup starts here, because rustic has no locks of its own. refused says why the last of the
 // plans didn't join the queue, if it didn't. allowEmpty lets empty folders through in the runs of the added plans.
-func (s *Service) startNext(allowEmpty bool, add ...int64) (started *startedRun, refused string, err error) {
+func (s *Service) startNext(allowEmpty bool, add ...joining) (started *startedRun, refused string, err error) {
 	// Closing waits for the runs, so none may start after it began to wait.
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -341,19 +348,20 @@ func (s *Service) repository(class string) (rusticRepository, error) {
 	return rusticRepository{block.Repositories[n], block.Region, c.key, password, limit}, err
 }
 
-// startNext adds plans to the queue. If nothing is running, it then takes the first one out and
+// startNext adds plans to the queue, and skips those that waited too long. If nothing is running, it then takes the first one out and
 // records a run with that plan's current settings.
-func (s *store) startNext(at int64, allowEmpty bool, add []int64) (started *startedRun, refused string, err error) {
+func (s *store) startNext(at int64, allowEmpty bool, add []joining) (started *startedRun, refused string, err error) {
 	tx, err := s.begin()
 	if err != nil {
 		return nil, "", err
 	}
 	defer tx.Rollback()
-	for _, plan := range add {
-		var enabled, queued, running bool
+	for _, j := range add {
+		var enabled, queued, running, skips bool
 		var ahead sql.NullString
 		err := tx.QueryRow(`SELECT enabled, EXISTS (SELECT * FROM queue WHERE plan = plans.id), EXISTS (SELECT * FROM runs WHERE plan = plans.id AND result = 'running'),
-			(SELECT name FROM runs WHERE result = 'running') FROM plans WHERE id = ?`, plan).Scan(&enabled, &queued, &running, &ahead)
+			`+skipsLate+` AND EXISTS (SELECT * FROM queue WHERE plan = plans.id AND due_at IS NOT NULL), (SELECT name FROM runs WHERE result = 'running') FROM plans WHERE id = ?`, j.plan).
+			Scan(&enabled, &queued, &running, &skips, &ahead)
 		refused = ""
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -364,15 +372,23 @@ func (s *store) startNext(at int64, allowEmpty bool, add []int64) (started *star
 			refused = "a backup of this plan is already running"
 		case !enabled:
 			refused = "the plan is disabled, so enable it first"
+		case queued && skips && j.due == nil: // from now on, it waits as long as it takes
+			if _, err := tx.Exec("UPDATE queue SET due_at = NULL, allow_empty = ? WHERE plan = ?", allowEmpty, j.plan); err != nil {
+				return nil, "", err
+			}
 		case queued && ahead.Valid:
 			refused = fmt.Sprintf("the plan is already queued behind the %s backup, and starts by itself", ahead.String)
 		case queued:
 			refused = "the plan is already queued, and starts by itself"
 		default:
-			if _, err := tx.Exec("INSERT INTO queue (plan, queued_at, allow_empty) VALUES (?, ?, ?)", plan, at, allowEmpty); err != nil {
+			if _, err := tx.Exec("INSERT INTO queue (plan, queued_at, due_at, allow_empty) VALUES (?, ?, ?, ?)", j.plan, at, j.due, allowEmpty); err != nil {
 				return nil, "", err
 			}
 		}
+	}
+	err = skip(tx, at, "another backup was still running", fmt.Sprintf("It could not start within %.0f minutes of its time, and it stops containers.", onTime.Minutes()), skipsLate)
+	if err != nil {
+		return nil, "", err
 	}
 	started, err = takeFromQueue(tx, at, "running", "NOT EXISTS (SELECT * FROM runs WHERE result = 'running') ORDER BY position LIMIT 1")
 	if errors.Is(err, sql.ErrNoRows) {
@@ -389,6 +405,24 @@ func (s *store) startNext(at int64, allowEmpty bool, add []int64) (started *star
 		return nil, "", err
 	}
 	return started, refused, nil
+}
+
+// skip takes plans that match a condition and waited too long out of the queue. Each gets a run that says why.
+func skip(tx *sql.Tx, at int64, why, text, where string) error {
+	for {
+		r, err := takeFromQueue(tx, at, "cancelled", "due_at <= ? AND "+where+" ORDER BY position LIMIT 1", at-int64(onTime/time.Second))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("UPDATE runs SET cancelled_at = NULL, problem_title = ?, problem_text = ? WHERE id = ?", "Skipped, because "+why,
+			text+" No container was stopped, and nothing was uploaded. "+storedSafe+" The plan waits for its next time, or you can run it now.", r.ID)
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // takeFromQueue takes the plan that matches a condition out of the queue, and records its run.
@@ -527,8 +561,8 @@ func (s *store) endRun(r run, at int64, retryAt *int64, b backupResult) (result 
 
 // interruptRuns marks the run that was cut off when Rusticle stopped, and queues its plan again. That goes
 // to the end of the queue, so a backup that always stops Rusticle doesn't hold up the other plans. A run that
-// the user had cancelled by then stays cancelled, and its plan is not queued. Plans that stop containers leave the
-// queue, so that nothing goes down outside their schedule.
+// the user had cancelled by then stays cancelled, and its plan is not queued. Plans that stop containers are not
+// queued either, and those that waited are skipped unless the user started them or it is still their time.
 func (s *store) interruptRuns(at int64) error {
 	tx, err := s.begin()
 	if err != nil {
@@ -544,10 +578,10 @@ func (s *store) interruptRuns(at int64) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if _, err := tx.Exec("INSERT INTO queue (plan, queued_at) SELECT plans.id, ? FROM runs JOIN plans ON plans.id = plan WHERE result = 'running' AND enabled ON CONFLICT DO NOTHING", at); err != nil {
+	if _, err := tx.Exec("INSERT INTO queue (plan, queued_at, due_at) SELECT plans.id, ?, ? FROM runs JOIN plans ON plans.id = plan WHERE result = 'running' AND enabled AND NOT "+stopsContainers+" ON CONFLICT DO NOTHING", at, at); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM queue WHERE plan IN (SELECT plan FROM plan_containers)"); err != nil {
+	if err := skip(tx, at, "Rusticle was stopped while it waited", "Backups that stop containers are not made up for.", stopsContainers); err != nil {
 		return err
 	}
 	const stopped = "The container was stopped or restarted before a new snapshot was confirmed. " + storedSafe
@@ -606,9 +640,9 @@ func (s *store) running() ([]runningItem, error) {
 // runs reads the runs that match a condition.
 func (s *store) runs(where string, args ...any) ([]run, error) {
 	// Only a backup that ran when the plan joined the queue, with none after it, was all that it waited for. One that
-	// was cancelled in the queue held up nobody.
-	const behind = `coalesce((SELECT name FROM runs AS ahead WHERE ahead.id = (SELECT max(id) FROM runs AS earlier WHERE earlier.id < runs.id AND earlier.cancelled_at IS NOT earlier.started_at)
-		AND ahead.started_at <= runs.queued_at AND runs.queued_at <= ahead.ended_at AND runs.queued_at < runs.started_at), '')`
+	// was cancelled or skipped in the queue held up nobody.
+	const behind = `coalesce((SELECT name FROM runs AS ahead WHERE ahead.id = (SELECT max(id) FROM runs AS earlier WHERE earlier.id < runs.id AND (earlier.result <> 'cancelled' OR earlier.ended_at > earlier.started_at))
+		AND ahead.started_at <= runs.queued_at AND (ahead.result = 'running' OR runs.queued_at <= ahead.ended_at) AND runs.queued_at < runs.started_at), '')`
 	rows, err := s.Query("SELECT id, plan, queued_at, "+behind+", started_at, ended_at, cancelled_at, result, problem_title, problem_text, coalesce(snapshot, ''), files, changed, added, unread, output, step, found_empty, dropped, drop_confirmed_at, retry, retry_at, "+runSettingsColumns+" FROM runs WHERE "+where, args...)
 	if err != nil {
 		return nil, err

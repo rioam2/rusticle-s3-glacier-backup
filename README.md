@@ -108,7 +108,7 @@ Databases should not write while they are copied. If you give Rusticle access to
 ### When a backup doesn't finish
 
 - **A backup that fails is tried again** after 5 minutes, then 15 minutes, then an hour. The failure shows at once, and the alert is sent when no retry is left. If the plan runs for another reason meanwhile, that counts as the retry. Rusticle doesn't retry what that can't fix: a missing or empty folder, or a key that AWS rejects.
-- **Plans that [stop containers](docs/guides/stop-containers.md) are never retried or made up for**, so that nothing goes down in the daytime. They wait for their next time.
+- **Plans that [stop containers](docs/guides/stop-containers.md) are never retried or made up for**, so that nothing goes down in the daytime. They wait for their next time, also if another backup is running at theirs, unless you let them run late.
 - **Backups that were missed or cut off while Rusticle was stopped** are made up for when it starts, once for each plan. You get an alert about one that was cut off.
 - **A backup that makes no progress for an hour is stalled:** it reads and sends nothing, or none of its uploads arrives. You get an alert, and Rusticle doesn't stop it. Cancel it if it doesn't go on, because other backups wait behind it.
 - **If Rusticle can't write to its database**, for example because the disk is full, it starts no backup, reports itself unhealthy and sends an alert. Once it can write again, it goes on by itself.

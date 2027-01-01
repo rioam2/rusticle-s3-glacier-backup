@@ -170,6 +170,76 @@ test('a plan lists the containers to stop, and the run says what became of them'
   await expect(main(page)).toContainText('because the plan stops containers')
 })
 
+/** Plan 2 waits behind plan 1, as if its time had come. */
+async function waitBehind(page: Page, service: Service) {
+  await start(page, service, 1)
+  expect((await page.request.post(service.url + '/api/plans/2/runs')).status()).toBe(202)
+  service.due(2, 0)
+}
+
+/** Any start makes the service look at the queue, which it also does each minute. */
+async function skip(page: Page, service: Service) {
+  service.due(2, 5)
+  expect((await page.request.post(service.url + '/api/plans/1/runs')).status()).toBe(409)
+}
+
+test('a plan that stops containers is skipped or runs late if another backup runs', async ({
+  page,
+  service,
+  docker,
+}) => {
+  const endpoint = await docker.start(...nas)
+  service.mount('appdata', 'photos')
+  await service.setUp(page)
+  await allow(page, service, endpoint)
+  await createPlan(page, service, 'photos')
+  await createPlan(page, service, 'appdata', ['redis-cache'])
+  const release = holdBackups(service)
+  await waitBehind(page, service)
+  await page.goto(service.url + '/plans/2')
+  await expect(main(page)).toContainText(/If that is after .*, it is skipped until its next time/)
+  await expect(main(page)).toContainText('it skips to its next time')
+  // Started by hand, it waits as long as it takes.
+  await button(page, 'Run now').click()
+  await expect(main(page)).not.toContainText('it is skipped until its next time')
+  await expect(button(page, 'Run now')).toBeDisabled()
+
+  service.due(2, 0)
+  await skip(page, service)
+  await expect(page.getByText('Skipped, because another backup was still running')).toBeVisible({ timeout: 15_000 })
+  await expect(main(page)).toContainText('No container was stopped, and nothing was uploaded.')
+  await page.goto(service.url + '/plans')
+  await expect(main(page)).toContainText(
+    /Skipped, because another backup was still running\. It starts .*, or run it now/,
+  )
+  await page.goto(service.url + '/runs')
+  await page.getByLabel('Result').selectOption('Cancelled or skipped')
+  await expect(page.getByRole('row', { name: /appdata/ })).toContainText('Skipped')
+
+  await page.goto(service.url + '/plans/2/edit')
+  const choice = page.getByLabel('If another backup is running at its time')
+  await expect(choice).toHaveAccessibleDescription(/It waits for 5 minutes/)
+  await stops(page).uncheck()
+  await expect(choice).toBeHidden()
+  await stops(page).check()
+  await box(page, 'redis-cache').check()
+  await choice.selectOption('Wait and run late')
+  await expect(choice).toHaveAccessibleDescription(/may be in the daytime/)
+  await button(page, 'Save changes').click()
+  await expect(main(page)).toContainText('it waits and runs late')
+  await button(page, 'Run now').click()
+  await expect(page.getByText('Waiting for the photos backup', { exact: true })).toBeVisible({ timeout: 15_000 })
+  service.due(2, 60)
+  expect((await page.request.post(service.url + '/api/plans/1/runs')).status()).toBe(409)
+  await page.reload()
+  await expect(page.getByText('Waiting for the photos backup', { exact: true })).toBeVisible()
+  release()
+  // It ran late, an hour after its time.
+  await expect
+    .poll(async () => (await (await page.request.get(service.url + '/api/runs/3')).json()).result, { timeout: 15_000 })
+    .toBe('succeeded')
+})
+
 for (const [size, viewport] of Object.entries({
   desktop: { width: 1280, height: 900 },
   phone: { width: 390, height: 844 },
@@ -221,6 +291,20 @@ for (const [size, viewport] of Object.entries({
       await check('/runs/3', 'run-docker-off', 'Turn it on in Settings')
       await check('/plans/1/edit', 'form-containers-off', 'Docker access is off')
       await check(settings, 'docker-off-needed', 'Backups fail without it')
+
+      await allow(page, service, endpoint)
+      await page.request.put(service.url + '/api/plans/1', { data: { containers: [] } })
+      await createPlan(page, service, 'photos', ['redis-cache'])
+      const end = holdBackups(service)
+      await waitBehind(page, service)
+      await check('/plans/2', 'plan-waits-or-skips', 'it is skipped until its next time')
+      await check('/plans', 'plans-waits-or-skips', 'it is skipped until its next time')
+      await skip(page, service)
+      await check('/plans/2', 'plan-skipped', 'Skipped, because')
+      await check('/plans', 'plans-skipped', 'Skipped, because')
+      await check('/runs', 'runs-skipped', 'Skipped, because')
+      await check('/runs/5', 'run-skipped', 'No container was stopped')
+      end()
     })
   }
 }

@@ -41,6 +41,7 @@ type planSettings struct {
 	Schedule   schedule `json:"schedule"`
 	Enabled    bool     `json:"enabled"`
 	Containers list     `json:"containers"` // the names of those that stop during its backups
+	RunLate    bool     `json:"runLate"`    // whether it starts late if another backup runs at its time. Without containers, it always does
 }
 
 // planContainers reads plan_containers for the plan of a query.
@@ -49,10 +50,13 @@ const planContainers = "(SELECT json_group_array(name ORDER BY name) FROM plan_c
 // stopsContainers says whether the plan of a query does. Its backups run only at its times, and are never retried.
 const stopsContainers = "EXISTS (SELECT * FROM plan_containers WHERE plan = plans.id)"
 
-const planSettingsColumns = runSettingsColumns + ", schedule_day, schedule_time, enabled"
+// skipsLate says whether the plan of a query doesn't start late.
+const skipsLate = "(" + stopsContainers + " AND NOT run_late)"
+
+const planSettingsColumns = runSettingsColumns + ", schedule_day, schedule_time, enabled, run_late"
 
 func (p *planSettings) columns() []any {
-	return append(p.runSettings.columns(), &p.Schedule.Day, &p.Schedule.Time, &p.Enabled)
+	return append(p.runSettings.columns(), &p.Schedule.Day, &p.Schedule.Time, &p.Enabled, &p.RunLate)
 }
 
 // changed applies a request to the settings of a plan, or to the defaults without one. What the
@@ -105,6 +109,7 @@ type plan struct {
 	LastBackupAt   *int64     `json:"lastBackupAt"`   // the same, but also counts one with a large drop in files. This decides whether the plan is late
 	NextRunAt      *time.Time `json:"nextRunAt"`      // in the container's time zone, NULL if disabled
 	QueuedAt       *int64     `json:"queuedAt"`       // Unix seconds, NULL unless it waits for its turn
+	SkipsAt        *int64     `json:"skipsAt"`        // Unix seconds, when it gives up waiting. NULL unless it does
 	Drop           *int64     `json:"drop"`           // the run whose large drop in files nobody confirmed, or NULL. Until then, retention must not run
 	Runs           []run      `json:"runs"`           // the latest ones, newest first
 	Health         string     `json:"health"`         // see plan.health
@@ -438,8 +443,8 @@ func readPlans(q querier) ([]plan, error) {
 	const lastResult = "coalesce((SELECT result FROM runs WHERE plan = plans.id AND result NOT IN ('running', 'cancelled') ORDER BY id DESC LIMIT 1), '')"
 	const lastPassed = "(SELECT ended_at FROM runs WHERE plan = plans.id AND " + passed + " ORDER BY id DESC LIMIT 1)"
 	const lastMade = "(SELECT ended_at FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL ORDER BY id DESC LIMIT 1)"
-	rows, err := q.Query("SELECT id, " + lastPassed + ", " + lastMade + ", (SELECT queued_at FROM queue WHERE plan = plans.id), " + drop + ", " + seen +
-		", (SELECT retry_at FROM runs WHERE plan = plans.id AND retry_at IS NOT NULL), scheduled_at, EXISTS (SELECT * FROM runs WHERE plan = plans.id AND result = 'running'), " + lastResult + ", " + planContainers + ", " + planSettingsColumns + " FROM plans ORDER BY id")
+	rows, err := q.Query("SELECT id, "+lastPassed+", "+lastMade+", (SELECT queued_at FROM queue WHERE plan = plans.id), (SELECT due_at + ? FROM queue WHERE plan = plans.id AND "+skipsLate+"), "+drop+", "+seen+
+		", (SELECT retry_at FROM runs WHERE plan = plans.id AND retry_at IS NOT NULL), scheduled_at, EXISTS (SELECT * FROM runs WHERE plan = plans.id AND result = 'running'), "+lastResult+", "+planContainers+", "+planSettingsColumns+" FROM plans ORDER BY id", onTime/time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -447,7 +452,7 @@ func readPlans(q querier) ([]plan, error) {
 	plans := []plan{}
 	for rows.Next() {
 		var p plan
-		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt, &p.LastBackupAt, &p.QueuedAt, &p.Drop, &p.seen, &p.retryAt, &p.scheduled, &p.running, &p.lastResult, &p.Containers}, p.columns()...)...); err != nil {
+		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt, &p.LastBackupAt, &p.QueuedAt, &p.SkipsAt, &p.Drop, &p.seen, &p.retryAt, &p.scheduled, &p.running, &p.lastResult, &p.Containers}, p.columns()...)...); err != nil {
 			return nil, err
 		}
 		plans = append(plans, p)
@@ -501,10 +506,10 @@ func (s *store) savePlan(id int64, request json.RawMessage, now time.Time) (save
 	}
 	if id == 0 {
 		// Random, so that a plan never picks up the snapshots of an earlier install.
-		err = tx.QueryRow("INSERT INTO plans (label, saved_at, scheduled_at, "+planSettingsColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+		err = tx.QueryRow("INSERT INTO plans (label, saved_at, scheduled_at, "+planSettingsColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
 			append([]any{"plan-" + rand.Text(), at, scheduled}, settings.columns()...)...).Scan(&saved)
 	} else {
-		_, err = tx.Exec("UPDATE plans SET ("+planSettingsColumns+", saved_at, scheduled_at) = (?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE id = ?", append(settings.columns(), at, scheduled, id)...)
+		_, err = tx.Exec("UPDATE plans SET ("+planSettingsColumns+", saved_at, scheduled_at) = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE id = ?", append(settings.columns(), at, scheduled, id)...)
 	}
 	if err != nil {
 		return 0, "", "", err

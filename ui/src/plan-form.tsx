@@ -64,6 +64,7 @@ function Form({
   const [schedule, setSchedule] = useState(plan?.schedule ?? nightly)
   /** Undefined if it stops none. */
   const [containers, setContainers] = useState(plan?.containers.length ? plan.containers : undefined)
+  const [runLate, setRunLate] = useState(plan?.runLate ?? false)
   const measured = !plan || beforeFirstUpload(plan)
   const { data: firstUpload, isError: notMeasured } = useSourceSize(measured ? chosen : [])
   const [helpOpen, setHelpOpen] = useState(false)
@@ -74,6 +75,7 @@ function Form({
     storageClass: apiClasses.find(([, c]) => c === storageClass)?.[0],
     schedule,
     containers: containers ?? [],
+    runLate,
   }
 
   const save = useSavePlan(settings, onSessionEnd, plan?.id)
@@ -114,7 +116,8 @@ function Form({
     schedule.time === plan.schedule.time &&
     chosen.length === plan.folders.length &&
     chosen.every((f) => plan.folders.includes(f)) &&
-    (containers ?? []).toSorted().join() === plan.containers.toSorted().join()
+    (containers ?? []).toSorted().join() === plan.containers.toSorted().join() &&
+    runLate === plan.runLate
   const reason = todo.length
     ? `${list(todo).replace(/^./, (c) => c.toUpperCase())} to continue.`
     : unchanged
@@ -315,7 +318,14 @@ function Form({
           </p>
         </Section>
         <Section title="Stop containers">
-          <StopContainers id="plan-containers" chosen={containers} onChange={setContainers} error={errors.containers} />
+          <StopContainers
+            id="plan-containers"
+            chosen={containers}
+            onChange={setContainers}
+            runLate={runLate}
+            onRunLate={setRunLate}
+            error={errors.containers}
+          />
         </Section>
         <div class="flex flex-col gap-4 border-t border-line pt-5">
           <LargeFirstUpload bytes={firstUpload} />

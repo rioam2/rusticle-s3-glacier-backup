@@ -243,7 +243,7 @@ Across the whole install:
 - The limit is passed to rustic as `throttle = "<rate>,64MiB"` in `[repository.options-cold]`, so uploads to the hot bucket aren't limited. The second value is the burst: how much may go out at full speed at the start and after a pause. It is fixed, and must stay larger than the largest object rustic uploads, or the backup fails. That is about 40.5 MiB for data packs. A file of more than about 1.6 TiB, or about a million files directly in one folder, can exceed it.
 - New plans default to nightly, keeping 7 daily, 4 weekly, 12 monthly and 3 yearly snapshots. The short-retention warning appears only when no rule keeps snapshots as long as the storage class's minimum, so these defaults don't trigger it.
 - A disabled plan runs no scheduled backups and no retention, so turning a plan off never removes its snapshots. Maintenance still prunes and checks its repository.
-- A run ends as succeeded, succeeded with warnings (some files unreadable, a large drop in files, or containers restarted before the backup finished), failed, cancelled or interrupted. Warnings trigger an alert. **(call)**
+- A run ends as succeeded, succeeded with warnings (some files unreadable, a large drop in files, or containers restarted before the backup finished), failed, cancelled, skipped or interrupted. Warnings trigger an alert. **(call)**
 - A plan fails before starting if any chosen folder is missing, or is empty when the previous snapshot had files in it. The user can override the empty check for one run. **(call)**
 - **Large drop in files.** After each backup, file count and total size are compared with the plan's last snapshot that passed this check. If much is missing, for example because one disk or nested mount is absent, the run ends with a warning and the plan's retention stops. It continues when the user confirms the drop or a later backup passes. The first backup after the plan's folders or exclusions change, including when a pending exclusion takes effect, is not compared and becomes the new reference. **(call on the reference)**
 - Schedules use the container's configured time zone.
@@ -265,6 +265,8 @@ Across the whole install:
 - The list of stopped containers is saved before the first one is stopped. If it can't be saved, none are stopped. After a crash, Rusticle restarts them on startup before doing anything else.
 - On a normal shutdown, such as an image update, Rusticle stops rustic, restarts the containers and then exits. The run is marked interrupted. The Compose example and Unraid template set a stop timeout long enough for this, because Docker's default is 10 seconds.
 - Rusticle never offers to stop itself, and warns about stopping its socket proxy.
+- **Late starts.** Each plan that stops containers says what happens if another backup is running at its time. By default, it waits for up to 5 minutes and then skips to its next time, so nothing goes down in the daytime. The user can choose that it waits and runs late instead. This applies only to scheduled starts; a backup that the user starts always waits for its turn. A skipped backup is listed in the run history with the reason, and the plan's late alert still applies. Plans that stop containers are queued before others that are due at the same time.
+- If Rusticle stops while such a plan waits, the plan doesn't catch up, whatever the choice is. It is recorded as skipped, unless Rusticle is back within those 5 minutes. A backup that the user started stays in the queue.
 - Each plan has a limit on how long containers stay stopped, two hours by default. When it is reached, the containers restart and the backup carries on. The run then ends as succeeded with warnings, because files may have changed while being copied.
 - Otherwise containers restart as soon as the backup ends, before any other queued run. A container that fails to restart triggers an alert.
 
@@ -312,7 +314,7 @@ any state -> cancelled or failed
 ### Settings copy
 
 - Rusticle saves an encrypted settings copy to the settings bucket after every change to plans, general settings or protection marks, and at each startup once the active-install check passes. Changes made close together may share one save. **(call)**
-- It holds everything needed to continue each plan: the stable snapshot label, folders, exclusions, schedule, retention, storage class, containers to stop and their time limit, any pending exclusion, any unanswered question about old snapshots, and any unconfirmed drop in files. It also holds the snapshot host name, time zone, upload limit, maintenance schedule, protection marks, the active install's identity, an ID unique to each save, and the time it was saved.
+- It holds everything needed to continue each plan: the stable snapshot label, folders, exclusions, schedule, retention, storage class, containers to stop, their time limit and what happens at a late start, any pending exclusion, any unanswered question about old snapshots, and any unconfirmed drop in files. It also holds the snapshot host name, time zone, upload limit, Docker endpoint, maintenance schedule, protection marks, the active install's identity, an ID unique to each save, and the time it was saved.
 - It never holds the repository password, AWS keys, webhook addresses, the admin password, run history or size history.
 - It uses authenticated encryption with a key derived from the install's repository password. A connected existing repository's own password is not used for this. **(call)**
 - A failed save never blocks the change or a backup. It is retried, and an alert is sent if it keeps failing. The overview shows when the last good copy was saved, and warns when it is behind. **(call)**
@@ -353,7 +355,7 @@ Recovery covers a lost NAS, a lost or damaged config folder, and a planned move 
 
 - For each plan, it shows the latest snapshot, restore status, missing folders, missing containers and a resume button. The user can choose an earlier snapshot, for example if the latest one contains damaged files.
 - Restores use the normal process, into the restore folder. Several can thaw together, and they download one at a time. The user moves the files into place.
-- It also covers setting up webhooks and Docker access again, sending a test alert, and deleting the restore key and old backup key.
+- It also covers setting up webhooks again, checking that the recovered Docker endpoint answers, sending a test alert, and deleting the restore key and old backup key.
 - It stays available until every plan is resumed, disabled or deleted, and survives a restart. **(call)**
 
 ### Browsing snapshots

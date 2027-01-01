@@ -238,6 +238,7 @@ function Statuses() {
         <StatusChip status="succeededWithWarnings" />
         <StatusChip status="failed" />
         <StatusChip status="cancelled" />
+        <StatusChip status="skipped" />
         <StatusChip status="interrupted" />
       </div>
       <div class="flex flex-wrap items-start gap-x-5 gap-y-4">

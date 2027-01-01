@@ -11,6 +11,12 @@ CREATE TABLE plan_containers (
   PRIMARY KEY (plan, name)
 ) STRICT;
 
+-- Whether such a plan runs late if another backup runs at its time, instead of skipping to its next one.
+ALTER TABLE plans ADD COLUMN run_late INTEGER NOT NULL DEFAULT 0 CHECK (run_late IN (0, 1));
+
+-- Unix seconds, when Rusticle wanted the backup to start. NULL if the user started it, so it is never too late.
+ALTER TABLE queue ADD COLUMN due_at INTEGER;
+
 -- A later plan may get the same ID.
 CREATE TRIGGER deleted_plans_stop_no_containers AFTER DELETE ON plans
 BEGIN

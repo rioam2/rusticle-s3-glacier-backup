@@ -154,6 +154,8 @@ function busyReason(plan: Plan, running?: Run) {
     case 'stalled':
       return 'Already running.'
     case 'queued':
+      // Started by hand, it waits as long as it takes.
+      if (plan.skipsAt) return
       return `Already queued${running ? ` behind the ${running.settings.name} backup` : ''}. It starts by itself.`
     case 'disabled':
       return 'Run now is off while the plan is disabled. Enable it first.'
@@ -261,10 +263,12 @@ export const NotRead = ({ title, readAt = 0, onRetry }: { title: string; readAt?
   </Banner>
 )
 
-const waiting = (running?: Run) =>
-  running
-    ? `Waiting for the ${running.settings.name} backup to finish. It starts by itself, no need to press anything.`
-    : 'It starts in a moment.'
+const waiting = (running?: Run, skipsAt?: number | null) =>
+  running && skipsAt
+    ? `Waiting for the ${running.settings.name} backup to finish. If it can’t start by ${when(skipsAt * 1000)}, it is skipped until its next time.`
+    : running
+      ? `Waiting for the ${running.settings.name} backup to finish. It starts by itself, no need to press anything.`
+      : 'It starts in a moment.'
 
 /** The line under a plan in the list and on the overview. */
 export function statusLine(plan: Plan, running?: Run) {
@@ -272,7 +276,7 @@ export function statusLine(plan: Plan, running?: Run) {
   const last = plan.lastSnapshotAt ? ` The last good backup ended ${when(plan.lastSnapshotAt * 1000)}.` : ''
   switch (planStatus(plan)) {
     case 'queued':
-      return { text: waiting(running) }
+      return { text: waiting(running, plan.skipsAt) }
     case 'disabled':
       return {
         text: `Disabled. No new backups and no late alert until you enable it.${last || ' Nothing is stored for it yet.'}`,
@@ -294,6 +298,11 @@ export function statusLine(plan: Plan, running?: Run) {
     case 'succeededWithWarnings':
       return {
         text: `${run.problem!.title}${!run.dropped ? '. Everything else was backed up' : run.dropConfirmedAt ? ', which you confirmed' : '. Check that every disk is mounted'}. See the run.`,
+        look: 'font-semibold text-warn',
+      }
+    case 'skipped':
+      return {
+        text: `${run.problem!.title}. It starts ${whenThere(plan.nextRunAt!)}, or run it now.${last}`,
         look: 'font-semibold text-warn',
       }
     case 'cancelled':
@@ -461,7 +470,7 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
   const ahead = live?.running[0] && timeLeft(live.running[0])
   const reason = busyReason(plan, running)
   const next = plan.queuedAt
-    ? waiting(running)
+    ? waiting(running, plan.skipsAt)
     : latest?.retryAt
       ? `${when(latest.retryAt * 1000)}, retry ${latest.retry + 1} of ${maxRetries}`
       : plan.nextRunAt && nextRun(plan.nextRunAt, now)
@@ -551,6 +560,8 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
             ? ` when the ${running.settings.name} backup ends${ahead ? `. ${ahead}` : ''}`
             : ' when it is its turn'}
           .
+          {plan.skipsAt &&
+            ` If that is after ${when(plan.skipsAt * 1000)}, it is skipped until its next time, because it stops containers. Run it now to let it wait.`}
         </Banner>
       )}
       <LargeFirstUpload bytes={firstUpload} />
@@ -621,7 +632,9 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
         plan.enabled && (
           <Banner tone="info" title="No backup has run yet">
             Nothing is stored for this plan, so there is nothing to restore.{' '}
-            {plan.queuedAt ? waiting(running) : `The first backup starts ${whenThere(plan.nextRunAt!)}, or run it now.`}
+            {plan.queuedAt
+              ? waiting(running, plan.skipsAt)
+              : `The first backup starts ${whenThere(plan.nextRunAt!)}, or run it now.`}
             {firstUpload !== undefined &&
               ` The first upload is up to ${size(firstUpload)}, an estimate from the folder size.`}
           </Banner>
@@ -650,6 +663,13 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
                 'Stop containers',
                 <>
                   {plan.containers.length ? folders(plan.containers) : 'None'}
+                  {plan.containers.length > 0 && (
+                    <span class="type-caption mt-1 block text-muted">
+                      {plan.runLate
+                        ? 'If another backup is running at its time, it waits and runs late.'
+                        : 'If another backup is running at its time, it skips to its next time.'}
+                    </span>
+                  )}
                   {docker === null && (
                     <span class="type-caption mt-1 block text-muted">
                       {plan.containers.length
@@ -730,6 +750,7 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
   const recovered = later?.findLast((r) => r.snapshot)
   const again = recovered ?? later?.at(-1)
   const isRunning = result === 'running'
+  const status = runStatus(run)
   const active = isRunning ? live?.running.find((r) => r.id === id) : undefined
   const percent = active && percentOf(active)
   const next = plan?.nextRunAt && nextRun(plan.nextRunAt, now)
@@ -780,7 +801,7 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{settings.name}</h1>
         <span role="status">
-          <StatusChip status={runStatus(run)} detail={stalledFor(now, run)} />
+          <StatusChip status={status} detail={stalledFor(now, run)} />
         </span>
       </div>
       <div class="flex flex-wrap gap-2">
@@ -906,7 +927,7 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
         )}
         <Details
           rows={[
-            [neverStarted(run) ? 'Cancelled' : 'Started', startOf(run)],
+            [status === 'skipped' ? 'Skipped' : neverStarted(run) ? 'Cancelled' : 'Started', startOf(run)],
             ...(active
               ? ([
                   ['Elapsed', now ? duration(Date.parse(now) / 1000 - startedAt) : '–'],

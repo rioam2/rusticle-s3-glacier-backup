@@ -34,7 +34,7 @@ func edit(t *testing.T, path, query string) {
 }
 
 // undoContainers takes back the migration for containers that stop during backups, and later ones.
-const undoContainers = "DROP TABLE docker; DROP TRIGGER deleted_plans_stop_no_containers; DROP TABLE plan_containers; DROP TABLE stopped_containers; "
+const undoContainers = "ALTER TABLE queue DROP COLUMN due_at; ALTER TABLE plans DROP COLUMN run_late; DROP TABLE docker; DROP TRIGGER deleted_plans_stop_no_containers; DROP TABLE plan_containers; DROP TABLE stopped_containers; "
 
 // undoLate takes back the migration for late plans, and later ones.
 const undoLate = undoContainers + "DROP TABLE told; ALTER TABLE plans DROP COLUMN scheduled_at; "

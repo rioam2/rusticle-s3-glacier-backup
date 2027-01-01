@@ -623,19 +623,19 @@ func TestPlansThatStopContainersRunOnlyOnSchedule(t *testing.T) {
 	i.queue(t, 1)
 	i, _ = restart(t, s, o, c, time.Hour)
 	release()
-	want("a backup that waited isn't made up for", 2, 5)
+	want("a backup that was started by hand still waits", 3, 5)
 
 	d.called()
 	i.advance(t, c, 15*time.Hour-15*time.Minute) // Friday 01:59
-	want("not yet", 2, 5)
+	want("not yet", 3, 5)
 	i.advance(t, c, time.Minute)
-	want("its time", 3, 6)
+	want("its time", 4, 6)
 	if got := d.called(); !slices.Equal(got, []string{"stop db", "start db"}) {
 		t.Errorf("calls = %q", got)
 	}
 	// The NAS slept through the next time.
 	i.advance(t, c, 31*time.Hour)
-	want("a time that was slept through", 3, 7)
+	want("a time that was slept through", 4, 7)
 
 	// A retry that waits is given up when the plan begins to stop containers.
 	files(t, l.dir, "break")
@@ -645,5 +645,105 @@ func TestPlansThatStopContainersRunOnlyOnSchedule(t *testing.T) {
 	i.edit(t, 2, map[string]any{"containers": []string{"db"}})
 	if r := i.runsOf(t, 2)[0]; r.RetryAt != nil {
 		t.Errorf("failed run after the edit = %+v, want no retry", r)
+	}
+}
+
+// B stops containers, and its time comes while A is being backed up.
+func TestALateStartIsSkippedUnlessThePlanRunsLate(t *testing.T) {
+	t.Parallel()
+	const busy, stopped = "another backup was still running", "Rusticle was stopped while it waited"
+	type night struct {
+		*instance
+		c       *clock
+		release func()
+		restart func(after time.Duration)
+	}
+	runNow := func(t *testing.T, n *night) { n.queue(t, 2) }
+	late := func(t *testing.T, n *night) { n.edit(t, 2, map[string]bool{"runLate": true}) }
+	after := func(d time.Duration) func(*testing.T, *night) {
+		return func(t *testing.T, n *night) { n.advance(t, n.c, d); time.Sleep(1500 * time.Millisecond) }
+	}
+	release := func(t *testing.T, n *night) { n.release() }
+	restarted := func(d time.Duration) func(*testing.T, *night) {
+		return func(t *testing.T, n *night) { n.restart(d) }
+	}
+	for name, c := range map[string]struct {
+		before, then []func(*testing.T, *night) // B's time, and once it waits
+		skipped      string                     // why, or empty if it ran
+	}{
+		"too late":                            {then: []func(*testing.T, *night){after(4 * time.Minute), after(time.Minute)}, skipped: busy},
+		"the other ends in time":              {then: []func(*testing.T, *night){after(4 * time.Minute), release}},
+		"the other ends just too late":        {then: []func(*testing.T, *night){after(5*time.Minute - 6*time.Second), func(t *testing.T, n *night) { n.c.Advance(time.Second); n.release() }}, skipped: busy},
+		"it runs late":                        {before: []func(*testing.T, *night){late}, then: []func(*testing.T, *night){after(7 * time.Hour), release}},
+		"edited to run late while it waits":   {then: []func(*testing.T, *night){after(4 * time.Minute), late, after(time.Hour), release}},
+		"edited to be skipped while it waits": {before: []func(*testing.T, *night){late}, then: []func(*testing.T, *night){after(time.Hour), func(t *testing.T, n *night) { n.edit(t, 2, map[string]bool{"runLate": false}) }, after(time.Minute)}, skipped: busy},
+		"edited to stop none while it waits":  {then: []func(*testing.T, *night){func(t *testing.T, n *night) { n.edit(t, 2, map[string]any{"containers": []string{}}) }, after(time.Hour), release}},
+		"started by hand before its time":     {before: []func(*testing.T, *night){runNow}, then: []func(*testing.T, *night){after(time.Hour), release}},
+		"started by hand while it waits":      {then: []func(*testing.T, *night){runNow, after(time.Hour), release}},
+		"a short restart":                     {then: []func(*testing.T, *night){restarted(2 * time.Minute), release}},
+		"a long restart":                      {then: []func(*testing.T, *night){restarted(6 * time.Minute), release}, skipped: stopped},
+		"a long restart, and it runs late":    {before: []func(*testing.T, *night){late}, then: []func(*testing.T, *night){restarted(6 * time.Minute), release}, skipped: stopped},
+		"started by hand, and a long restart": {before: []func(*testing.T, *night){runNow}, then: []func(*testing.T, *night){restarted(time.Hour), release}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			clock := newClock() // Wednesday 03:04
+			o, l, i, s := installed(t, t.TempDir(), clock, wait, "AB")
+			d := startDocker(t, running("db"))
+			i.stops(t, d, 2, "db")
+			i.edit(t, 1, map[string]any{"schedule": schedule{new(3), "03:00"}}) // Wednesdays
+			n := &night{i, clock, l.hold(t), nil}
+			defer n.release()
+			n.restart = func(after time.Duration) { n.instance, s = restart(t, s, o, clock, after) }
+			i.advance(t, clock, 22*time.Hour+51*time.Minute) // 01:55
+			i.startRun(t, 1)
+			waitFor(t, "rustic to start", func() bool { return strings.Contains(l.argumentsSoFar(), " backup ") })
+			for _, do := range c.before {
+				do(t, n)
+			}
+			i.advance(t, clock, 5*time.Minute)
+			waitFor(t, "B to wait", func() bool { return i.plans(t)[1].QueuedAt != nil })
+			byHandOrLate := len(c.before) > 0
+			if p := i.plans(t)[1]; (p.SkipsAt == nil) != byHandOrLate || p.SkipsAt != nil && *p.SkipsAt != clock.Now().Truncate(time.Minute).Add(5*time.Minute).Unix() {
+				t.Errorf("waiting plan = %+v", p)
+			}
+			for _, do := range c.then {
+				do(t, n)
+			}
+			waitFor(t, "B's run", func() bool { return len(n.runsOf(t, 2)) > 0 })
+			if behind := n.runsOf(t, 2)[0].QueuedBehind; c.skipped == busy && behind != "A" {
+				t.Errorf("skipped behind %q", behind)
+			}
+			n.release()
+			n.settle(t, 2)
+			runs := n.runsOf(t, 2)
+			if len(runs) != 1 {
+				t.Fatalf("runs = %+v, want one", runs)
+			}
+			if c.skipped == "" {
+				if runs[0].Result != "succeeded" {
+					t.Errorf("run = %+v %+v, want it to succeed", runs[0], runs[0].Problem)
+				}
+				return
+			}
+			if r := runs[0]; r.Result != "cancelled" || r.CancelledAt != nil || r.Problem == nil || !strings.HasSuffix(r.Problem.Title, c.skipped) || !strings.Contains(r.Problem.Text, "stored backups are not affected") || r.EndedAt == nil {
+				t.Errorf("run = %+v %+v, want it skipped because %s", r, r.Problem, c.skipped)
+			}
+			if got := d.called(); got != nil {
+				t.Errorf("calls = %q", got)
+			}
+		})
+	}
+}
+
+// Both have the same time, as by default, and B stops containers.
+func TestPlansThatStopContainersGoFirst(t *testing.T) {
+	t.Parallel()
+	c := newClock()
+	_, _, i, _ := installed(t, t.TempDir(), c, "", "AB")
+	i.stops(t, startDocker(t, running("db")), 2, "db")
+	i.advance(t, c, 23*time.Hour)
+	if got := i.settle(t, 2); !slices.Equal(got, []int{1, 1}) || i.runsOf(t, 2)[0].ID != 1 {
+		t.Errorf("runs = %v, B's = %+v", got, i.runsOf(t, 2))
 	}
 }

@@ -27,6 +27,7 @@ const statuses = {
   succeededWithWarnings: { icon: 'warning', tone: 'warn', word: 'Succeeded with warnings' },
   failed: { icon: 'cross', tone: 'danger', word: 'Failed' },
   cancelled: { icon: 'slash', tone: 'muted', word: 'Cancelled' },
+  skipped: { icon: 'minus', tone: 'warn', word: 'Skipped' },
   interrupted: { icon: 'bolt', tone: 'warn', word: 'Interrupted' },
   // Plans
   healthy: { icon: 'check', tone: 'ok', word: 'Healthy' },
