@@ -40,5 +40,6 @@ To change the database, add a file with the next number to [internal/service/mig
 
 - any address that ends in `@example.com`
 - any address that starts with `noreply@`
+- `agent@rusticle.rusticle.docker.internal`, the commit author in the development sandbox
 
 Everything else is refused, including GitHub's private addresses that end in `@users.noreply.github.com`. A `Co-authored-by` line with one fails the scan, so leave such lines out. In examples, use `123456789012` as the account ID.

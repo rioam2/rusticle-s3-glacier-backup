@@ -18,9 +18,9 @@ paths = ['''^scripts/s3-test-server\.txt$''']
 [[rules]]
 id = "email-address"
 description = "Email address. In examples, use example.com."
-regex = '''[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'''
+regex = '''[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'''
 [[rules.allowlists]]
-regexes = ['''@example\.com$''', '''^noreply@''']
+regexes = ['''@example\.com$''', '''^noreply@''', '''^agent@rusticle\.rusticle\.docker\.internal$''']
 
 [[rules]]
 id = "personal-path"

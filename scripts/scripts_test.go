@@ -54,6 +54,8 @@ func TestScan(t *testing.T) {
 		"inside a hex digest":     {"sha256:9f" + accountID + "ab03", "chore: pin image", ""},
 		"account ID in message":   {"nothing", "feat: use " + accountID, "aws-account-id"},
 		"email":                   {"someone" + "@" + "mail.test.org", "docs: add contact", "email-address"},
+		"agent co-author":         {"nothing", "feat: add file\n\nCo-authored-by: agent <agent@rusticle.rusticle.docker.internal>", ""},
+		"other co-author":         {"nothing", "feat: add file\n\nCo-authored-by: agent <other" + "@" + "rusticle.rusticle.docker.internal>", "email-address"},
 		"personal path":           {"/Us" + "ers/someone/file", "docs: add path", "personal-path"},
 	} {
 		t.Run(name, func(t *testing.T) {
