@@ -225,6 +225,12 @@ func TestUploadsAreCountedFromRusticsLog(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 	i.setUp(t)
 	i.createPlan(t, plan{Name: "A", Folders: []string{o.SourceDir + "/a"}, StorageClass: "GLACIER", Schedule: &schedule{new(2), "02:00"}})
+	// An empty file leaves only one pack to upload. With two, rustic may start on the second while it gives up because of
+	// the first, and end before it logs that the second was refused too.
+	file := filepath.Join(o.SourceDir, "a", "file")
+	if err := os.Truncate(file, 0); err != nil {
+		t.Fatal(err)
+	}
 	counted := func(what string) {
 		t.Helper()
 		var got, want [2]int64
@@ -257,6 +263,9 @@ func TestUploadsAreCountedFromRusticsLog(t *testing.T) {
 	}
 	counted("a try that rustic gives up")
 	aws.set(func() { aws.drops = false })
+	if err := os.WriteFile(file, []byte("content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if r := i.finish(t, i.startRun(t, 1)); r.Result != "succeeded" {
 		t.Fatalf("run = %+v", r)
 	}
@@ -269,28 +278,37 @@ func TestABackupWhoseUploadsNeverArriveIsStalled(t *testing.T) {
 	aws, c := startStandIn(t), newClock()
 	o := withSources(t, awsOptions(t.TempDir(), aws), "a/file")
 	o.Now = c.Now
-	i := start(t, o)
+	i, s := launch(t, o)
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	i.setUp(t)
 	i.createPlan(t, plan{Name: "A", Folders: []string{o.SourceDir + "/a"}, StorageClass: "GLACIER", Schedule: &schedule{new(2), "02:00"}})
 	aws.set(func() { aws.stored, aws.drops = map[string][]byte{}, true })
 	id := i.startRun(t, 1)
-	waitFor(t, "an upload to fail", func() bool { return aws.dropped() > 1 })
-	i.advance(t, c, time.Minute)
-	if since := i.stalls(t, id); since != nil {
+	// rustic gives up after six tries, in about a minute. This needs four, and looks at each one before it moves the clock
+	// on, because a late look would count as progress at the later time.
+	anotherTry := func() {
+		t.Helper()
+		_, tries := s.Uploads()
+		waitFor(t, "an upload to fail", func() bool { _, failed := s.Uploads(); return failed > tries })
+		s.CheckProgress()
+	}
+	anotherTry() // is seen together with the uploads that arrived before it, so it doesn't count yet
+	anotherTry()
+	c.Advance(time.Minute)
+	s.CheckProgress()
+	if since := i.run(t, id).StalledSince; since != nil {
 		t.Errorf("stalled since %d after a minute", *since)
 	}
-	// Three more tries are enough. But on a busy machine, one may be logged too late, and the hour starts again.
-	stalled := false
-	for n := 0; n < 6 && !stalled; n++ {
-		tries := aws.dropped()
-		waitFor(t, "another try", func() bool { return aws.dropped() > tries })
-		time.Sleep(time.Second) // for rustic to log it
-		i.advance(t, c, 20*time.Minute)
-		stalled = i.stalls(t, id) != nil
+	for range 2 {
+		c.Advance(20 * time.Minute)
+		anotherTry()
 	}
-	if !stalled {
-		t.Fatalf("hours without an upload don't count as stalled, after %d tries", aws.dropped())
-	}
+	c.Advance(20 * time.Minute)
+	waitFor(t, "the stall", func() bool { return i.run(t, id).StalledSince != nil })
 	waitFor(t, "the alert", func() bool { return len(aws.sent()) == 1 })
 	if e := aws.sent()[0]; e.subject != "Rusticle: a backup makes no progress" || !strings.Contains(e.text, "None of its uploads") {
 		t.Errorf("email = %+v", e)
