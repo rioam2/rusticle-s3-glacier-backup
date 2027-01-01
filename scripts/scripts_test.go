@@ -152,7 +152,7 @@ func TestCIRunsEverySectionOfTheS3Check(t *testing.T) {
 		return list
 	}
 	all := names("check-s3.sh", `(?m)^all="(.*)"$`)
-	if ci := names("../.github/workflows/ci.yml", `(?m)^ +sections: \[(.*)\]$`); !slices.Equal(ci, all) {
+	if ci := names("../.github/workflows/checks.yml", `(?m)^ +sections: \[(.*)\]$`); !slices.Equal(ci, all) {
 		t.Errorf("CI runs %q, want each section once: %q", ci, all)
 	}
 }
