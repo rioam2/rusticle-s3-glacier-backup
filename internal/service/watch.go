@@ -42,20 +42,23 @@ type notice struct {
 	problems map[string]string // why a channel did not accept it the last time
 }
 
+// lasting says whether the database remembers who was told. See tellConcerns.
+func (n *notice) lasting() bool { return n.Event != "database" && n.Event != "stalled" }
+
 // notify sends an alert that the database doesn't know. It takes the place of an earlier one about the same
-// database or run that somebody still has to get. s.watch must be locked.
-func (s *Service) notify(a alert) {
-	s.notices = slices.DeleteFunc(s.notices, func(n *notice) bool { return n.Event == a.Event && n.Run == a.Run })
+// database, run or plan that somebody still has to get. It leaves out the channels in accepted. s.watch must be locked.
+func (s *Service) notify(a alert, accepted map[string]bool) {
+	s.notices = slices.DeleteFunc(s.notices, func(n *notice) bool { return n.Event == a.Event && n.Run == a.Run && n.plan == a.plan })
 	a.Install, a.Time = s.install, s.now().UTC()
-	s.notices = append(s.notices, &notice{alert: a, resend: resend{accepted: map[string]bool{}}})
+	s.notices = append(s.notices, &notice{alert: a, resend: resend{accepted: accepted}})
 	s.wakeAlerts()
 }
 
 // over rewrites the alerts about a problem that has ended, for those who didn't get them yet. waiting says whether
 // there were any. s.watch must be locked.
-func (s *Service) over(event, title, text string) (waiting bool) {
+func (s *Service) over(event string, plan int64, title, text string) (waiting bool) {
 	for _, n := range s.notices {
-		if n.Event == event && !n.over {
+		if n.Event == event && n.plan == plan && !n.over {
 			n.Title, n.Text, n.over, waiting = title, text, true, true
 		}
 	}
@@ -73,7 +76,7 @@ func (s *Service) noteDatabase(err error) {
 	if err == nil {
 		if s.unwritable != "" {
 			s.log.Print("the database can be written again")
-			s.over("database", "Rusticle could not write to its database for a while", fmt.Sprintf(
+			s.over("database", 0, "Rusticle could not write to its database for a while", fmt.Sprintf(
 				"This is over: since %s, it can write again and goes on by itself. No backup started in the meantime. %s The error was: %s.", utc(s.now()), storedSafe, s.unwritable))
 			s.unwritable, s.repeatUnwritable = "", time.Hour
 			s.wakeAlerts() // those about runs waited for this
@@ -91,7 +94,7 @@ func (s *Service) noteDatabase(err error) {
 			text += fmt.Sprintf("The backup of %s has ended, but its result can't be saved. ", s.active.plan)
 		}
 		s.notify(alert{Event: "database", Title: "Rusticle can't write to its database", Text: text + storedSafe +
-			" Check that the disk with the config folder has free space and is not read-only. Rusticle then goes on by itself. The error was: " + s.unwritable + "."})
+			" Check that the disk with the config folder has free space and is not read-only. Rusticle then goes on by itself. The error was: " + s.unwritable + "."}, map[string]bool{})
 	}
 }
 
@@ -125,7 +128,7 @@ func (s *Service) setActive(r *activeRun) {
 
 // stallOver says how a stall of the running backup ended. s.watch must be locked.
 func (s *Service) stallOver(how string) (waiting bool) {
-	return s.over("stalled", "A backup made no progress for a while", fmt.Sprintf(
+	return s.over("stalled", 0, "A backup made no progress for a while", fmt.Sprintf(
 		"This is over: the backup of %s %s at %s. %s", s.active.plan, how, utc(s.now()), storedSafe))
 }
 
@@ -178,7 +181,7 @@ func (s *Service) checkProgress() {
 		}
 		s.notify(alert{Event: "stalled", Plan: r.plan, Run: r.id, Title: "A backup makes no progress",
 			Text: what + " Rusticle doesn't stop it, but other backups wait until it ends. " + storedSafe +
-				" Check that the folders of the plan can be opened and that this NAS reaches AWS. If the backup doesn't go on, cancel it in Rusticle, so that the others can run."})
+				" Check that the folders of the plan can be opened and that this NAS reaches AWS. If the backup doesn't go on, cancel it in Rusticle, so that the others can run."}, map[string]bool{})
 	}
 }
 

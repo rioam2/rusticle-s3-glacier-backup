@@ -29,12 +29,19 @@ type standIn struct {
 	key      string            // the ID of the only key that works, or empty if any does
 	before   func(*http.Request)
 	requests []string
+	calls    int    // everything that was asked
 	topic    string // where the alarms send their alerts
 	emails   []email
-	stored   map[string][]byte // by path. Unless it is nil, the buckets really store what rustic sends
-	drops    bool              // new data gets an error after which rustic tries again
-	denies   bool              // the same data is refused for good instead
-	drop     int               // how often either happened
+
+	// The missed-backup alarm. By default, it is on and doesn't fire.
+	alarmOff, noAlarm, firing bool
+	window                    uint64 // in hours
+	alarmReads                int
+	confirmed, pending        int               // addresses for AWS's alerts
+	stored                    map[string][]byte // by path. Unless it is nil, the buckets really store what rustic sends
+	drops                     bool              // new data gets an error after which rustic tries again
+	denies                    bool              // the same data is refused for good instead
+	drop                      int               // how often either happened
 }
 
 // email is what was published to the alert topic.
@@ -43,7 +50,7 @@ type email struct{ topic, subject, text string }
 const alertTopic = "arn:aws:sns:eu-north-1:123456789012:rusticle-alerts"
 
 func startStandIn(t *testing.T) *standIn {
-	a := &standIn{holds: map[string]string{}, topic: alertTopic}
+	a := &standIn{holds: map[string]string{}, topic: alertTopic, window: 30, confirmed: 1}
 	a.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.answer(t, w, r) }))
 	t.Cleanup(a.Close)
 	return a
@@ -70,6 +77,7 @@ func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.calls++
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	q := r.URL.Query()
 	fail := func(status int, code string) {
@@ -214,6 +222,7 @@ func (a *standIn) store(t *testing.T, w http.ResponseWriter, r *http.Request, fa
 }
 
 func (a *standIn) describeAlarms(w http.ResponseWriter) {
+	a.alarmReads++
 	w.Header().Set("Smithy-Protocol", "rpc-v2-cbor")
 	w.Header().Set("Content-Type", "application/cbor")
 	if slices.Contains(a.refused, "DescribeAlarms") {
@@ -225,14 +234,34 @@ func (a *standIn) describeAlarms(w http.ResponseWriter) {
 		return cbor.Map{"AlarmName": cbor.String(name), "Period": cbor.Uint(period), "EvaluationPeriods": cbor.Uint(periods), "Threshold": cbor.Float64(threshold),
 			"AlarmActions": cbor.List{cbor.String("arn:aws:sns:eu-north-1:123456789012:something-else"), cbor.String(a.topic)}}
 	}
-	w.Write(cbor.Encode(cbor.Map{"MetricAlarms": cbor.List{
-		alarm("rusticle-missed-backup", 3600, 30, 1), alarm("rusticle-mass-deletion", 86400, 1, 400),
-	}}))
+	deletions, missed := alarm("rusticle-mass-deletion", 86400, 1, 400), alarm("rusticle-missed-backup", 3600, a.window, 1).(cbor.Map)
+	missed["ActionsEnabled"], missed["StateValue"] = cbor.Bool(!a.alarmOff), cbor.String("OK")
+	if a.firing {
+		missed["StateValue"] = cbor.String("ALARM")
+	}
+	alarms := cbor.List{deletions, missed}
+	if a.noAlarm {
+		alarms = alarms[:1]
+	}
+	w.Write(cbor.Encode(cbor.Map{"MetricAlarms": alarms}))
 }
 
 func (a *standIn) publish(t *testing.T, w http.ResponseWriter, r *http.Request) {
-	if !signedWith(r, cmp.Or(a.key, backupKeyID)) || !strings.Contains(r.Header.Get("Authorization"), "/eu-north-1/sns/aws4_request") {
+	reads := r.FormValue("Action") == "GetTopicAttributes" // also with a new key that is being tested
+	if !reads && !signedWith(r, cmp.Or(a.key, backupKeyID)) || !strings.Contains(r.Header.Get("Authorization"), "/eu-north-1/sns/aws4_request") {
 		t.Errorf("signature = %q", r.Header.Get("Authorization"))
+	}
+	if reads && r.FormValue("Version") == "2010-03-31" && r.FormValue("TopicArn") == alertTopic {
+		if slices.Contains(a.refused, "GetTopicAttributes") {
+			w.WriteHeader(403)
+			fmt.Fprint(w, `<ErrorResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/"><Error><Type>Sender</Type><Code>AuthorizationError</Code></Error></ErrorResponse>`)
+			return
+		}
+		fmt.Fprintf(w, `<GetTopicAttributesResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/"><GetTopicAttributesResult><Attributes>
+			<entry><key>TopicArn</key><value>%s</value></entry>
+			<entry><key>SubscriptionsPending</key><value>%d</value></entry>
+			<entry><key>SubscriptionsConfirmed</key><value>%d</value></entry></Attributes></GetTopicAttributesResult></GetTopicAttributesResponse>`, alertTopic, a.pending, a.confirmed)
+		return
 	}
 	e := email{r.FormValue("TopicArn"), r.FormValue("Subject"), r.FormValue("Message")}
 	if r.FormValue("Action") != "Publish" || r.FormValue("Version") != "2010-03-31" || e.text == "" {

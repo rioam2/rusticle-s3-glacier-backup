@@ -124,7 +124,7 @@ test('setup finished in another tab leads to the overview', async ({ page, servi
   await openKit(page, service)
   await service.confirmKit(page)
   await button(page, 'Download recovery kit').click()
-  await expect(heading(page)).toHaveText('Overview')
+  await expect(heading(page)).toHaveText('Nothing is backed up yet')
 })
 
 test('setup finished during a connection test leads to the overview', async ({ page, service }) => {
@@ -134,13 +134,17 @@ test('setup finished during a connection test leads to the overview', async ({ p
   await page.getByLabel('Settings block').fill(settingsBlock)
   await page.getByLabel('Backup key ID').fill(keyId)
   await page.getByLabel('Backup secret key', { exact: true }).fill(secretKey)
-  await page.route('**/api/connection', async (route) => {
-    await service.confirmKit(page)
-    const body = 'data: {"error":"the recovery kit is already confirmed"}\n\n' // as the service's own test expects
-    await route.fulfill({ contentType: 'text/event-stream', body })
-  })
+  await page.route(
+    '**/api/connection',
+    async (route) => {
+      await service.confirmKit(page)
+      const body = 'data: {"error":"the recovery kit is already confirmed"}\n\n' // as the service's own test expects
+      await route.fulfill({ contentType: 'text/event-stream', body })
+    },
+    { times: 1 },
+  ) // the overview reads the connection later
   await button(page, 'Test connection').click()
-  await expect(heading(page)).toHaveText('Overview')
+  await expect(heading(page)).toHaveText('Nothing is backed up yet')
 })
 
 test('a password that cannot be read says so and can be read again', async ({ page, service }) => {

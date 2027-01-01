@@ -60,7 +60,7 @@ function RunProblem({ run, plan, actions }: { run: Run; plan?: Plan; actions?: C
 }
 
 /** Starts a plan, and says so if that failed. */
-function useRunNow(onSessionEnd: () => void) {
+export function useRunNow(onSessionEnd: () => void) {
   const { mutate, data, isError, isPending, variables } = useStartRun(onSessionEnd)
   return {
     start: mutate,
@@ -78,7 +78,7 @@ function useRunNow(onSessionEnd: () => void) {
 }
 
 /** Enables or disables a plan, and says so if that failed. */
-function useEnabled(onSessionEnd: () => void) {
+export function useEnabled(onSessionEnd: () => void) {
   const { mutate, data, isError, isPending, variables } = useSetEnabled(onSessionEnd)
   return {
     set: mutate,
@@ -118,6 +118,18 @@ const startOf = ({ startedAt, queuedAt, queuedBehind }: Run) =>
 /** For the chip. In whole hours, because a change on a run's page is read out. */
 export const stalledFor = (now?: string, run?: Run) =>
   now && run?.stalledSince ? `${Math.floor((Date.parse(now) / 1000 - run.stalledSince) / 3600)} h` : undefined
+
+/** How long ago the last backup that succeeded ended, or undefined without one. */
+export const lateFor = ({ lastBackupAt }: Plan, now: string) =>
+  lastBackupAt ? count(Math.max(1, Math.floor((Date.parse(now) / 1000 - lastBackupAt) / 86_400)), 'day') : undefined
+
+/** What the plan does now or how its last run ended, but never instead of being late. */
+const PlanChip = ({ plan, now }: { plan: Plan; now?: string }) =>
+  plan.health === 'late' ? (
+    <StatusChip status="late" detail={now && lateFor(plan, now)} />
+  ) : (
+    <StatusChip status={planStatus(plan)} detail={stalledFor(now, plan.runs[0])} />
+  )
 
 /** From here on, a first upload is worth a warning. In seconds. */
 const longUpload = 4 * 3600
@@ -202,8 +214,8 @@ const waiting = (running?: Run) =>
     ? `Waiting for the ${running.settings.name} backup to finish. It starts by itself, no need to press anything.`
     : 'It starts in a moment.'
 
-/** The line under a plan in the list. */
-function statusLine(plan: Plan, running?: Run) {
+/** The line under a plan in the list and on the overview. */
+export function statusLine(plan: Plan, running?: Run) {
   const [run] = plan.runs
   const last = plan.lastSnapshotAt ? ` The last good backup ended ${when(plan.lastSnapshotAt * 1000)}.` : ''
   switch (planStatus(plan)) {
@@ -211,7 +223,7 @@ function statusLine(plan: Plan, running?: Run) {
       return { text: waiting(running) }
     case 'disabled':
       return {
-        text: `Disabled. No new backups until you enable it.${last || ' Nothing is stored for it yet.'}`,
+        text: `Disabled. No new backups and no late alert until you enable it.${last || ' Nothing is stored for it yet.'}`,
         look: 'font-semibold text-warn',
       }
     case 'noBackupYet':
@@ -236,7 +248,7 @@ function statusLine(plan: Plan, running?: Run) {
       return { text: `You cancelled the backup ${when(run.cancelledAt! * 1000)}.${last}` }
     default:
       return {
-        text: `${run.problem!.title}. Your stored backups are not affected.${last} ${run.retryAt ? `Rusticle tries again ${when(run.retryAt * 1000)}.` : 'Open the plan to see what to do.'}`,
+        text: `${run.problem!.title}. Your stored backups are not affected.${last} ${run.retryAt ? `Rusticle tries again ${when(run.retryAt * 1000)}.` : `${run.retry === maxRetries ? `All ${maxRetries} retries failed. ` : ''}Open the plan to see what to do.`}`,
         look: `font-semibold ${run.result === 'failed' ? 'text-danger' : 'text-warn'}`,
       }
   }
@@ -294,7 +306,7 @@ export function Plans({ now, onSessionEnd }: PageProps) {
                         {plan.name}
                       </a>
                     </h2>
-                    <StatusChip status={status} detail={stalledFor(now, plan.runs[0])} />
+                    <PlanChip plan={plan} now={now} />
                   </div>
                   {plan.folders.map((f) => (
                     <p key={f} class="type-data wrap-anywhere text-muted">
@@ -360,7 +372,7 @@ const folders = (paths: string[]) => (
     ))}
   </span>
 )
-const Fact = ({ name, value, note }: { name: string; value: string; note?: string }) => (
+export const Fact = ({ name, value, note }: { name: string; value: string; note?: string }) => (
   <div class="border-t border-line py-3">
     <h3 class="type-overline text-muted">{name}</h3>
     <p class="type-title mt-1 font-mono font-normal">{value}</p>
@@ -435,7 +447,7 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
       <Crumbs trail={[plansCrumb]} here={plan.name} />
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{plan.name}</h1>
-        <StatusChip status={planStatus(plan)} detail={stalledFor(now, latest)} />
+        <PlanChip plan={plan} now={now} />
       </div>
       <p class="type-lead wrap-anywhere text-muted">
         Backs up {plan.folders.join(', ')} {everyTime(plan.schedule)} to {storageClasses[storageClass].name}

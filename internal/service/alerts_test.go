@@ -355,7 +355,7 @@ func TestAlertsThatAreNotAcceptedShowUntilOneIs(t *testing.T) {
 	if _, w := i.testAlert(t); w != "" {
 		t.Errorf("test = %q", w)
 	}
-	if a := i.alerts(t); a.Webhook.Failures != 0 || a.Webhook.LastFailure != nil || i.attention(t) != "[]" {
+	if a := i.alerts(t); a.Webhook.Failures != 0 || a.Webhook.LastFailure != nil || strings.Contains(i.attention(t), "Alerts by") {
 		t.Errorf("after the webhook works again = %+v", a.Webhook)
 	}
 }
@@ -604,7 +604,7 @@ func TestAnAnswerCountsOnlyForTheSavedWebhook(t *testing.T) {
 			i.backUp(t, 2) // its alert goes out after the answer to the first one was handled
 			waitFor(t, "the second alert", func() bool { return len(aws.sent()) == 2 })
 			if name == "removed" {
-				if a := i.alerts(t); a.Webhook != nil || i.attention(t) != "[]" {
+				if a := i.alerts(t); a.Webhook != nil || strings.Contains(i.attention(t), "Alerts by") {
 					t.Errorf("webhook = %+v, under the bell = %s", a.Webhook, i.attention(t))
 				}
 				return
@@ -629,7 +629,7 @@ func TestAnUnreadableWebhookAddressDoesNotStopEmail(t *testing.T) {
 		t.Errorf("under the bell = %q", got)
 	}
 	i.setWebhook(t, startReceiver(t).address)
-	if got := i.attention(t); got != "[]" {
+	if got := i.attention(t); strings.Contains(got, "Alerts by") {
 		t.Errorf("under the bell with a new address = %q", got)
 	}
 }

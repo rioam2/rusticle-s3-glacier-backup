@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	cloudwatchtypes "github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
@@ -332,14 +334,35 @@ func (c awsClient) readLimits(ctx context.Context, block settingsBlock) (values 
 	if e != nil {
 		return values, errors.Join(err, e)
 	}
+	// Without an alarm, nothing would fire. The numbers are 0 for no and 1 for yes.
+	values["missedBackupAlarm"] = []int{0, 0}
+	topic := ""
 	for _, a := range alarms.MetricAlarms {
+		alerts := slices.IndexFunc(a.AlarmActions, isAlertTopic)
+		if alerts >= 0 {
+			topic = a.AlarmActions[alerts]
+		}
 		hours := int(aws.ToInt32(a.Period)) * int(aws.ToInt32(a.EvaluationPeriods)) / 3600
 		if aws.ToString(a.AlarmName) == "rusticle-missed-backup" {
 			values["missedBackupHours"] = []int{hours}
+			if alerts >= 0 && aws.ToBool(a.ActionsEnabled) {
+				values["missedBackupAlarm"][0] = 1
+			}
+			if a.StateValue == cloudwatchtypes.StateValueAlarm {
+				values["missedBackupAlarm"][1] = 1
+			}
 		} else {
 			values["massDeletion"] = []int{int(aws.ToFloat64(a.Threshold)), hours}
 		}
 	}
+	if topic == "" {
+		return values, errors.Join(err, errNoTopic)
+	}
+	confirmed, pending, e := c.subscriptions(ctx, topic)
+	if e != nil {
+		return values, errors.Join(err, e)
+	}
+	values["alertAddresses"] = []int{confirmed, pending}
 	return values, err
 }
 
@@ -347,6 +370,8 @@ func (c awsClient) readLimits(ctx context.Context, block settingsBlock) (values 
 var alarmNames = []string{"rusticle-missed-backup", "rusticle-mass-deletion"}
 
 const alertTopicName = "rusticle-alerts"
+
+func isAlertTopic(arn string) bool { return strings.HasSuffix(arn, ":"+alertTopicName) }
 
 var errNoTopic = errors.New("AWS has no alarm that names the alert topic. Run “terraform apply” again.")
 
@@ -357,10 +382,8 @@ func (c awsClient) alertTopic(ctx context.Context) (arn string, err error) {
 		return "", err
 	}
 	for _, a := range alarms.MetricAlarms {
-		for _, arn := range a.AlarmActions {
-			if strings.HasSuffix(arn, ":"+alertTopicName) {
-				return arn, nil
-			}
+		if n := slices.IndexFunc(a.AlarmActions, isAlertTopic); n >= 0 {
+			return a.AlarmActions[n], nil
 		}
 	}
 	return "", errNoTopic
@@ -374,8 +397,33 @@ func (c awsClient) snsAddress(ctx context.Context) (string, error) {
 	return strings.Replace(server.URI.String(), "//monitoring.", "//sns.", 1), err
 }
 
-// publish sends an email through a topic. This is the only SNS request, so it does without AWS's SNS package.
+// publish sends an email through a topic.
 func (c awsClient) publish(ctx context.Context, topic, subject, text string) error {
+	return c.sns(ctx, url.Values{"Action": {"Publish"}, "TopicArn": {topic}, "Subject": {subject}, "Message": {text}}, nil)
+}
+
+// subscriptions counts the addresses of a topic. The backup key may not list them, so they have no names.
+func (c awsClient) subscriptions(ctx context.Context, topic string) (confirmed, pending int, err error) {
+	var answer struct {
+		Attributes []struct {
+			Key   string `xml:"key"`
+			Value string `xml:"value"`
+		} `xml:"GetTopicAttributesResult>Attributes>entry"`
+	}
+	if err := c.sns(ctx, url.Values{"Action": {"GetTopicAttributes"}, "TopicArn": {topic}}, &answer); err != nil {
+		return 0, 0, err
+	}
+	counts := map[string]string{}
+	for _, a := range answer.Attributes {
+		counts[a.Key] = a.Value
+	}
+	confirmed, err = strconv.Atoi(counts["SubscriptionsConfirmed"])
+	pending, e := strconv.Atoi(counts["SubscriptionsPending"])
+	return confirmed, pending, errors.Join(err, e)
+}
+
+// sns makes a request and reads the XML answer. The two requests do without AWS's SNS package.
+func (c awsClient) sns(ctx context.Context, values url.Values, answer any) error {
 	o := c.cloudwatch.Options()
 	address, err := c.snsAddress(ctx)
 	if err != nil {
@@ -385,7 +433,8 @@ func (c awsClient) publish(ctx context.Context, topic, subject, text string) err
 	if err != nil {
 		return err
 	}
-	form := url.Values{"Action": {"Publish"}, "Version": {"2010-03-31"}, "TopicArn": {topic}, "Subject": {subject}, "Message": {text}}.Encode()
+	values.Set("Version", "2010-03-31")
+	form := values.Encode()
 	req, err := http.NewRequestWithContext(ctx, "POST", address+"/", strings.NewReader(form))
 	if err != nil {
 		return err
@@ -400,12 +449,16 @@ func (c awsClient) publish(ctx context.Context, topic, subject, text string) err
 		return err
 	}
 	defer res.Body.Close()
+	body := xml.NewDecoder(io.LimitReader(res.Body, 64<<10))
 	if res.StatusCode == http.StatusOK {
-		return nil
+		if answer == nil {
+			return nil
+		}
+		return body.Decode(answer)
 	}
 	var refusal struct {
 		Code string `xml:"Error>Code"`
 	}
-	xml.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&refusal)
+	body.Decode(&refusal)
 	return &smithy.GenericAPIError{Code: cmp.Or(refusal.Code, fmt.Sprintf("HTTP status %d", res.StatusCode))}
 }

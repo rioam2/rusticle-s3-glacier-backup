@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { env } from 'node:process'
+import { DatabaseSync } from 'node:sqlite'
 import { keyId, secretKey, settingsBlock, StandInAWS } from './aws'
 
 export const password = 'correct horse battery'
@@ -103,6 +104,23 @@ ${script}
   /** Signs this page's browser in again, after a restart. */
   async signIn(page: Page) {
     expect((await page.request.post(this.url + '/api/session', { data: { password } })).status()).toBe(204)
+  }
+
+  /** Moves everything about these plans into the past, as if nothing had happened since. The service must be stopped. */
+  age(days: number, ...plans: number[]) {
+    const db = new DatabaseSync(join(this.config, 'rusticle.db'))
+    for (const plan of plans) {
+      const by = days * 86_400
+      db.prepare('UPDATE plans SET saved_at = saved_at - ?, scheduled_at = scheduled_at - ? WHERE id = ?').run(
+        by,
+        by,
+        plan,
+      )
+      db.prepare(
+        'UPDATE runs SET queued_at = queued_at - ?, started_at = started_at - ?, ended_at = ended_at - ? WHERE plan = ?',
+      ).run(by, by, by, plan)
+    }
+    db.close()
   }
 
   /** Stops answering without closing connections, like a NAS that hangs. */

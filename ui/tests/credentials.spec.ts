@@ -33,7 +33,7 @@ test('changing the password keeps this browser signed in and ends the others', a
   const other = await elsewhere.newPage()
   await service.signIn(other)
   await other.goto(service.url)
-  await expect(other.getByText('The service is running')).toBeVisible()
+  await expect(other.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
 
   const lost: string[] = []
   await page.exposeFunction('noteLost', () => lost.push('lost'))
@@ -92,12 +92,12 @@ test('closing the password dialog forgets what was typed', async ({ page, servic
 test('a reset from the command line signs an open page out', async ({ page, service }) => {
   await service.setUp(page)
   await page.goto(service.url)
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
   execFileSync('../bin/rusticle', ['-config', service.config, 'reset-password'], { input: changed + '\n' })
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sign in', { timeout: 15_000 })
   await page.getByLabel('Admin password', { exact: true }).fill(changed)
   await page.keyboard.press('Enter')
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
 })
 
 test('a new backup key replaces the old one, with the steps for deleting that', async ({ page, service }) => {

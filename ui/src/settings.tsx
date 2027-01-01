@@ -7,12 +7,16 @@ import { Unread } from './feedback'
 import { hours, when } from './format'
 import { Crumbs } from './frame'
 import { Icon } from './icons'
-import { useConnection, useConnectionTest, type Connection } from './queries'
+import { useConnection, useConnectionTest } from './queries'
 import { KitDownload } from './recovery-kit'
 import { BackupSettings } from './upload-limit'
 
 const days = (values: number[]) => `${(new Set(values).size > 1 ? values : values.slice(0, 1)).join(' / ')} days`
-const limits: [keyof Connection['limits'], string, (values: number[]) => string][] = [
+const limits: [
+  'lockDays' | 'recoveryDays' | 'missedBackupHours' | 'massDeletion',
+  string,
+  (values: number[]) => string,
+][] = [
   ['lockDays', 'Lock length', days],
   ['recoveryDays', 'Recovery window', days],
   ['missedBackupHours', 'Missed-backup window', ([n]) => hours(n)],
@@ -101,7 +105,7 @@ function ConnectionSettings({ onSessionEnd }: SectionProps) {
           })}
         </dl>
         <p class="type-caption mt-2 text-muted">
-          Read from AWS with each connection test. To change one, change it in Terraform, then test the connection.
+          Rusticle reads them from AWS once a day, and with each connection test. To change one, change it in Terraform.
         </p>
       </Part>
     </>

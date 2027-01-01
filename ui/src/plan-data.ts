@@ -51,6 +51,8 @@ export type Plan = PlanSettings & {
   id: number
   /** The last good one. A large drop in files counts once it is confirmed. */
   lastSnapshotAt: number | null
+  /** The same, but a large drop in files always counts. This decides whether the plan is late. */
+  lastBackupAt: number | null
   /** The run whose large drop in files nobody confirmed yet, or null. It has the newest snapshot. */
   drop: number | null
   /** With the offset of the container's time zone, or null if the plan is disabled. */
@@ -59,6 +61,19 @@ export type Plan = PlanSettings & {
   queuedAt: number | null
   /** The latest ones, newest first. */
   runs: Run[]
+  /** Whether it is protected. Waiting means that its schedule is newer than its last backup. */
+  health: Extract<
+    Status,
+    | 'healthy'
+    | 'onTimeWithWarnings'
+    | 'late'
+    | 'failed'
+    | 'interrupted'
+    | 'stalled'
+    | 'waiting'
+    | 'noBackupYet'
+    | 'disabled'
+  >
 }
 /** plan is the one that the folder belongs to, or 0. reason is why it can't be chosen. */
 export type Sources = { folders: { path: string; plan: number; reason: string }[]; classes: ApiClass[] }

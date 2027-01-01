@@ -111,7 +111,9 @@ func (s *Service) followSchedules() {
 			for _, id := range due {
 				ran[id] = now
 			}
-			err = s.checkWrites()
+			if err = s.checkWrites(); err == nil {
+				err = s.tellConcerns()
+			}
 		}
 	}
 }

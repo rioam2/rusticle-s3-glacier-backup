@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,8 +33,11 @@ func edit(t *testing.T, path, query string) {
 	}
 }
 
-// undoMissing takes back the migration for missing files.
-const undoMissing = "ALTER TABLE queue DROP COLUMN allow_empty; ALTER TABLE runs DROP COLUMN found_empty; ALTER TABLE runs DROP COLUMN size; " +
+// undoLate takes back the migration for late plans, and later ones.
+const undoLate = "DROP TABLE told; ALTER TABLE plans DROP COLUMN scheduled_at; "
+
+// undoMissing takes back the migration for missing files, and later ones.
+const undoMissing = undoLate + "ALTER TABLE queue DROP COLUMN allow_empty; ALTER TABLE runs DROP COLUMN found_empty; ALTER TABLE runs DROP COLUMN size; " +
 	"ALTER TABLE runs DROP COLUMN drop_confirmed_at; ALTER TABLE runs DROP COLUMN dropped; "
 
 // undoCancelling takes back the migrations for cancelled runs and the upload limit, and later ones.
@@ -75,8 +79,8 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 
 	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 11 {
-		t.Errorf("database version = %d after start, want 11", v)
+	if v := schemaVersion(t, db); v != 12 {
+		t.Errorf("database version = %d after start, want 12", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)
@@ -264,5 +268,43 @@ func TestRunsFromBeforeCancellingAreKept(t *testing.T) {
 	}
 	if r := i.run(t, 7); r.RetryAt != nil {
 		t.Errorf("failed run of a deleted plan = %+v", r)
+	}
+}
+
+func TestPlansFromBeforeLateAlertsAreJudgedByTheirOldRuns(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db := filepath.Join(dir, "rusticle.db")
+	files, err := filepath.Glob("migrations/*.sql")
+	if err != nil || len(files) < 12 {
+		t.Fatalf("migrations = %v, %v", files, err)
+	}
+	for _, name := range files[:11] {
+		text, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(t, db, string(text))
+	}
+	// It is 1893553445 now. The first plan's last good backup is 10 days old, and the second one's an hour.
+	edit(t, db, `INSERT INTO plans (id, label, name, folders, exclusions, storage_class, saved_at, schedule_day, enabled) VALUES
+			(1, 'x', 'Old', '["/source/a"]', '[]', 'GLACIER', 1892600000, NULL, 1),
+			(2, 'y', 'Recent', '["/source/b"]', '[]', 'GLACIER', 1892600000, 2, 1),
+			(3, 'z', 'Off', '["/source/c"]', '[]', 'GLACIER', 1892600000, NULL, 0),
+			(4, 'w', 'New', '["/source/d"]', '[]', 'GLACIER', 1893553400, 2, 1);
+		INSERT INTO runs (id, plan, name, folders, exclusions, storage_class, started_at, ended_at, result, snapshot, files, changed, added, unread, output, queued_at, alert_due, retry) VALUES
+			(3, 1, 'Old', '["/source/a"]', '[]', 'GLACIER', 1892689000, 1892689445, 'succeeded', 'abc', 5, 4, 3, 0, '', 1892689000, 0, 0),
+			(4, 2, 'Recent', '["/source/b"]', '[]', 'GLACIER', 1893549000, 1893549845, 'succeeded', 'def', 5, 4, 3, 0, '', 1893549000, 0, 0);
+		PRAGMA user_version = 11`)
+	i := start(t, options(dir, newClock())).claim(t)
+	var got []string
+	for _, p := range i.plans(t) {
+		got = append(got, p.Name+" "+p.Health)
+	}
+	if want := []string{"Old late", "Recent healthy", "Off disabled", "New noBackupYet"}; !slices.Equal(got, want) {
+		t.Errorf("plans = %v, want %v", got, want)
+	}
+	if r := i.run(t, 3); r.Result != "succeeded" || r.Snapshot != "abc" {
+		t.Errorf("old run = %+v", r)
 	}
 }

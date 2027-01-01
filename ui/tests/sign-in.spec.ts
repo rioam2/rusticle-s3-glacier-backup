@@ -73,7 +73,7 @@ test('claiming a new install, signing out and signing in', async ({ page, servic
   await button(page, 'Finish setup').click()
   await expect(page.getByRole('heading', { name: 'Rusticle is ready' })).toBeFocused()
   await button(page, 'Open the overview').click()
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Overview')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Nothing is backed up yet')
 
   await button(page, 'Account').click()
   await button(page, 'Sign out').click()
@@ -93,9 +93,9 @@ test('claiming a new install, signing out and signing in', async ({ page, servic
   await expect(newPassword(page)).toBeFocused()
   await expect(newPassword(page)).toHaveAttribute('type', 'password')
   await signIn(page, password)
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
   await page.reload()
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
 })
 
 test('sign out is in the phone menu', async ({ page, service }) => {
@@ -132,7 +132,7 @@ test('a failed sign-out says so and can be tried again', async ({ page, service 
   for (const [size, viewport] of Object.entries({ desktop: { width: 1280, height: 900 }, phone })) {
     await page.setViewportSize(viewport)
     await page.goto(service.url)
-    await expect(page.getByText('The service is running')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
     await button(page, size === 'phone' ? 'Menu' : 'Account').click()
     for (const fail of [(route: Route) => route.fulfill({ status: 500 }), (route: Route) => route.abort()]) {
       await page.route('**/api/session', fail)
@@ -159,7 +159,7 @@ test('opening and returning to the page are activity, and the check after a lost
     if (r.url().includes('/api/session')) asked.push(new URL(r.url()).search)
   })
   await page.goto(service.url)
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
   expect(asked).toEqual([''])
   const show = (visible: boolean) =>
     page.evaluate((visible) => {
@@ -181,14 +181,14 @@ test('opening and returning to the page are activity, and the check after a lost
 test('a restart signs out without blaming inactivity', async ({ page, service }) => {
   await service.setUp(page)
   await page.goto(service.url)
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
   await service.stop()
   await service.start()
   const notice = page.getByRole('status').filter({ hasText: 'You were signed out' })
   await expect(notice).toContainText('may have restarted', { timeout: 15_000 })
   await expect(notice).not.toContainText('12 hours')
   await signIn(page, password)
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
 })
 
 test('a session that ended by inactivity says so', async ({ page, service }) => {
@@ -233,7 +233,7 @@ test('an encryption key that others can read needs attention', async ({ page, se
   await expect(page.getByRole('dialog', { name: 'Needs attention' })).toContainText(
     'The encryption key file is not private',
   )
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
 })
 
 test('a service that does not answer is reported', async ({ page, service }) => {
@@ -318,7 +318,7 @@ for (const colorScheme of ['dark', 'light'] as const) {
       await expect(page.getByText('Setup is complete')).toBeVisible()
       await check('setup-5')
       await button(page, 'Open the overview').click()
-      await expect(page.getByText('The service is running')).toBeVisible()
+      await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
       await button(page, size === 'phone' ? 'Menu' : 'Account').click()
       await check('overview-account')
       await button(page, 'Sign out').click()

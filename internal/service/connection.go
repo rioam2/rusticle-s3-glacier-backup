@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -223,7 +225,7 @@ func (s *Service) test(w http.ResponseWriter, r *http.Request, c *connection, t 
 	send(c.lastTest.Problem, c.lastTest.Problem == nil)
 }
 
-var limitNames = []string{"lockDays", "recoveryDays", "missedBackupHours", "massDeletion"}
+var limitNames = []string{"lockDays", "recoveryDays", "missedBackupHours", "massDeletion", "missedBackupAlarm", "alertAddresses"}
 
 // updateLimits keeps the last known value of each limit that can't be read now.
 func (s *Service) updateLimits(ctx context.Context, c *connection, t *connectionTest) {
@@ -245,6 +247,78 @@ func (s *Service) updateLimits(ctx context.Context, c *connection, t *connection
 			l.Values, l.ReadAt = values[name], &now
 		}
 		c.lastTest.Limits[name] = l
+	}
+}
+
+// followAWS reads the values from AWS once a day, until the service stops. Nothing waits for it.
+func (s *Service) followAWS() {
+	var looked, tried time.Time
+	// Also after the clock was set back, because then nobody knows how old a value is.
+	passed := func(since time.Time, wait time.Duration) bool {
+		age := s.now().Sub(since)
+		return age >= wait || age < 0
+	}
+	for {
+		// The database is read only once in each minute.
+		if passed(looked, time.Minute) && passed(tried, awsRetry) {
+			looked = s.now()
+			limits, err := s.db.limits()
+			due := len(limits) > 0 // otherwise setup isn't finished
+			due = due && slices.ContainsFunc(limitNames, func(name string) bool {
+				l := limits[name]
+				return l.Failed || l.ReadAt == nil || passed(*l.ReadAt, 24*time.Hour)
+			})
+			if err == nil && due {
+				tried = looked
+				err = s.readAWS(s.runsContext)
+			}
+			if err != nil && s.runsContext.Err() == nil {
+				s.log.Printf("reading the values from AWS: %v", err)
+			}
+		}
+		select {
+		case <-time.After(time.Second):
+		case <-s.runsContext.Done():
+			return
+		}
+	}
+}
+
+// awsRetry is how long after a failed daily read Rusticle tries again. The UI knows it too.
+const awsRetry = 15 * time.Minute
+
+var errNotConnected = errors.New(notConnected)
+
+// readAWS saves what AWS says about its limits and alarms now. What can't be read is no error, and keeps its last value.
+func (s *Service) readAWS(ctx context.Context) error {
+	c, err := s.db.connection(s.vault)
+	if err != nil {
+		return err
+	}
+	if c == nil {
+		return errNotConnected
+	}
+	block, _, err := parseSettingsBlock(c.settingsBlock)
+	if err != nil {
+		return err
+	}
+	old := c.lastTest.Limits
+	c.lastTest.Problem = nil // AWS may answer again since the last test. This isn't saved
+	s.updateLimits(ctx, c, &connectionTest{block: block, aws: newAWS(block.Region, s.awsEndpoint, c.key)})
+	if ctx.Err() != nil || reflect.DeepEqual(old, c.lastTest.Limits) {
+		return ctx.Err()
+	}
+	return s.db.ifCurrent(*c, func(tx *sql.Tx) error { return writeLimits(tx, c.lastTest.Limits) })
+}
+
+func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
+	switch err := s.readAWS(r.Context()); {
+	case errors.Is(err, errNotConnected):
+		refuse(w, http.StatusConflict, notConnected)
+	case err != nil:
+		s.fail(w, err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
@@ -370,8 +444,12 @@ func (s *store) replaceKey(v *vault, c connection) error {
 	return tx.Commit()
 }
 
-// saveLastTest leaves out a result about a key that was replaced during the test.
 func (s *store) saveLastTest(c connection) error {
+	return s.ifCurrent(c, func(tx *sql.Tx) error { return writeLastTest(tx, c.lastTest) })
+}
+
+// ifCurrent saves what AWS answered, unless the key that asked was replaced meanwhile.
+func (s *store) ifCurrent(c connection, write func(*sql.Tx) error) error {
 	tx, err := s.Begin()
 	if err != nil {
 		return err
@@ -381,7 +459,7 @@ func (s *store) saveLastTest(c connection) error {
 	if err := tx.QueryRow("SELECT EXISTS (SELECT * FROM secrets WHERE name = ? AND value = ?)", backupKeySecret, c.sealedKey).Scan(&current); err != nil || !current {
 		return err
 	}
-	if err := writeLastTest(tx, c.lastTest); err != nil {
+	if err := write(tx); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -397,10 +475,14 @@ func writeLastTest(tx *sql.Tx, t lastTest) error {
 	if err != nil {
 		return err
 	}
+	return writeLimits(tx, t.Limits)
+}
+
+func writeLimits(tx *sql.Tx, limits map[string]limit) error {
 	if _, err := tx.Exec("DELETE FROM limit_values; DELETE FROM limits"); err != nil {
 		return err
 	}
-	for name, l := range t.Limits {
+	for name, l := range limits {
 		var readAt any
 		if l.ReadAt != nil {
 			readAt = l.ReadAt.Unix()

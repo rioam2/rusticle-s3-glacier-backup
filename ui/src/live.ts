@@ -33,7 +33,8 @@ export type ServiceState = {
   status: 'ok' | 'unhealthy'
   rustic: string
   error?: string
-  attention: AttentionItem[]
+  /** plan is the one that it is about, or 0. */
+  attention: (AttentionItem & { plan: number })[]
   /** The service's clock, with the offset of its time zone. */
   time: string
   running: LiveRun[]

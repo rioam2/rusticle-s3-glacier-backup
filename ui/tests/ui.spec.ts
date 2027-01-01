@@ -28,7 +28,7 @@ test('the app shows the service, and fetches nothing from other sites', async ({
   expect(complaints).toEqual([])
 
   await page.goto(service.url)
-  await expect(page.getByText('Using rustic 0.12.0')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
   await expect(page.getByRole('contentinfo')).toContainText('Plain HTTP')
   // Only sections that exist are offered.
   await expect(page.getByRole('navigation').getByRole('link')).toHaveText(['Overview', 'Runs', 'Plans', 'Settings'])
@@ -39,7 +39,7 @@ test('a lost connection is shown, and clears by itself', async ({ page, service 
   await service.setUp(page)
   await page.goto(service.url)
   const bell = page.getByRole('button', { name: 'Nothing needs attention' })
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
   service.pause(true)
   await expect(page.getByText(/Lost connection to Rusticle.*Showing what was on screen at/)).toBeVisible({
     timeout: 15_000,
@@ -53,7 +53,7 @@ test('a lost connection is shown, and clears by itself', async ({ page, service 
 test('a hidden page closes its stream, and opens it again when shown', async ({ page, service }) => {
   await service.setUp(page)
   await page.goto(service.url)
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
   const show = (visible: boolean) =>
     page.evaluate((visible) => {
       Object.defineProperty(document, 'hidden', { value: !visible, configurable: true })
@@ -70,7 +70,7 @@ test('a hidden page closes its stream, and opens it again when shown', async ({ 
 test('a damaged service asks for attention and takes focus', async ({ page, service }) => {
   await service.setUp(page)
   await page.goto(service.url)
-  await expect(page.getByText('The service is running')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
   rmSync(join(service.config, 'rusticle.db'))
   await expect(page.getByRole('button', { name: 'Needs attention: 1 item' })).toBeVisible({ timeout: 10_000 })
   await expect(page.getByRole('main').getByRole('alert')).toBeFocused()
@@ -206,7 +206,7 @@ for (const colorScheme of ['dark', 'light'] as const) {
       for (const path of ['/', '/components.html', '/components.html?frame=lost', '/components.html?frame=setup']) {
         await page.goto(service.url + path)
         await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
-        if (path === '/') await expect(page.getByText('The service is running')).toBeVisible()
+        if (path === '/') await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible()
         await expectAccessible(page)
       }
     })

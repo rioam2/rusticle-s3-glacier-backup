@@ -113,7 +113,7 @@ To download it again, open Settings and enter the admin password.
 A disk that isn't mounted often leaves an empty folder behind. So that this never counts as a good backup, Rusticle checks twice:
 
 - **Before a backup, every folder of the plan must be there.** The backup fails if one is missing, doesn't answer within a minute, or is empty although the previous snapshot has files in it. If the folder is meant to be empty, choose **Back up anyway**. That counts for one run: its retries and later scheduled backups are checked again.
-- **After a backup, a drop of 10% or more is a warning.** Rusticle compares the number of files and their total size with the plan's last snapshot that passed this check, and either drop is enough. The snapshot is kept, and you get an alert.
+- **After a backup, a drop of 10% or more is a warning.** Rusticle compares the number of files and their total size with the plan's last snapshot that passed this check, and either drop is enough. The snapshot is kept, you get an alert, and the drop stays under the bell until it is settled.
 
 A plan with a large drop must not lose older snapshots, so its retention stops. It may go on once you confirm the drop or a later backup has the files again. Another backup with the same files missing changes nothing. This version doesn't remove snapshots yet, so for now nothing else happens.
 
@@ -121,11 +121,22 @@ The first backup after you change a plan's folders or exclusions isn't compared,
 
 **Why 10%:** it notices one missing disk out of ten that hold about the same. Few people delete that much between two backups, and a false alarm costs one click. Smaller losses go unnoticed, and so does a slow loss over many backups. Files that can't be read count as missing.
 
+### When a plan is late
+
+The overview shows for each plan whether it is protected, and names every plan that isn't. A plan is late when none of its backups has succeeded within its interval, a day or a week, plus **12 hours**. So a nightly plan is late a day and a half after its last good backup, and a weekly one after seven and a half days. Each late plan sends an alert of its own.
+
+- **Why 12 hours?** All three retries of a failed backup take less than two hours, and the rest leaves room for waiting behind other backups. A nightly backup that fails at 02:00 is reported the same afternoon, not a day later.
+- A backup with warnings counts as a success, also one with a [large drop in files](#when-files-go-missing).
+- For a plan that is new, was just enabled or has a new schedule, the time counts from that moment. A disabled plan is never late.
+- A plan's first backup may take days, so the plan isn't late while it runs. Other plans that wait behind it are, and their alerts name it.
+- After the NAS was off, plans show as late until the backups they missed are done. An alert is sent only if that fails or takes more than 12 hours.
+
 ### Alerts from Rusticle
 
-Rusticle sends an alert when a backup fails, ends with warnings, is cut off or stalls, and when it can't write to its database. Alerts go to the same AWS email as [those from AWS](#alerts-from-aws), and to a webhook if you enter one under Settings, Alerts. Send a test alert there before you need one. It says whether AWS and the webhook accepted it, which doesn't prove that it arrived.
+Rusticle sends an alert when a backup fails, ends with warnings, is cut off or stalls, when a plan is [late](#when-a-plan-is-late), when the [missed-backup alarm on AWS](#alerts-from-aws) can't reach you, and when it can't write to its database. Alerts go to the same AWS email as [those from AWS](#alerts-from-aws), and to a webhook if you enter one under Settings, Alerts. Send a test alert there before you need one. It says whether AWS and the webhook accepted it, which doesn't prove that it arrived.
 
 - **An alert about the same problem of the same plan is sent again after 3 days at the earliest.** Another error, a file that wasn't skipped before, or a drop in files that got larger is a new problem and is sent at once. So is a failure after a backup that worked, and warnings after a backup without any.
+- **An alert about a late plan, or about the alarm on AWS, is sent only once,** and again only if the problem comes back after it was over.
 - An alert that isn't accepted is sent again after 1, 5 and 15 minutes, and then every hour for 3 days. If a backup goes on or the database can be written again before that, the alert says that the problem is over. Until an alert is accepted, the failure shows under the bell and in the settings. Backups never wait for alerts.
 - Alerts name the install by the container's host name, which is `hostname` in [compose.yaml](compose.yaml).
 - Besides AWS, Rusticle contacts only the webhook. It sends no telemetry.
@@ -151,6 +162,9 @@ The webhook gets a `POST` request with this JSON body, and accepts it by answeri
 |---|---|---|
 | `run` | A backup went wrong | All. `result` is `failed`, `succeededWithWarnings` or `interrupted` |
 | `stalled` | A backup makes no progress | No `result` |
+| `late` | No backup of a plan has succeeded for too long | No `run` or `result` |
+| `alarm` | The missed-backup alarm on AWS is off | No `plan`, `run` or `result` |
+| `address` | An address for AWS's alerts is not confirmed | No `plan`, `run` or `result` |
 | `database` | Rusticle can't write to its database | No `plan`, `run` or `result` |
 | `test` | You sent a test alert | No `plan`, `run` or `result` |
 
@@ -264,7 +278,9 @@ AWS itself watches the cold buckets, so you hear about trouble even if the NAS i
 | `rusticle-mass-deletion` | More than 500 files are deleted from the cold buckets within a day. | `mass_deletion_threshold`. Maintenance deletes files too, so keep it above what a normal prune removes. |
 | `rusticle-monthly` budget | Spending reaches 80% of the monthly budget, or is forecast to pass it. | `monthly_budget_usd`, $10 by default. |
 
-Rusticle reads the window and the threshold from AWS, so change them only in Terraform.
+Rusticle reads the window and the threshold from AWS, so change them only in Terraform. It also reads whether the missed-backup alarm is on and fires, and whether every address of the alert topic is confirmed. From the first good backup until both are right, the overview says what to do. Rusticle reads all of this once a day, and when you press "Refresh from AWS". If AWS doesn't answer, the overview shows the last values with their date, and Rusticle tries again every 15 minutes.
+
+The window must be longer than the time between two backups of your most frequent enabled plan, or the alarm fires when nothing is wrong. Rusticle warns about that. Because the window can't be longer than 7 days, one plan has to run nightly.
 
 The missed-backup alarm is a backstop for a dead NAS. It can't tell when only one plan or one storage class stops; Rusticle's late-plan alerts cover that.
 

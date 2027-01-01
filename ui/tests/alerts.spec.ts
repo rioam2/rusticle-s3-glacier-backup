@@ -59,8 +59,9 @@ test('a webhook is added, tested, replaced and removed, and its address is never
   await expect(section(page)).toContainText('Not tried yet')
   await expect(section(page).getByText('Failed run', { exact: true })).toBeVisible()
   await expect(section(page).getByText('Stalled run', { exact: true })).toBeVisible()
+  await expect(section(page).getByText('Late plan', { exact: true })).toBeVisible()
   // Events of later versions, and formats that were decided against.
-  await expect(section(page)).not.toContainText(/Late plan|Restore|ntfy|Discord/)
+  await expect(section(page)).not.toContainText(/Restore|ntfy|Discord/)
   await expect(section(page).getByRole('button', { name: 'Save' })).toHaveAccessibleDescription(
     'No changes to the webhook.',
   )
@@ -118,7 +119,7 @@ test('an alert that is not accepted shows in the settings and under the bell unt
     /Your stored backups are not affected\. The latest alert, about the failed run of Photos, was not accepted on .*: it answered 500\. Check the service/,
   )
   await expect(failed.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/runs/1')
-  await button(page, 'Needs attention: 1 item').click()
+  await button(page, 'Needs attention: 2 items').click() // the failed backup is the other one
   await expect(page.getByRole('dialog', { name: 'Needs attention' })).toContainText('Alerts by webhook fail')
   await page.keyboard.press('Escape')
   await runAgain(page, service)
