@@ -157,3 +157,9 @@ jobs:
           go test -tags container -count=1 -v -run TestContainer ./internal/service
         env:
           RUSTICLE_IMAGE: rusticle
+
+  must-fail:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: exit 1
