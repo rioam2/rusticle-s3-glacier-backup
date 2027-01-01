@@ -26,7 +26,7 @@ go test -race -count=1 ./...
 scripts/scan.sh
 ```
 
-[ci.yml](.github/workflows/ci.yml) shows everything that CI runs.
+[checks.yml](.github/workflows/checks.yml) shows everything that CI runs. A job that you add there blocks merging automatically if it fails.
 
 ## Database migrations
 
