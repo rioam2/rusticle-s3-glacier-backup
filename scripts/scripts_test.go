@@ -136,6 +136,14 @@ esac
 				t.Errorf("no cold upload was simulated with storage class %s", class)
 			}
 		}
+		for _, object := range []string{"example-hot/data/x", "example-settings/settings"} {
+			for class, want := range map[string]string{"": "allowed", "STANDARD": "allowed", "STANDARD_IA": "denied", "GLACIER_IR": "denied", "GLACIER": "denied", "DEEP_ARCHIVE": "denied"} {
+				failed := strings.Contains(string(out), "s3:PutObject arn:aws:s3:::"+object+" "+class+": expected "+want)
+				if wrong := (want == "allowed") != (decision == "allowed"); failed != wrong {
+					t.Errorf("every check %s: an upload to %s with storage class %q, which must be %s, reported as failed: %v", decision, object, class, want, failed)
+				}
+			}
+		}
 	}
 }
 

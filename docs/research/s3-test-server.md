@@ -55,13 +55,13 @@ Only moto was run here. The others are rated from their own documentation, so tr
 - **Thaw status in listings.** moto ignores a listing's request for `RestoreStatus`. The change adds it in the form the AWS API reference describes. It only stands in for AWS: whether real listings behave this way is still to be checked ([#9](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/9)).
 - **Listing versions without copying contents.** **Source:** for each page of a version listing, moto copies every version in the bucket with its contents, and never frees the copies. **Observed:** the attack drill used up 7 GB and the server was killed. The change leaves the contents out of the copies.
 
-`check-s3.sh` also removes, before the run, every policy statement that has a condition, and prints them. **Source:** moto evaluates only `StringEquals`, and treats a statement whose condition it can't evaluate as if it always applied. The three storage class statements would refuse every cold upload, and the HTTPS-only bucket policies would refuse everything.
+`check-s3.sh` also removes, before the run, every policy statement that has a condition, and prints them. **Source:** moto evaluates only `StringEquals`, and treats a statement whose condition it can't evaluate as if it always applied. The storage class statements would refuse every upload, and the HTTPS-only bucket policies would refuse everything.
 
 ## What the test server can't prove
 
 | Gap | Covered by |
 |---|---|
-| The storage class statements in the backup policy (removed) | Policy simulation: [simulate-policies.sh](../../scripts/simulate-policies.sh) checks each class and the wrong ones |
+| The storage class statements in the backup policy (removed) | Policy simulation: [simulate-policies.sh](../../scripts/simulate-policies.sh) checks the right class and wrong ones in the cold, hot and settings buckets. That an upload in parts still works: real AWS run |
 | HTTPS-only bucket policies (removed); the test server uses plain HTTP | Real AWS run before each release |
 | SNS and CloudWatch permissions of each key (not checked) | Policy simulation |
 | Request signatures (not checked) | Real AWS run |
@@ -92,6 +92,7 @@ For each storage class: `init`, two backups, `forget --keep-last 1`, two prunes 
 
 - **Observed:** init, backup, forget, prune and check exited with 0, and the test server refused no request during them or during the dry runs.
 - **Observed:** every object in each cold bucket, 265 of them under 128 KB, had the plan's storage class and a crc32c checksum, including the empty folder markers rustic writes and the snapshot, index and key files. Hot objects were all `STANDARD`.
+- **Observed** in the request headers on 2027-01-01, also for Rusticle's own backups in [plan]: rustic 0.12.0 named no storage class on any of its 1,081 uploads to the hot buckets, and the repository's class on every cold one. None was a multipart upload. The policy's rule for hot uploads therefore refuses none of them.
 - **Observed:** each bucket held one object under `snapshots/` after `forget --keep-last 1`, with `root = "/"`.
 - **Observed:** for the whole snapshot, the dry run with the backup key listed exactly the data packs in the cold bucket. For two selected files it listed 2 or 3 packs of 9 or 10.
 - **Observed:** reading a cold pack with the backup key gave `AccessDenied`, and so did one object of every other kind and the names `data/config`, `config/x` and `configx`. Reading `config` itself worked in Instant Retrieval and gave `InvalidObjectState` in the other two classes, where HeadObject still works. With the restore key, Flexible Retrieval and Deep Archive gave `InvalidObjectState` until thawed, and Instant Retrieval was readable. A restore before the thaw failed (exit code 134).
@@ -192,7 +193,7 @@ For each storage class, the check runs the commands in [the restore guide](../re
 
 ## Rolling back [drill]
 
-The attack drill deletes everything in Instant Retrieval, overwrites everything in Deep Archive, and does both in Flexible Retrieval, all with the backup key. It also adds false snapshots and overwrites the settings copy 1,100 times. Then it runs the commands in [the rollback guide](../guides/roll-back-tampered-storage.md) as written, with [rollback.sh](../../scripts/rollback.sh).
+The attack drill deletes everything in Instant Retrieval, overwrites everything in Deep Archive, and does both in Flexible Retrieval, all with the backup key. It also adds false snapshots and overwrites the settings copy 1,100 times. One file in the settings bucket is uploaded again as `DEEP_ARCHIVE` with the admin key, because on AWS the policy refuses the backup key that. Then it runs the commands in [the rollback guide](../guides/roll-back-tampered-storage.md) as written, with [rollback.sh](../../scripts/rollback.sh).
 
 - **Observed:** the versions that were permanently deleted are exactly those the preview lists as `DELETE FOREVER`, all in cold buckets. The preview itself changed nothing.
 - **Observed:** afterwards every bucket had the same files as before the attack, `rustic check` passed, and each storage class restored to files that match the source.

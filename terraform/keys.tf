@@ -101,6 +101,8 @@ resource "aws_iam_policy" "backup" {
         Resource = [for b in concat(local.hot, local.cold, [local.settings]) : "${b}/*"]
       },
       {
+        # On every bucket, because naming them all would take the policy past
+        # AWS's 6,144 characters if the names are long.
         Sid    = "DenyBucketChanges"
         Effect = "Deny"
         Action = [
@@ -111,7 +113,7 @@ resource "aws_iam_policy" "backup" {
           "s3:PutBucketObjectLockConfiguration",
           "s3:PutBucketNotification",
         ]
-        Resource = concat(local.hot, local.cold, [local.settings])
+        Resource = ["*"]
       },
       {
         # Alarm state and storage metrics. CloudWatch can't limit metric reads to resources.
@@ -126,6 +128,15 @@ resource "aws_iam_policy" "backup" {
         Effect   = "Allow"
         Action   = ["sns:Publish", "sns:GetTopicAttributes"]
         Resource = [local.alert_topic]
+      },
+      {
+        # Archived, a hot file or the settings copy couldn't be read without a thaw.
+        # Like ColdClass below, it lets uploads through that name no class.
+        Sid       = "HotAndSettingsClass"
+        Effect    = "Deny"
+        Action    = ["s3:PutObject"]
+        Resource  = [for b in concat(local.hot, [local.settings]) : "${b}/*"]
+        Condition = { Null = { "s3:x-amz-storage-class" = "false" }, StringNotEquals = { "s3:x-amz-storage-class" = "STANDARD" } }
       },
       ],
       # Only refuses uploads that name another class: UploadPart and
