@@ -222,6 +222,7 @@ func (s *Service) test(w http.ResponseWriter, r *http.Request, c *connection, t 
 		send(&attentionItem{"Rusticle could not save the result", "No data on AWS was changed. The container log says why. Check that the config folder is not full, then test again."}, false)
 		return
 	}
+	s.wakeSettings() // what kept the settings copy from being saved may be over
 	send(c.lastTest.Problem, c.lastTest.Problem == nil)
 }
 

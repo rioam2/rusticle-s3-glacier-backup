@@ -467,6 +467,15 @@ func TestEveryUnhealthyConditionShowsAndAlerts(t *testing.T) {
 			x.refresh(t)
 		}
 	}
+	// copies changes what happens to the settings copy, then a setting.
+	copies := func(change func(o *settingsObject)) func(t *testing.T, x *install) {
+		return func(t *testing.T, x *install) {
+			x.waitForCopy(t, "saved")
+			x.aws.set(func() { change(&x.aws.settings) })
+			x.api(t, "PUT", "/api/upload-limit", map[string]int{"mbit": 40}, nil)
+			x.waitForCopy(t, "failed")
+		}
+	}
 	for _, row := range []struct {
 		name  string
 		cause func(t *testing.T, x *install)
@@ -535,6 +544,8 @@ func TestEveryUnhealthyConditionShowsAndAlerts(t *testing.T) {
 			aws(func(a *standIn) { a.firing = true })(t, x)
 		}, "healthy", "The missed-backup alarm is firing", ""}, // AWS sends an email itself
 		{"alarm that has not noticed the backup yet", aws(func(a *standIn) { a.firing = true }), "healthy", "", ""},
+		{"settings copy that can't be saved for now", copies(func(o *settingsObject) { o.refuses = "AccessDenied" }), "healthy", "The settings copy is not saved", ""},
+		{"settings copy that something else changed", copies(func(o *settingsObject) { o.data = []byte("junk") }), "healthy", "The settings copy is not saved", "settings"},
 		{"webhook that refuses", func(t *testing.T, x *install) {
 			x.hook.answer(500)
 			backUp("skip a")(t, x)

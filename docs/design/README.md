@@ -82,7 +82,7 @@ Design these before starting their tickets:
 
 - Recovery during setup (#35)
 - The checklist for resuming recovered plans (#36)
-- Settings copy status and problems (#22)
+- Settings copy status and problems (#22). A simple proposal is built from the shared components, for the owner to review
 - Another install took over, or a copied config folder was found (#23)
 
 ## Open questions

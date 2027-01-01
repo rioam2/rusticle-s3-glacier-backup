@@ -61,6 +61,7 @@ type Service struct {
 	vault         *vault
 	scanning      chan struct{} // holds one scan of folder sizes
 	alertDue      chan struct{} // says that an alert was added to the database
+	settingsDue   chan struct{} // says that the settings copy may have to be saved
 	ln            net.Listener
 	http          *http.Server
 
@@ -111,11 +112,12 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	version := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(out)), "rustic "), "v")
 	s := &Service{
 		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint, sourceDir: o.SourceDir, install: o.Install, container: o.Container,
-		rustic:   rustic{program, configDir, o.AWSEndpoint, &atomic.Int64{}, &uploads{}, &progress{clock: o.Now}},
-		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
-		sessions: sessions{now: o.Now, byToken: map[string]session{}},
-		scanning: make(chan struct{}, 1),
-		alertDue: make(chan struct{}, 1),
+		rustic:      rustic{program, configDir, o.AWSEndpoint, &atomic.Int64{}, &uploads{}, &progress{clock: o.Now}},
+		attempts:    attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
+		sessions:    sessions{now: o.Now, byToken: map[string]session{}},
+		scanning:    make(chan struct{}, 1),
+		alertDue:    make(chan struct{}, 1),
+		settingsDue: make(chan struct{}, 1),
 	}
 	if s.db, err = openStore(o.ConfigDir); err != nil {
 		return nil, err
@@ -207,6 +209,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	s.runs.Go(s.followSchedules)
 	s.runs.Go(s.followAlerts)
 	s.runs.Go(s.followAWS)
+	s.runs.Go(s.followSettings)
 	return s, nil
 }
 
@@ -302,6 +305,9 @@ func (s *Service) state() map[string]any {
 			running[n].Progress = s.rustic.progressNow()
 		}
 		body["running"], body["queued"], body["lastEnded"] = running, queued, lastEnded
+	}
+	if status, err := s.copyStatus(); err == nil {
+		body["settingsCopy"] = status
 	}
 	if problem := s.check(); problem != "" {
 		body["status"], body["error"] = "unhealthy", problem

@@ -56,6 +56,9 @@ async function late(page: Page, service: Service, days: number, ...late: [plan: 
   await service.signIn(page)
 }
 
+/** Waits for the first settings copy, which follows setup. */
+const saved = (service: Service) => expect.poll(() => service.aws.settingsCopy.length).toBeGreaterThan(0)
+
 const hold = (service: Service) => {
   service.mount('../hold')
   service.rustic(`while [ $backup ] && [ -e "$(dirname "$0")/hold" ]; do sleep 0.05; done; real "$@"`)
@@ -89,6 +92,7 @@ const states: State[] = [
       await expect(aside(page)).toContainText('Missed-backup alarm on AWSOn')
       await expect(aside(page)).toContainText('Fires after 2 days')
       await expect(aside(page)).toContainText('Data current')
+      await expect(aside(page)).toContainText(/Settings copyUp to dateLast saved /)
       await expect(page.getByRole('button', { name: 'Nothing needs attention' })).toBeVisible()
       // Parts of the boards that are not built yet.
       await expect(main(page)).not.toContainText(/Restore|Snapshots|Stored by|Billed|Estimated/)
@@ -202,6 +206,53 @@ const states: State[] = [
       await expect(main(page)).toContainText('missed_backup_alarm_enabled = true')
       await expect(aside(page)).toContainText('Not confirmed')
       await expect(page.getByRole('button', { name: 'Needs attention: 2 items' })).toBeVisible()
+    },
+  },
+  {
+    name: 'a settings copy that is behind',
+    make: async (page, service) => {
+      await saved(service)
+      service.aws.waiting = true
+      await plans(page, service, 'Appdata')
+    },
+    see: async (page) => {
+      await expect(aside(page)).toContainText(
+        /Settings copyBehindLast saved .* Your latest changes are not in it yet\./,
+      )
+      await expect(page.getByRole('button', { name: 'Nothing needs attention' })).toBeVisible()
+    },
+  },
+  {
+    name: 'a settings copy that could not be saved',
+    make: async (page, service) => {
+      await saved(service)
+      service.aws.refusesCopy = true
+      await plans(page, service, 'Appdata')
+      await backUp(page, service, 1)
+    },
+    see: async (page) => {
+      await expect(aside(page)).toContainText(/Settings copyNot savedLast saved .* Your latest changes are not in it\./)
+      await expect(heading(page)).toHaveText('Backed up, but 1 thing needs attention.')
+      // What happened, whether stored data is safe, and what to do next.
+      await expect(main(page)).toContainText(
+        /The settings copy is not saved.*AWS does not let this key use example-settings\. Your stored backups are not affected\..*Test the connection to AWS in Settings\./,
+      )
+      await expect(page.getByRole('button', { name: 'Needs attention: 1 item' })).toBeVisible()
+    },
+  },
+  {
+    name: 'a settings copy that something else changed',
+    make: async (page, service) => {
+      await saved(service)
+      service.aws.settingsCopy = Buffer.from('something else')
+      await plans(page, service, 'Appdata')
+      await backUp(page, service, 1)
+    },
+    see: async (page) => {
+      await expect(aside(page)).toContainText('Settings copyNot saved')
+      await expect(main(page)).toContainText(
+        /The copy on AWS can't be used.*Rusticle doesn't overwrite it\. Your stored backups are not affected\..*Check whether another install/,
+      )
     },
   },
   {

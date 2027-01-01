@@ -501,6 +501,7 @@ func TestRunsFromBeforeAlertsStayQuiet(t *testing.T) {
 		t.Fatal(err)
 	}
 	edit(t, filepath.Join(o.ConfigDir, "rusticle.db"), undoAlerts+"PRAGMA user_version = 6")
+	aws.set(func() { aws.settings = settingsObject{} }) // there was no copy yet, and an unknown one would send an alert
 	i = again(t, o)
 	i.backUp(t, 1)
 	waitFor(t, "the alert about the new run", func() bool { return len(aws.sent()) == 2 })

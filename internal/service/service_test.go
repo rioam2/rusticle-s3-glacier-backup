@@ -79,7 +79,8 @@ type update struct {
 		Cancelled bool
 		Progress  progress
 	}
-	Queued []int64
+	Queued       []int64
+	SettingsCopy copyStatus
 }
 
 // follow opens a stream of live updates. next reports false once the stream has ended.

@@ -3,6 +3,7 @@ package service_test
 import (
 	"bytes"
 	"cmp"
+	"crypto/md5"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,6 +43,53 @@ type standIn struct {
 	drops                     bool              // new data gets an error after which rustic tries again
 	denies                    bool              // the same data is refused for good instead
 	drop                      int               // how often either happened
+	settings                  settingsObject
+}
+
+// settingsObject is the settings copy in the settings bucket, where the key may read and write it.
+type settingsObject struct {
+	data     []byte // nil if there is none
+	saves    int    // that arrived
+	refuses  string // the code that every request gets
+	conflict bool   // the next save gets a 409, as if another one was made at the same moment
+	loses    int    // how many answers to saves that arrived get lost
+}
+
+func (o settingsObject) etag() string { return fmt.Sprintf(`"%x"`, md5.Sum(o.data)) }
+
+// answer enforces If-Match and If-None-Match the way S3 does, also with the codes it uses.
+func (o *settingsObject) answer(t *testing.T, w http.ResponseWriter, r *http.Request, fail func(int, string)) {
+	match, none := r.Header.Get("If-Match"), r.Header.Get("If-None-Match")
+	switch {
+	case o.refuses != "":
+		fail(403, o.refuses)
+	case r.Method == "GET" && o.data == nil, r.Method == "PUT" && match != "" && o.data == nil:
+		fail(404, "NoSuchKey")
+	case r.Method == "GET":
+		w.Header().Set("ETag", o.etag())
+		w.Write(o.data)
+	case r.Method != "PUT" || (match == "") == (none != "*"):
+		t.Errorf("%s of the settings copy with If-Match %q and If-None-Match %q", r.Method, match, none)
+		fail(400, "BadRequest")
+	case o.conflict:
+		o.conflict = false
+		fail(409, "ConditionalRequestConflict")
+	case match != "" && match != o.etag() || none != "" && o.data != nil:
+		fail(412, "PreconditionFailed")
+	default:
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		o.data = data
+		o.saves++
+		if o.loses > 0 {
+			o.loses--
+			fail(500, "InternalError")
+			return
+		}
+		w.Header().Set("ETag", o.etag())
+	}
 }
 
 // email is what was published to the alert topic.
@@ -96,6 +144,10 @@ func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" && r.URL.Path == "/" {
 		a.publish(t, w, r)
+		return
+	}
+	if strings.HasSuffix(bucket, "settings") && key == "settings" {
+		a.settings.answer(t, w, r, fail)
 		return
 	}
 	var action string

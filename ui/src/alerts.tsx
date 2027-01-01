@@ -124,13 +124,15 @@ export function AlertSettings({ onSessionEnd }: { onSessionEnd: () => void }) {
           <MetaChip>Stalled run</MetaChip>
           <MetaChip>Late plan</MetaChip>
           <MetaChip>AWS alarm off or address not confirmed</MetaChip>
+          <MetaChip>Settings copy not saved</MetaChip>
           <MetaChip>Database not writable</MetaChip>
         </div>
         <p class="mt-2 text-muted">
           A failed backup is tried again up to {maxRetries} times, and the alert is sent when that didn’t help. Every
           plan is checked on its own, so a healthy plan never hides a broken one. A problem that goes on is sent again
-          after 3 days at the earliest, but a late plan or an AWS alarm that is off only once. Alerts call this install{' '}
-          <b class="wrap-anywhere">{install}</b>, which is the container’s host name.
+          after 3 days at the earliest, but a late plan, an AWS alarm that is off or a settings copy that is not saved
+          only once. Alerts call this install <b class="wrap-anywhere">{install}</b>, which is the container’s host
+          name.
         </p>
       </Part>
       <Part title="When the whole NAS goes quiet">

@@ -94,6 +94,16 @@ Setup generates the repository password, which encrypts your backups, and ends o
 
 To download it again, open Settings and enter the admin password.
 
+### The settings copy
+
+Rusticle saves a copy of your plans and settings to the settings bucket on AWS after every change, so that they aren't lost with the NAS. The overview shows when the last good copy was saved, and warns when it is behind. **This version can't set itself up from the copy yet.** A later one will, with the recovery kit.
+
+- **It holds** each plan with its folders, exclusions, schedule and storage class, the upload limit, the time zone, and whether a [large drop in files](#when-files-go-missing) is still unconfirmed.
+- **It never holds** the repository password, AWS keys, the webhook's address, the admin password or run history.
+- **It is encrypted** with a key made from the repository password, so the recovery kit is enough to read it. Someone with only the backup key can replace it, but can't read or forge it.
+- **A save that fails blocks nothing.** Backups go on, and Rusticle tries again after 1, 5 and 15 minutes, and then every hour. If that doesn't help within an hour, you get an alert.
+- **Rusticle only replaces the copy that it saved last.** If something else changed the copy, such as a second install on the same storage, Rusticle leaves it alone and sends an alert that says what to do.
+
 ### Watch, limit and cancel backups
 
 - **Runs lists every backup** with its result, duration, data added and log. Runs are kept for a year and full logs for 30 days. The logs are in the `logs` folder of the config folder.
@@ -138,10 +148,10 @@ The overview shows for each plan whether it is protected, and names every plan t
 
 ### Alerts from Rusticle
 
-Rusticle sends an alert when a backup fails, ends with warnings, is cut off or stalls, when a plan is [late](#when-a-plan-is-late), when the [missed-backup alarm on AWS](#alerts-from-aws) can't reach you, and when it can't write to its database. Alerts go to the same AWS email as [those from AWS](#alerts-from-aws), and to a webhook if you enter one under Settings, Alerts. Send a test alert there before you need one. It says whether AWS and the webhook accepted it, which doesn't prove that it arrived.
+Rusticle sends an alert when a backup fails, ends with warnings, is cut off or stalls, when a plan is [late](#when-a-plan-is-late), when the [missed-backup alarm on AWS](#alerts-from-aws) can't reach you, when the [settings copy](#the-settings-copy) can't be saved, and when it can't write to its database. Alerts go to the same AWS email as [those from AWS](#alerts-from-aws), and to a webhook if you enter one under Settings, Alerts. Send a test alert there before you need one. It says whether AWS and the webhook accepted it, which doesn't prove that it arrived.
 
 - **An alert about the same problem of the same plan is sent again after 3 days at the earliest.** Another error, a file that wasn't skipped before, or a drop in files that got larger is a new problem and is sent at once. So is a failure after a backup that worked, and warnings after a backup without any.
-- **An alert about a late plan, or about the alarm on AWS, is sent only once,** and again only if the problem comes back after it was over.
+- **An alert about a late plan, the alarm on AWS or the settings copy is sent only once,** and again only if the problem comes back after it was over.
 - An alert that isn't accepted is sent again after 1, 5 and 15 minutes, and then every hour for 3 days. If a backup goes on or the database can be written again before that, the alert says that the problem is over. Until an alert is accepted, the failure shows under the bell and in the settings. Backups never wait for alerts.
 - Alerts name the install by the container's host name, which is `hostname` in [compose.yaml](compose.yaml).
 - Besides AWS, Rusticle contacts only the webhook and, if you supply one, the Docker endpoint. It sends no telemetry.
@@ -170,6 +180,7 @@ The webhook gets a `POST` request with this JSON body, and accepts it by answeri
 | `late` | No backup of a plan has succeeded for too long | No `run` or `result` |
 | `alarm` | The missed-backup alarm on AWS is off | No `plan`, `run` or `result` |
 | `address` | An address for AWS's alerts is not confirmed | No `plan`, `run` or `result` |
+| `settings` | The settings copy could not be saved for an hour, or something else changed it | No `plan`, `run` or `result` |
 | `database` | Rusticle can't write to its database | No `plan`, `run` or `result` |
 | `test` | You sent a test alert | No `plan`, `run` or `result` |
 

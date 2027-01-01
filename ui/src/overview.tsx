@@ -142,6 +142,7 @@ export function Overview({ live, lost, now, onSessionEnd }: PageProps & { live?:
             Protection
           </h2>
           <Backstop aws={aws} refreshing={refresh.isPending} onRefresh={onRefresh} />
+          <SettingsCopy copy={live?.settingsCopy} />
         </aside>
       }
     >
@@ -404,5 +405,28 @@ function Backstop({ aws, refreshing, onRefresh }: { aws?: AWS; refreshing: boole
         </Button>
       </div>
     </>
+  )
+}
+
+const copyStates = {
+  saved: ['copySaved', ''],
+  behind: ['copyBehind', 'Your latest changes are not in it yet. Rusticle is saving them now.'],
+  failed: ['copyFailed', 'Your latest changes are not in it.'],
+} as const
+
+/** When the last good copy was saved. What keeps a newer one from being saved is among the concerns. */
+function SettingsCopy({ copy }: { copy: ServiceState['settingsCopy'] }) {
+  const [status, note] = copy ? copyStates[copy.status] : (['unavailable', ''] as const)
+  return (
+    <div class="flex flex-col items-start gap-2 border-t border-line py-3">
+      <h3 class="type-overline text-muted">Settings copy</h3>
+      <p role="status">
+        <StatusChip status={status} />
+      </p>
+      {copy && <p>{copy.savedAt ? `Last saved ${when(copy.savedAt * 1000)}. ${note}` : 'Nothing is saved yet.'}</p>}
+      <p class="type-caption text-muted">
+        Rusticle keeps an encrypted copy of your plans and settings on AWS, so that they are not lost with this NAS.
+      </p>
+    </div>
   )
 }

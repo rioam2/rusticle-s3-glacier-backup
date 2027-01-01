@@ -42,6 +42,8 @@ export type ServiceState = {
   queued: number[]
   /** The number of the latest run that ended. */
   lastEnded: number
+  /** The copy of the plans and settings on AWS. Missing if the service can't tell. savedAt is in Unix seconds. */
+  settingsCopy?: { savedAt: number | null; status: 'saved' | 'behind' | 'failed' }
 }
 
 // The service sends an update every 5 seconds, so this much silence means the connection broke.

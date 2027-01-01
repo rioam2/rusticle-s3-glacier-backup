@@ -418,6 +418,7 @@ func (s *Service) savePlan(w http.ResponseWriter, r *http.Request, id int64) {
 		}
 		if problem == "" {
 			s.wakeAlerts() // a plan that was disabled is not retried
+			s.wakeSettings()
 			if id == 0 {
 				writeJSON(w, http.StatusCreated, map[string]int64{"id": saved})
 			} else {
