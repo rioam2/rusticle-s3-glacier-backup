@@ -555,8 +555,9 @@ drill() {
 	# More versions than one page of a listing holds, in front of another overwritten file.
 	upload "$settings" STANDARD "settings?n=[1-1100]"
 	upload "$settings" STANDARD zz-after-many-versions
-	# The same contents, but unreadable without a thaw.
-	s3api backup put-object --bucket "$settings" --key archived-again --body copy --storage-class DEEP_ARCHIVE >>log
+	# The same contents, but unreadable without a thaw. AWS refuses the backup key
+	# this unless the policy is older than that rule, so the admin key stands in.
+	s3api admin put-object --bucket "$settings" --key archived-again --body copy --storage-class DEEP_ARCHIVE >>log
 	# The test server drops the contents of names that end in /, so rustic's empty folder markers stay as they were.
 	check "files with contents that survived the attack" 0 "$(comm -12 files-before <(files) | grep -vc ' 0 "d41d8cd9' || true)"
 	for class in GLACIER_IR GLACIER DEEP_ARCHIVE; do

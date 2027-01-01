@@ -102,19 +102,27 @@ run "backup_key_can_add_and_hide_but_not_read_archives_or_destroy" {
   command = plan
 
   assert {
-    condition = [for s in jsondecode(aws_iam_policy.backup.policy).Statement : s.Resource if s.Effect == "Deny" && s.Action == ["s3:PutObject"]] == [
-      for c in ["glacier-ir", "glacier", "deep-archive"] : ["arn:aws:s3:::rusticle-123456789012-${c}-cold/*"]
-    ]
-    error_message = "Each cold bucket needs its own rule refusing uploads in another storage class."
+    condition = {
+      for s in jsondecode(aws_iam_policy.backup.policy).Statement : s.Condition.StringNotEquals["s3:x-amz-storage-class"] => s.Resource
+      if s.Effect == "Deny" && s.Action == ["s3:PutObject"]
+      } == {
+      GLACIER_IR   = ["arn:aws:s3:::rusticle-123456789012-glacier-ir-cold/*"]
+      GLACIER      = ["arn:aws:s3:::rusticle-123456789012-glacier-cold/*"]
+      DEEP_ARCHIVE = ["arn:aws:s3:::rusticle-123456789012-deep-archive-cold/*"]
+      STANDARD = [
+        "arn:aws:s3:::rusticle-123456789012-glacier-ir-hot/*",
+        "arn:aws:s3:::rusticle-123456789012-glacier-hot/*",
+        "arn:aws:s3:::rusticle-123456789012-deep-archive-hot/*",
+        "arn:aws:s3:::rusticle-123456789012-settings/*",
+      ]
+    }
+    error_message = "Each cold bucket must refuse uploads in another storage class than its own, and the hot and settings buckets any but STANDARD."
   }
   assert {
-    condition = [for s in jsondecode(aws_iam_policy.backup.policy).Statement : s.Condition if s.Effect == "Deny" && s.Action == ["s3:PutObject"]] == [
-      for c in ["GLACIER_IR", "GLACIER", "DEEP_ARCHIVE"] : {
-        Null            = { "s3:x-amz-storage-class" = "false" }
-        StringNotEquals = { "s3:x-amz-storage-class" = c }
-      }
-    ]
-    error_message = "A cold upload must be refused only when it names a storage class other than its bucket's, so multipart parts still work."
+    condition = alltrue([for s in jsondecode(aws_iam_policy.backup.policy).Statement :
+      s.Condition.Null == { "s3:x-amz-storage-class" = "false" } && toset(keys(s.Condition)) == toset(["Null", "StringNotEquals"])
+    if s.Effect == "Deny" && s.Action == ["s3:PutObject"]])
+    error_message = "An upload must be refused only when it names a storage class, so multipart parts and uploads that name none still work."
   }
   assert {
     condition = anytrue([for s in jsondecode(aws_iam_policy.backup.policy).Statement : s.Effect == "Deny"
@@ -152,10 +160,31 @@ run "backup_key_can_add_and_hide_but_not_read_archives_or_destroy" {
     error_message = "The backup key must never permanently delete a version in any bucket."
   }
   assert {
+    condition = [for s in jsondecode(aws_iam_policy.backup.policy).Statement : s.Resource if s.Effect == "Deny" && contains(s.Action, "s3:PutLifecycleConfiguration")
+    && contains(s.Action, "s3:PutBucketVersioning") && contains(s.Action, "s3:PutBucketPolicy")] == [["*"]]
+    error_message = "The backup key must be refused changing the settings of any bucket."
+  }
+  assert {
     condition = [for s in jsondecode(aws_iam_policy.backup.policy).Statement : s.Resource if s.Effect == "Allow" && contains(s.Action, "sns:Publish")] == [
       ["arn:aws:sns:eu-north-1:123456789012:rusticle-alerts"]
     ]
     error_message = "The backup key may publish only to the alert topic."
+  }
+}
+
+run "backup_policy_fits_in_a_managed_policy_with_the_longest_names" {
+  command = plan
+  variables {
+    region = "ap-southeast-1" # no region has a longer name
+    bucket_names = { for i, class in ["GLACIER_IR", "GLACIER", "DEEP_ARCHIVE"] : class => {
+      hot  = format("%059d-hot", i) # 63 characters, which is S3's limit
+      cold = format("%058d-cold", i)
+    } }
+  }
+
+  assert {
+    condition     = length(aws_iam_policy.backup.policy) <= 6144
+    error_message = "AWS refuses a managed policy of more than 6,144 characters. This one has ${length(aws_iam_policy.backup.policy)}."
   }
 }
 

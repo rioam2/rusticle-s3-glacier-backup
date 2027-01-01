@@ -1,6 +1,6 @@
 # What protects your backups, and what doesn't
 
-Rusticle assumes that its backup key can be stolen. That key can add, hide and overwrite data, but can't permanently delete a version, read archived data or change bucket settings. AWS therefore keeps what a thief deletes or replaces, and [a rollback](roll-back-tampered-storage.md) brings it back.
+Rusticle assumes that its backup key can be stolen. That key can add, hide and overwrite data, but can't permanently delete a version, read archived data, change bucket settings or archive the files that must stay readable. AWS therefore keeps what a thief deletes or replaces, and [a rollback](roll-back-tampered-storage.md) brings it back.
 
 ## Limits of the recovery window
 

@@ -36,6 +36,14 @@ check() {
 	fi
 }
 
+# Hot files and the settings copy must stay readable without a thaw.
+check_standard_only() { # <object ARN>
+	check "$backup" allowed s3:PutObject "$1" STANDARD
+	for c in STANDARD_IA GLACIER_IR GLACIER DEEP_ARCHIVE; do
+		check "$backup" denied s3:PutObject "$1" "$c"
+	done
+}
+
 echo "$block" | jq -r '.repositories[] | "\(.class) \(.hot) \(.cold)"' | {
 	while read -r class hot cold; do
 		# Backup identity: adds and hides data, reads hot metadata and bucket settings.
@@ -53,6 +61,7 @@ echo "$block" | jq -r '.repositories[] | "\(.class) \(.hot) \(.cold)"' | {
 			check "$backup" denied s3:DeleteObjectVersion "arn:aws:s3:::$b/data/x"
 		done
 		check "$backup" allowed s3:GetObject "arn:aws:s3:::$hot/snapshots/x"
+		check_standard_only "arn:aws:s3:::$hot/data/x"
 		check "$backup" allowed s3:GetBucketObjectLockConfiguration "arn:aws:s3:::$cold"
 		[ "$class" = DEEP_ARCHIVE ] && other=GLACIER || other=DEEP_ARCHIVE
 		check "$backup" allowed s3:PutObject "arn:aws:s3:::$cold/data/x" "$class"
@@ -85,6 +94,7 @@ echo "$block" | jq -r '.repositories[] | "\(.class) \(.hot) \(.cold)"' | {
 	check "$backup" allowed s3:GetLifecycleConfiguration "arn:aws:s3:::$settings"
 	check "$backup" allowed s3:GetObject "arn:aws:s3:::$settings/settings"
 	check "$backup" allowed s3:PutObject "arn:aws:s3:::$settings/settings"
+	check_standard_only "arn:aws:s3:::$settings/settings"
 	check "$backup" denied s3:DeleteObjectVersion "arn:aws:s3:::$settings/settings"
 	for a in s3:PutBucketPolicy s3:PutBucketVersioning s3:PutLifecycleConfiguration; do
 		check "$backup" denied "$a" "arn:aws:s3:::$settings"

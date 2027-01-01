@@ -299,6 +299,8 @@ You are never locked in. [Restore without Rusticle](docs/restore-without-rusticl
 
 ## Upgrades
 
+If a new version changes `terraform/`, run `terraform apply` with it too. Changes to what the keys may do take effect only then.
+
 Before changing the database, a new version copies it to `rusticle.db.v<number>.bak` in the config folder. An older version won't start on a database that a newer one has changed. To go back:
 
 1. Stop Rusticle.
