@@ -20,6 +20,10 @@ import (
 // folderWait gives a sleeping disk time to start. A dead network share may never answer.
 const folderWait = time.Minute
 
+// largeDropPercent is how much of a plan's files, or of their total size, has to be gone for a warning. README.md
+// explains the choice.
+const largeDropPercent = 10
+
 var errNoAnswer = errors.New("no answer")
 
 // within gives up on f after a while, or when ctx ends. Nothing can stop f itself while it waits for a dead mount.
@@ -144,9 +148,9 @@ func (c contents) String() string {
 	return fmt.Sprintf("%s (%.4g %s)", text, size, units[0])
 }
 
-// largeDrop says whether a tenth or more of the files, or of their size, is gone. README.md explains the threshold.
+// largeDrop says whether largeDropPercent or more of the files, or of their size, is gone.
 func largeDrop(before, after contents) bool {
-	gone := func(before, after int64) bool { return before > 0 && after*10 <= before*9 }
+	gone := func(before, after int64) bool { return before > 0 && (before-after)*100 >= before*largeDropPercent }
 	return gone(before.files, after.files) || before.size != nil && after.size != nil && gone(*before.size, *after.size)
 }
 
