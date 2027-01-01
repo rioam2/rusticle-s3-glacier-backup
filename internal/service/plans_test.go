@@ -35,6 +35,7 @@ type plan struct {
 	NextRunAt *time.Time `json:"nextRunAt,omitempty"`
 
 	LastSnapshotAt *int64 `json:"lastSnapshotAt,omitempty"`
+	Drop           *int64 `json:"drop,omitempty"`
 }
 
 // schedule repeats weekly on a day, where 0 is Sunday, or every night without one.

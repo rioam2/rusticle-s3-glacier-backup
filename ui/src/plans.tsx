@@ -7,6 +7,7 @@ import { Banner } from './feedback'
 import { Crumbs } from './frame'
 import { count, duration, sentence, size, timeLeft, when } from './format'
 import { percentOf, type ServiceState } from './live'
+import { MissingFiles } from './missing-files'
 import {
   beforeFirstUpload,
   classFacts,
@@ -41,11 +42,17 @@ export type PageProps = { now?: string; onSessionEnd: () => void }
 
 const tones = { failed: 'danger', interrupted: 'warn', succeededWithWarnings: 'warn', cancelled: 'info' } as const
 /** What went wrong in a run, if anything did. */
-function RunProblem({ run, actions }: { run: Run; actions?: ComponentChildren }) {
+function RunProblem({ run, plan, actions }: { run: Run; plan?: Plan; actions?: ComponentChildren }) {
   if (!run.problem) return null
+  const settled =
+    run.dropped &&
+    (run.dropConfirmedAt
+      ? ` You confirmed this drop ${when(run.dropConfirmedAt * 1000)}.`
+      : plan && plan.drop !== run.id && ' A newer backup was made since, so this one has nothing to confirm.')
   return (
     <Banner tone={tones[run.result as keyof typeof tones]} title={run.problem.title} actions={actions}>
       {run.problem.text}
+      {settled}
       {run.retryAt && ` Rusticle also tries again by itself ${when(run.retryAt * 1000)}.`}
       {run.result === 'failed' && run.retry === maxRetries && ` All ${maxRetries} retries failed.`}
     </Banner>
@@ -57,7 +64,7 @@ function useRunNow(onSessionEnd: () => void) {
   const { mutate, data, isError, isPending, variables } = useStartRun(onSessionEnd)
   return {
     start: mutate,
-    starting: isPending ? variables : undefined,
+    starting: isPending ? variables.plan : undefined,
     problem: isError ? (
       <NoAnswer />
     ) : (
@@ -222,7 +229,7 @@ function statusLine(plan: Plan, running?: Run) {
       }
     case 'succeededWithWarnings':
       return {
-        text: `${run.problem!.title}. Everything else was backed up. See the run.`,
+        text: `${run.problem!.title}${!run.dropped ? '. Everything else was backed up' : run.dropConfirmedAt ? ', which you confirmed' : '. Check that every disk is mounted'}. See the run.`,
         look: 'font-semibold text-warn',
       }
     case 'cancelled':
@@ -324,7 +331,7 @@ export function Plans({ now, onSessionEnd }: PageProps) {
                       kind={plan.runs.length ? 'secondary' : 'primary'}
                       busy={starting === plan.id}
                       disabledReason={busyReason(plan, running)}
-                      onClick={() => start(plan.id)}
+                      onClick={() => start({ plan: plan.id })}
                     >
                       Run now
                     </Button>
@@ -399,7 +406,13 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
     sources &&
     plan.folders.some((f) => !sources.folders.some((s) => `${f}/`.startsWith(`${s.path}/`)))
   const run = (
-    <Button kind="primary" icon="run" busy={starting === id} disabledReason={reason} onClick={() => start(id)}>
+    <Button
+      kind="primary"
+      icon="run"
+      busy={starting === id}
+      disabledReason={reason}
+      onClick={() => start({ plan: id })}
+    >
       Run now
     </Button>
   )
@@ -478,13 +491,33 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
       <LargeFirstUpload bytes={firstUpload} />
       {latest ? (
         <>
+          {plan.drop && plan.drop !== latest.id && (
+            <Banner
+              tone="warn"
+              title="An earlier backup had a large drop in files"
+              actions={<Button href={`/runs/${plan.drop}`}>See the backup with the drop</Button>}
+            >
+              Retention removes none of the plan’s snapshots until you confirm the drop or a later backup has the files.
+            </Banner>
+          )}
           <RunProblem
             run={latest}
+            plan={plan}
             actions={
-              folderMissing && (
+              folderMissing ? (
                 <Button expanded={helpOpen} onClick={() => setHelpOpen(!helpOpen)}>
                   Show how to mount a folder
                 </Button>
+              ) : (
+                (latest.foundEmpty || plan.drop === latest.id) && (
+                  <MissingFiles
+                    run={latest}
+                    plan={plan}
+                    disabledReason={reason}
+                    onAllowEmpty={() => start({ plan: id, allowEmpty: true })}
+                    onSessionEnd={onSessionEnd}
+                  />
+                )
               )
             }
           />
@@ -697,34 +730,45 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
       )}
       <RunProblem
         run={recovered ? { ...run, problem: null } : run}
+        plan={plan}
         actions={
-          unreadFiles.length ? (
-            <Button
-              icon="download"
-              onClick={() =>
-                saveFile(
-                  new Blob([unreadFiles.map((f) => `${f.path}\t${f.reason}\n`).join('')], { type: 'text/plain' }),
-                  `rusticle-run-${id}-unread.txt`,
-                )
-              }
-            >
-              Download the list
-            </Button>
-          ) : (
-            !run.snapshot && (
-              <>
-                <Button kind="primary" href={`/plans/${run.plan}`}>
-                  Open plan
-                </Button>
+          (unreadFiles.length > 0 || !run.snapshot || plan?.drop === id) && (
+            <>
+              {unreadFiles.length > 0 && (
                 <Button
-                  busy={starting !== undefined}
-                  disabledReason={plan && busyReason(plan, runningRun(plans!))}
-                  onClick={() => start(run.plan)}
+                  icon="download"
+                  onClick={() =>
+                    saveFile(
+                      new Blob([unreadFiles.map((f) => `${f.path}\t${f.reason}\n`).join('')], { type: 'text/plain' }),
+                      `rusticle-run-${id}-unread.txt`,
+                    )
+                  }
                 >
-                  Run plan now
+                  Download the list
                 </Button>
-              </>
-            )
+              )}
+              {(!run.snapshot || plan?.drop === id) && (
+                <>
+                  <Button kind="primary" href={`/plans/${run.plan}`}>
+                    Open plan
+                  </Button>
+                  <Button
+                    busy={starting !== undefined}
+                    disabledReason={plan && busyReason(plan, runningRun(plans!))}
+                    onClick={() => start({ plan: run.plan })}
+                  >
+                    Run plan now
+                  </Button>
+                </>
+              )}
+              <MissingFiles
+                run={run}
+                plan={plan}
+                disabledReason={plan && busyReason(plan, runningRun(plans!))}
+                onAllowEmpty={() => start({ plan: run.plan, allowEmpty: true })}
+                onSessionEnd={onSessionEnd}
+              />
+            </>
           )
         }
       />

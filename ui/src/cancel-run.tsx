@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks'
 import { Button } from './controls'
 import { Banner, ConfirmDialog } from './feedback'
 import { sentence } from './format'
-import { useCancel } from './queries'
+import { useChangeRun } from './queries'
 import { NoAnswer } from './sign-in'
 
 /** Asks before it cancels a running backup. next says when its plan runs again. */
@@ -19,7 +19,7 @@ export function CancelRun({
   onSessionEnd: () => void
 }) {
   const [open, setOpen] = useState(false)
-  const { mutate, data: refusal, isPending, isError } = useCancel(`/api/runs/${run}/cancel`, 'POST', onSessionEnd)
+  const { mutate, data: refusal, isPending, isError } = useChangeRun(`/api/runs/${run}/cancel`, 'POST', onSessionEnd)
   const busy = cancelling || isPending
   return (
     <div class="flex flex-col items-start gap-3">
@@ -54,7 +54,7 @@ export function CancelRun({
 
 /** Takes a plan out of the queue. Nothing has started, so there is nothing to confirm. */
 export function LeaveQueue({ plan, onSessionEnd }: { plan: number; onSessionEnd: () => void }) {
-  const { mutate, data: refusal, isPending, isError } = useCancel(`/api/plans/${plan}/queue`, 'DELETE', onSessionEnd)
+  const { mutate, data: refusal, isPending, isError } = useChangeRun(`/api/plans/${plan}/queue`, 'DELETE', onSessionEnd)
   return (
     <div class="flex flex-col items-start gap-3">
       {isError && <NoAnswer />}

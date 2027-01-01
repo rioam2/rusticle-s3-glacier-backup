@@ -536,15 +536,17 @@ func (s *store) dueAlerts() (runs []int64, err error) {
 
 // alerted says whether a channel already accepted the alert about this run, or one about the same problem
 // in the last days, if that went on since then. A failure or interruption is over once a backup has a new snapshot, and
-// warnings are over after a backup without any. Files that were not skipped before are a new problem.
+// warnings are over after a backup without any, and a drop in files after one that passed. Files that were not skipped
+// before and a drop that got larger are a new problem.
 // Alerts from after now don't count: the clock was wrong then.
 func (s *store) alerted(channel string, run, now int64) (bool, error) {
-	rows, err := s.Query(`SELECT earlier.output, latest.output FROM runs AS latest JOIN runs AS earlier USING (plan, result)
+	rows, err := s.Query(`SELECT earlier.id = latest.id OR latest.dropped = 0, earlier.files, earlier.size, latest.files, latest.size, earlier.output, latest.output FROM runs AS latest JOIN runs AS earlier USING (plan, result)
 		JOIN alert_deliveries ON alert_deliveries.run = earlier.id
 		WHERE latest.id = ?1 AND channel = ?2 AND alert_deliveries.problem IS NULL AND (earlier.id = latest.id
 			OR earlier.id < latest.id AND at > coalesce(latest.ended_at, ?4) - ?3 AND at <= ?4
 			AND NOT EXISTS (SELECT * FROM runs AS good WHERE good.plan = latest.plan AND good.id BETWEEN earlier.id AND latest.id
-				AND (good.result = 'succeeded' OR good.result = 'succeededWithWarnings' AND latest.result <> 'succeededWithWarnings'))
+				AND (good.result = 'succeeded' OR good.result = 'succeededWithWarnings' AND latest.result <> 'succeededWithWarnings'
+					OR latest.dropped = 1 AND `+passed+`))
 			AND iif(latest.result = 'failed', earlier.problem_title = latest.problem_title AND earlier.problem_text = latest.problem_text,
 				earlier.unread >= latest.unread AND NOT EXISTS (
 					SELECT path FROM unread_files WHERE run = latest.id EXCEPT SELECT path FROM unread_files WHERE run = earlier.id)))`,
@@ -554,11 +556,13 @@ func (s *store) alerted(channel string, run, now int64) (bool, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
+		var sameDrop bool
+		var before, after contents
 		var earlier, latest string
-		if err := rows.Scan(&earlier, &latest); err != nil {
+		if err := rows.Scan(&sameDrop, &before.files, &before.size, &after.files, &after.size, &earlier, &latest); err != nil {
 			return false, err
 		}
-		if sameError(earlier, latest) {
+		if (sameDrop || !largeDrop(before, after)) && sameError(earlier, latest) {
 			return true, nil
 		}
 	}

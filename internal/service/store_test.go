@@ -14,14 +14,15 @@ import (
 
 func openDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	// A service that runs may be writing.
+	db, err := sql.Open("sqlite", path+"?_busy_timeout=5000")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return db
 }
 
-// edit changes a database file while no service uses it.
+// edit changes a database file.
 func edit(t *testing.T, path, query string) {
 	t.Helper()
 	db := openDB(t, path)
@@ -31,8 +32,12 @@ func edit(t *testing.T, path, query string) {
 	}
 }
 
-// undoCancelling takes back the migrations for cancelled runs and the upload limit.
-const undoCancelling = "DROP TABLE upload_limit; ALTER TABLE runs DROP COLUMN step; ALTER TABLE runs DROP COLUMN cancelled_at; "
+// undoMissing takes back the migration for missing files.
+const undoMissing = "ALTER TABLE queue DROP COLUMN allow_empty; ALTER TABLE runs DROP COLUMN found_empty; ALTER TABLE runs DROP COLUMN size; " +
+	"ALTER TABLE runs DROP COLUMN drop_confirmed_at; ALTER TABLE runs DROP COLUMN dropped; "
+
+// undoCancelling takes back the migrations for cancelled runs and the upload limit, and later ones.
+const undoCancelling = undoMissing + "DROP TABLE upload_limit; ALTER TABLE runs DROP COLUMN step; ALTER TABLE runs DROP COLUMN cancelled_at; "
 
 // undoRecovery takes back the migration for retries and missed backups, and later ones.
 const undoRecovery = undoCancelling + "DROP TRIGGER deleted_plans_are_not_retried; DROP INDEX due_alerts; DROP INDEX one_retry_at_a_time; " +
@@ -70,8 +75,8 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 
 	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 10 {
-		t.Errorf("database version = %d after start, want 10", v)
+	if v := schemaVersion(t, db); v != 11 {
+		t.Errorf("database version = %d after start, want 11", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)

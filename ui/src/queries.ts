@@ -37,8 +37,11 @@ export const useSourceSize = (folders: string[]) =>
   })
 
 /** Starts a run and opens its page, or the plan's if it has to wait. The answer is why the service refused, if it did. */
-async function startRun(plan: number, onSessionEnd: () => void): Promise<string | undefined> {
-  const res = await fetch(`/api/plans/${plan}/runs`, { method: 'POST', signal: AbortSignal.timeout(10_000) })
+async function startRun(plan: number, onSessionEnd: () => void, allowEmpty = false): Promise<string | undefined> {
+  const res = await fetch(`/api/plans/${plan}/runs${allowEmpty ? '?allowEmpty=true' : ''}`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(10_000),
+  })
   if (res.status === 401) return onSessionEnd() as undefined
   if (res.status === 500) throw new Error(`start the plan: ${res.status}`)
   const answer = await res.json()
@@ -74,14 +77,14 @@ export const useRunLog = (run: number, lines?: number) =>
     placeholderData: keepPreviousData,
   })
 
-/** Cancels a run, or one that waits. The answer is why the service refused, if it did. */
-export function useCancel(path: string, method: 'POST' | 'DELETE', onSessionEnd: () => void) {
+/** Cancels a run or one that waits, or confirms its drop in files. The answer is why the service refused, if it did. */
+export function useChangeRun(path: string, method: 'POST' | 'DELETE', onSessionEnd: () => void) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async (): Promise<string | undefined> => {
       const res = await fetch(path, { method, signal: AbortSignal.timeout(10_000) })
       if (res.status === 401) return onSessionEnd() as undefined
-      if (res.status === 500) throw new Error(`cancel: ${res.status}`)
+      if (res.status === 500) throw new Error(`${path}: ${res.status}`)
       if (!res.ok) return (await res.json()).error
     },
     // Returned, so that the button stays busy until the page shows what became of the run.
@@ -118,7 +121,8 @@ export function useSaveUploadLimit(onSessionEnd: () => void) {
 export function useStartRun(onSessionEnd: () => void) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (plan: number) => startRun(plan, onSessionEnd),
+    mutationFn: ({ plan, allowEmpty }: { plan: number; allowEmpty?: boolean }) =>
+      startRun(plan, onSessionEnd, allowEmpty),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: runsKey })
     },

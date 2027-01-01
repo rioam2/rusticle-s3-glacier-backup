@@ -88,9 +88,10 @@ func (l *list) Scan(value any) error {
 type plan struct {
 	ID int64 `json:"id"`
 	planSettings
-	LastSnapshotAt *int64     `json:"lastSnapshotAt"` // Unix seconds, NULL without a snapshot
+	LastSnapshotAt *int64     `json:"lastSnapshotAt"` // Unix seconds, NULL without a snapshot that passed (see missing.go)
 	NextRunAt      *time.Time `json:"nextRunAt"`      // in the container's time zone, NULL if disabled
 	QueuedAt       *int64     `json:"queuedAt"`       // Unix seconds, NULL unless it waits for its turn
+	Drop           *int64     `json:"drop"`           // the run whose large drop in files nobody confirmed, or NULL. Until then, retention must not run
 	Runs           []run      `json:"runs"`           // the latest ones, newest first
 	seen           int64      // Unix seconds. The plan missed none of its times before that
 	retryAt        *int64     // Unix seconds, NULL unless its last run failed and is tried again
@@ -402,7 +403,8 @@ func (s *store) plans() ([]plan, error) { return readPlans(s) }
 func readPlans(q querier) ([]plan, error) {
 	// Times that pass during a run aren't missed, so that a long first upload isn't followed by another backup.
 	const seen = "max(saved_at, coalesce((SELECT coalesce(ended_at, started_at) FROM runs WHERE plan = plans.id ORDER BY id DESC LIMIT 1), 0))"
-	rows, err := q.Query("SELECT id, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL), (SELECT queued_at FROM queue WHERE plan = plans.id), " + seen + ", (SELECT retry_at FROM runs WHERE plan = plans.id AND retry_at IS NOT NULL), " + planSettingsColumns + " FROM plans ORDER BY id")
+	const drop = "(SELECT iif(" + passed + ", NULL, id) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL ORDER BY id DESC LIMIT 1)"
+	rows, err := q.Query("SELECT id, (SELECT max(ended_at) FROM runs WHERE plan = plans.id AND " + passed + "), (SELECT queued_at FROM queue WHERE plan = plans.id), " + drop + ", " + seen + ", (SELECT retry_at FROM runs WHERE plan = plans.id AND retry_at IS NOT NULL), " + planSettingsColumns + " FROM plans ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +412,7 @@ func readPlans(q querier) ([]plan, error) {
 	plans := []plan{}
 	for rows.Next() {
 		var p plan
-		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt, &p.QueuedAt, &p.seen, &p.retryAt}, p.columns()...)...); err != nil {
+		if err := rows.Scan(append([]any{&p.ID, &p.LastSnapshotAt, &p.QueuedAt, &p.Drop, &p.seen, &p.retryAt}, p.columns()...)...); err != nil {
 			return nil, err
 		}
 		plans = append(plans, p)

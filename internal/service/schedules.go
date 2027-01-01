@@ -106,7 +106,7 @@ func (s *Service) followSchedules() {
 				due = append(due, p.ID)
 			}
 		}
-		if _, _, err = s.startNext(due...); err == nil {
+		if _, _, err = s.startNext(false, due...); err == nil {
 			last = now
 			for _, id := range due {
 				ran[id] = now
