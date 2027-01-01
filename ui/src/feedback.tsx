@@ -49,6 +49,14 @@ export function Banner({
   )
 }
 
+/** Says beside a button that it worked. */
+export const Done = ({ children }: { children: string }) => (
+  <span class="inline-flex items-center gap-1.5 text-ok">
+    <Icon name="check" />
+    {children}
+  </span>
+)
+
 /** For a section of the settings that the service did not send. */
 export const Unread = ({ title, onRetry }: { title: string; onRetry: () => void }) => (
   <Banner tone="danger" title={title} takeFocus actions={<Button onClick={onRetry}>Try again</Button>}>

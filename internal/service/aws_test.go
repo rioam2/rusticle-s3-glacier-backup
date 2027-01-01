@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,8 @@ type standIn struct {
 	errors   []string          // codes of the next answers, one each
 	holds    map[string]string // an object in a bucket
 	missing  string            // a bucket that doesn't exist
+	key      string            // the ID of the only key that works, or empty if any does
+	before   func(*http.Request)
 	requests []string
 	topic    string // where the alarms send their alerts
 	emails   []email
@@ -53,7 +56,18 @@ func (a *standIn) set(change func()) {
 	change()
 }
 
+// signedWith says which key a request was made with.
+func signedWith(r *http.Request, key string) bool {
+	return strings.Contains(r.Header.Get("Authorization"), "Credential="+key+"/")
+}
+
 func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	before := a.before
+	a.mu.Unlock()
+	if before != nil {
+		before(r)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
@@ -62,6 +76,11 @@ func (a *standIn) answer(t *testing.T, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/xml")
 		w.WriteHeader(status)
 		fmt.Fprintf(w, "<Error><Code>%s</Code><Message>from the stand-in</Message></Error>", code)
+	}
+	if a.key != "" && !signedWith(r, a.key) {
+		t.Errorf("%s %s was made with a key that is no longer valid", r.Method, r.URL)
+		fail(403, "InvalidAccessKeyId")
+		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/operation/DescribeAlarms") {
 		a.describeAlarms(w)
@@ -212,7 +231,7 @@ func (a *standIn) describeAlarms(w http.ResponseWriter) {
 }
 
 func (a *standIn) publish(t *testing.T, w http.ResponseWriter, r *http.Request) {
-	if !strings.Contains(r.Header.Get("Authorization"), "Credential="+backupKeyID+"/") || !strings.Contains(r.Header.Get("Authorization"), "/eu-north-1/sns/aws4_request") {
+	if !signedWith(r, cmp.Or(a.key, backupKeyID)) || !strings.Contains(r.Header.Get("Authorization"), "/eu-north-1/sns/aws4_request") {
 		t.Errorf("signature = %q", r.Header.Get("Authorization"))
 	}
 	e := email{r.FormValue("TopicArn"), r.FormValue("Subject"), r.FormValue("Message")}

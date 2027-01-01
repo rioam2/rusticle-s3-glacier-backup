@@ -6,6 +6,7 @@ import { Banner } from './feedback'
 import { Frame, sections } from './frame'
 import { Icon } from './icons'
 import { KitForm } from './recovery-kit'
+import { useNewPassword } from './new-password'
 import { useConnectionTest } from './queries'
 import { useAttempts, type Session } from './session'
 import { AccountName, availableAgain, NoAnswer, Paused, useSignOut } from './sign-in'
@@ -33,7 +34,6 @@ const steps = [
   },
   { name: 'Finish', title: 'Rusticle is ready', text: 'You are signed in as admin.' },
 ]
-const minLength = 12 // the service checks this too
 
 const firstSteps = { connect: 2, kit: 3 }
 
@@ -227,13 +227,11 @@ function PasswordForm({
   onBack: () => void
   onSubmit: (password: string) => void
 }) {
-  const [password, setPassword] = useState('')
-  const [repeated, setRepeated] = useState('')
-  // Errors wait until the field is left, so that nobody is corrected while typing.
-  const [left, setLeft] = useState({ password: false, repeated: false })
-  const length = [...password].length
-  const short = length < minLength
-  const differs = repeated !== password
+  const { password, missing, fields } = useNewPassword({
+    label: 'Admin password',
+    repeatLabel: 'Confirm admin password',
+    hint: 'Use a password manager if you can.',
+  })
   return (
     <form
       class="flex flex-col gap-4.5"
@@ -243,51 +241,9 @@ function PasswordForm({
       }}
     >
       <AccountName />
-      <div onFocusOut={() => setLeft({ ...left, password: true })}>
-        <TextField
-          label="Admin password"
-          name="password"
-          secret
-          autoComplete="new-password"
-          value={password}
-          onInput={setPassword}
-          hint="At least 12 characters. Use a password manager if you can."
-          error={
-            left.password && password && short
-              ? `This password has ${length} ${length === 1 ? 'character' : 'characters'}. Use at least ${minLength}.`
-              : undefined
-          }
-        />
-      </div>
-      <div onFocusOut={() => setLeft({ ...left, repeated: true })}>
-        <TextField
-          label="Confirm admin password"
-          name="confirm"
-          secret
-          autoComplete="new-password"
-          value={repeated}
-          onInput={setRepeated}
-          error={
-            left.repeated && repeated && differs ? 'The two passwords differ. Type the same password again.' : undefined
-          }
-        />
-      </div>
+      {fields}
       <Buttons>
-        <Button
-          kind="primary"
-          type="submit"
-          busy={busy}
-          disabledReason={
-            paused ??
-            (!password
-              ? 'Choose a password to continue.'
-              : short || (repeated && differs)
-                ? 'Fix the password to continue.'
-                : differs
-                  ? 'Confirm the password to continue.'
-                  : undefined)
-          }
-        >
+        <Button kind="primary" type="submit" busy={busy} disabledReason={paused ?? missing}>
           Continue
         </Button>
         <Button onClick={onBack}>Back</Button>
@@ -299,7 +255,7 @@ function PasswordForm({
 const fieldNames = { settingsBlock: 'settings block', keyId: 'backup key ID', secretKey: 'backup secret key' }
 
 /**
- * There is no way back from here: the admin password is already saved, and can't be changed yet.
+ * There is no way back from here: the admin password is already saved. Settings can change it later.
  * typed outlives this step. The secret key doesn't. connected is set for someone who came back.
  */
 function ConnectForm({

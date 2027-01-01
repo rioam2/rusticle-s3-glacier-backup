@@ -90,14 +90,21 @@ export function useLive(onSessionEnd: (session: Session) => void) {
       timer = setTimeout(lost, silenceLimit)
     }
     const connect = () => {
+      let heard = false
       source = new EventSource('/api/events')
       source.onmessage = (e) => {
+        heard = true
         last = new Date()
         setState(JSON.parse(e.data))
         setLostAt(undefined)
         expectUpdate()
       }
-      source.onerror = lost
+      source.onerror = () => {
+        if (!heard) return lost()
+        // The service ends the stream of a session that a new one replaced, as when the password changes.
+        stop()
+        connect()
+      }
       expectUpdate()
     }
     const follow = () => {

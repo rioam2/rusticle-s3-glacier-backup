@@ -166,11 +166,11 @@ func claim(t *testing.T, container, url string) *http.Client {
 	return client
 }
 
-// TestComposeService checks the container the way compose.yaml runs it.
-func TestComposeService(t *testing.T) {
-	t.Parallel()
-	project := fmt.Sprintf("rusticle-test-%d", time.Now().UnixNano())
-	compose := func(args ...string) string {
+// composeUp starts the service the way compose.yaml runs it. It is removed after the test.
+func composeUp(t *testing.T) (project, id string, compose func(...string) string) {
+	t.Helper()
+	project = fmt.Sprintf("rusticle-test-%d", time.Now().UnixNano())
+	compose = func(args ...string) string {
 		cmd := exec.Command("docker", append([]string{"compose", "-p", project}, args...)...)
 		cmd.Env = append(os.Environ(), "RUSTICLE_IMAGE="+image(t), "RUSTICLE_PORT=0", "TZ=Asia/Tokyo")
 		out, err := cmd.Output()
@@ -181,7 +181,12 @@ func TestComposeService(t *testing.T) {
 	}
 	t.Cleanup(func() { compose("down", "-v") })
 	compose("up", "--no-build", "--wait", "--wait-timeout", "60") // waits until Docker calls it healthy
-	id := compose("ps", "-q", "rusticle")
+	return project, compose("ps", "-q", "rusticle"), compose
+}
+
+func TestComposeService(t *testing.T) {
+	t.Parallel()
+	_, id, compose := composeUp(t)
 	address := compose("port", "rusticle", "8080")
 	if strings.HasPrefix(address, "127.") {
 		t.Errorf("published on %s, so other computers can't open it", address)
@@ -262,6 +267,128 @@ func TestComposeService(t *testing.T) {
 	compose("stop")
 	if code := docker(t, "inspect", "-f", "{{.State.ExitCode}}", id); code != "0" {
 		t.Errorf("exit code after stop = %s, want a clean shutdown", code)
+	}
+}
+
+// typeInto runs a command in a terminal and answers each prompt as it appears.
+func typeInto(t *testing.T, command string, answers ...string) (screen string, err error) {
+	t.Helper()
+	const terminal = "import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))"
+	cmd := exec.Command("python3", append([]string{"-c", terminal}, strings.Fields(command)...)...)
+	in, _ := cmd.StdinPipe()
+	out, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stuck := time.AfterFunc(time.Minute, func() { cmd.Process.Kill() })
+	defer stuck.Stop()
+	prompts := 0
+	for buf := make([]byte, 4096); ; {
+		n, readErr := out.Read(buf)
+		screen += string(buf[:n])
+		for prompts < min(strings.Count(screen, "not shown: ")+strings.Count(screen, "Repeat it: "), len(answers)) {
+			io.WriteString(in, answers[prompts]+"\r")
+			prompts++
+		}
+		if readErr != nil {
+			return screen, cmd.Wait()
+		}
+	}
+}
+
+func signIn(t *testing.T, url, password string) int {
+	t.Helper()
+	res, err := http.Post(url+"/api/session", "application/json", strings.NewReader(fmt.Sprintf(`{"password": %q}`, password)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	return res.StatusCode
+}
+
+func TestResettingThePassword(t *testing.T) {
+	t.Parallel()
+	project, id, compose := composeUp(t)
+	url := "http://" + compose("port", "rusticle", "8080")
+	client := claim(t, id, url)
+	updates, err := client.Get(url + "/api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer updates.Body.Close()
+	const old, typed, piped = "correct horse battery", "typed at a terminal", "piped into the command"
+	owners := func() string { return inside(t, id, "find /config -exec stat -c '%n %u:%g %a' {} + | sort") }
+	before := owners()
+
+	// The command from the README and the sign-in page.
+	command := "docker compose -p " + project + " exec rusticle rusticle reset-password"
+	if screen, err := typeInto(t, command, typed, "something different"); err == nil || !strings.Contains(screen, "was not changed") {
+		t.Errorf("two different passwords = %v, %s", err, screen)
+	}
+	for name, args := range map[string][]string{
+		"no input":    {"exec", id, "rusticle", "reset-password"},
+		"an argument": {"exec", "-i", id, "rusticle", "reset-password", piped},
+	} {
+		if out, err := exec.Command("docker", args...).CombinedOutput(); err == nil || strings.Contains(string(out), piped) {
+			t.Errorf("%s = %v, %s", name, err, out)
+		}
+	}
+	if status := signIn(t, url, old); status != 204 {
+		t.Errorf("the old password after failed resets = %d", status)
+	}
+
+	screen, err := typeInto(t, command, typed, typed)
+	if err != nil || strings.Contains(screen, typed) || !strings.Contains(screen, "was changed") {
+		t.Fatalf("reset = %v, %s", err, screen)
+	}
+	ended := make(chan struct{})
+	go func() { io.Copy(io.Discard, updates.Body); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Error("an open page still gets live updates")
+	}
+	if res, err := client.Get(url + "/api/connection"); err != nil || res.StatusCode != 401 {
+		t.Errorf("the old session = %v, %v", res, err)
+	}
+	if was, is := signIn(t, url, old), signIn(t, url, typed); was != 401 || is != 204 {
+		t.Errorf("sign in with the old password = %d, the new one = %d", was, is)
+	}
+
+	cmd := exec.Command("docker", "exec", "-i", id, "rusticle", "reset-password")
+	cmd.Stdin = strings.NewReader(piped + "\n")
+	if out, err := cmd.CombinedOutput(); err != nil || signIn(t, url, piped) != 204 {
+		t.Errorf("piped reset = %v, %s", err, out)
+	}
+	if after := owners(); after != before {
+		t.Errorf("owners and modes were\n%s\nand are\n%s", before, after)
+	}
+	log := docker(t, "logs", id)
+	for _, secret := range []string{old, typed, piped} {
+		if strings.Contains(log, secret) {
+			t.Errorf("the log holds a password:\n%s", log)
+		}
+	}
+	if state := docker(t, "inspect", "-f", "{{.State.Running}} {{.RestartCount}}", id); state != "true 0" {
+		t.Errorf("the service was disturbed: %s", state)
+	}
+}
+
+func TestResettingThePasswordAsAnotherUser(t *testing.T) {
+	t.Parallel()
+	id := create(t, "--user", "1000:1000", "-p", "127.0.0.1:0:8080", image(t))
+	docker(t, "run", "--quiet", "--rm", "--volumes-from", id, helperImage, "chown", "1000:1000", "/config")
+	docker(t, "start", id)
+	waitForHealth(t, id, "healthy")
+	url := "http://" + docker(t, "port", id, "8080")
+	claim(t, id, url)
+	cmd := exec.Command("docker", "exec", "-i", id, "rusticle", "reset-password")
+	cmd.Stdin = strings.NewReader("another long password")
+	if out, err := cmd.CombinedOutput(); err != nil || signIn(t, url, "another long password") != 204 {
+		t.Errorf("reset = %v, %s", err, out)
+	}
+	if others := inside(t, id, "find /config ! -user 1000"); others != "" {
+		t.Errorf("not owned by the container's user: %s", others)
 	}
 }
 

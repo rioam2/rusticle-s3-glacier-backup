@@ -360,5 +360,13 @@ func TestTheBackupKeyStaysPrivate(t *testing.T) {
 	w.connect(t, "/api/connection", connection())
 	w.connect(t, "/api/connection/test", nil)
 	w.send(t, "GET", "/api/connection", nil)
-	w.wantNoLeaks(t, backupSecret, rejected)
+	const refused = "refused/Replacement+Key/0123456789abcdef"
+	aws.set(func() { aws.errors = []string{"SignatureDoesNotMatch"} })
+	w.connect(t, "/api/connection/key", body{"keyId": newKeyID, "secretKey": refused})
+	w.send(t, "POST", "/api/connection/key", body{"keyId": backupKeyID, "secretKey": refused})
+	if r := w.replaceKey(t); !r.Passed {
+		t.Fatalf("replace = %+v", r)
+	}
+	w.send(t, "GET", "/api/connection", nil)
+	w.wantNoLeaks(t, backupSecret, rejected, refused, newSecret)
 }

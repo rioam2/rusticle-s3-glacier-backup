@@ -17,7 +17,9 @@ import {
 } from './controls'
 import {
   Checklist,
+  CodeBlock,
   Details,
+  Disclosure,
   EmptyState,
   LedgerEntry,
   Log,
@@ -488,6 +490,12 @@ function Patterns() {
           />
         </Panel>
         <p class="type-caption text-muted">Estimate, not a quote. Prices are placeholders dated 1 Dec 2026.</p>
+      </Part>
+      <Part title="Commands to copy">
+        <CodeBlock>aws iam list-access-keys --user-name rusticle-backup</CodeBlock>
+        <Disclosure title="Something only some people need">
+          <CodeBlock>docker compose exec rusticle rusticle reset-password</CodeBlock>
+        </Disclosure>
       </Part>
       <Part title="Long-running progress">
         <div class="grid grid-cols-[repeat(auto-fit,minmax(min(280px,100%),1fr))] items-start gap-5">

@@ -16,6 +16,21 @@ export const Part = ({ title, children }: { title: string; children: ComponentCh
   </div>
 )
 
+/** Text to copy, such as a command. */
+export const CodeBlock = ({ children }: { children: string }) => (
+  <pre class="type-data rounded-control border border-line bg-ground px-3 py-2.5 wrap-anywhere whitespace-pre-wrap text-muted">
+    {children}
+  </pre>
+)
+
+/** Native, so that it works by keyboard and is announced. */
+export const Disclosure = ({ title, children }: { title: string; children: ComponentChildren }) => (
+  <details>
+    <summary class="type-label cursor-pointer py-3">{title}</summary>
+    {children}
+  </details>
+)
+
 /** One plan, run or snapshot in a ruled list. margin is the note in the left column. */
 export function LedgerEntry({
   margin,

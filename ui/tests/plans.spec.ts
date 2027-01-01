@@ -158,6 +158,7 @@ test('a plan waits for the backup ahead of it, and says so', async ({ page, serv
   await expect(page.getByText('Waiting for the Photos backup to finish. It starts by itself')).toBeVisible()
   await expect(page.getByText(/^Queued since /)).toBeVisible()
   await expect(button(page, 'Run now').first()).toHaveAccessibleDescription('Already running.')
+  await page.waitForTimeout(1000) // a shorter wait is not mentioned
   release()
   // The page follows the queue by itself.
   await expect(main(page).getByText('Succeeded', { exact: true })).toHaveCount(2, { timeout: 20_000 })

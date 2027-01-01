@@ -28,14 +28,11 @@ func openStore(configDir string) (*store, error) {
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(configDir, "rusticle.db")
-	// Transactions take the write lock at once, and wait for another process that holds it.
-	db, err := sql.Open("sqlite", path+"?_txlock=immediate&_busy_timeout=5000")
+	path := databasePath(configDir)
+	db, err := openDatabase(path)
 	if err != nil {
 		return nil, err
 	}
-	// One connection: the service never waits on its own locks, and only one page cache uses memory.
-	db.SetMaxOpenConns(1)
 	if err := migrate(db, path); err != nil {
 		return nil, errors.Join(fmt.Errorf("database %s: %w", path, err), db.Close())
 	}
@@ -44,6 +41,19 @@ func openStore(configDir string) (*store, error) {
 		return nil, errors.Join(err, db.Close())
 	}
 	return &store{db, path, file}, nil
+}
+
+func databasePath(configDir string) string { return filepath.Join(configDir, "rusticle.db") }
+
+func openDatabase(path string) (*sql.DB, error) {
+	// Transactions take the write lock at once, and wait for another process that holds it.
+	db, err := sql.Open("sqlite", path+"?_txlock=immediate&_busy_timeout=5000")
+	if err != nil {
+		return nil, err
+	}
+	// One connection: the service never waits on its own locks, and only one page cache uses memory.
+	db.SetMaxOpenConns(1)
+	return db, nil
 }
 
 // check only reads. SQLite keeps reading a file after it is deleted or replaced,
@@ -182,6 +192,47 @@ func (s *store) adminPassword() (hash string, err error) {
 // createAdmin returns false if there already is an admin password.
 func (s *store) createAdmin(hash string) (bool, error) {
 	res, err := s.Exec("INSERT INTO admin (id, password) VALUES (1, ?) ON CONFLICT DO NOTHING", hash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// resetPassword returns false if there is no admin password yet. A service may have the database open. It neither
+// makes a database nor upgrades one, because that service could then no longer use it.
+func resetPassword(configDir, hash string) (reset bool, err error) {
+	path := databasePath(configDir)
+	if _, err := os.Stat(path); err != nil {
+		return false, fmt.Errorf("%w; if Rusticle runs with -config, put the same option before reset-password", err)
+	}
+	db, err := openDatabase(path)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	files, err := migrations.ReadDir("migrations")
+	if err != nil {
+		return false, err
+	}
+	version, err := schemaVersion(db)
+	if err != nil {
+		return false, err
+	}
+	if version != len(files) {
+		return false, fmt.Errorf("the database is from another version of Rusticle (database version %d, this version uses %d); use the version that runs on it", version, len(files))
+	}
+	res, err := db.Exec("UPDATE admin SET password = ?", hash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// changePassword returns false if old is no longer the stored hash.
+func (s *store) changePassword(old, hash string) (bool, error) {
+	res, err := s.Exec("UPDATE admin SET password = ? WHERE password = ?", hash, old)
 	if err != nil {
 		return false, err
 	}

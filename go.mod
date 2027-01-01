@@ -9,6 +9,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
 	github.com/aws/smithy-go v1.31.2
 	golang.org/x/crypto v0.61.0
+	golang.org/x/term v0.49.0
 	modernc.org/sqlite v1.64.0
 )
 

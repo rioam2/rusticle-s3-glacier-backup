@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'preact/hooks'
-import { Button, TextField } from './controls'
+import { useEffect, useRef, useState } from 'preact/hooks'
+import { Actions, Button, TextField } from './controls'
+import { CodeBlock } from './data'
 import { Banner } from './feedback'
 import { Frame } from './frame'
 import { signOut, useAttempts, type Session } from './session'
@@ -8,7 +9,7 @@ const endings = {
   inactivity:
     'Your session ended after 12 hours with no activity. Nothing running on the server was stopped. Sign in to carry on where you were.',
   unknown:
-    'Your session is no longer valid. Rusticle may have restarted, or you signed out in another tab. Sign in to carry on where you were.',
+    'Your session is no longer valid. Rusticle may have restarted, the admin password may have changed, or you signed out in another tab. Sign in to carry on where you were.',
 }
 
 /** Lets password managers save the password under a name. */
@@ -50,7 +51,47 @@ export function Paused({ what, wrong, minutes, safe }: { what: string; wrong: st
 export const availableAgain = (reopens: Date) =>
   `Available again at ${new Date(Math.ceil(reopens.getTime() / 60_000) * 60_000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
 
-export function SignIn({ ended, onDone }: { ended?: Session['ended']; onDone: () => void }) {
+type SignInProps = { ended?: Session['ended']; onDone: () => void }
+
+export function SignIn(props: SignInProps) {
+  const [forgot, setForgot] = useState(false)
+  return (
+    <Frame>
+      <div class="mx-auto flex max-w-[440px] flex-col gap-4 desktop:pt-6">
+        {forgot ? (
+          <ResetHelp onBack={() => setForgot(false)} />
+        ) : (
+          <SignInForm {...props} onForgot={() => setForgot(true)} />
+        )}
+      </div>
+    </Frame>
+  )
+}
+
+function ResetHelp({ onBack }: { onBack: () => void }) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => heading.current?.focus(), [])
+  return (
+    <>
+      <h1 ref={heading} class="outline-none" tabIndex={-1}>
+        Reset the admin password
+      </h1>
+      <p class="text-muted">
+        Resetting needs access to the NAS, so nobody on the network can do it from this page. Run one of these commands
+        on the NAS. It asks for a new password and signs everyone out. Your backups, keys and settings are not touched.
+      </p>
+      <p>With Compose, in the folder with your Compose file:</p>
+      <CodeBlock>docker compose exec rusticle rusticle reset-password</CodeBlock>
+      <p>Without Compose. If your container has another name, put it in place of the first “rusticle”:</p>
+      <CodeBlock>docker exec -it rusticle rusticle reset-password</CodeBlock>
+      <Actions>
+        <Button onClick={onBack}>Back to sign in</Button>
+      </Actions>
+    </>
+  )
+}
+
+function SignInForm({ ended, onDone, onForgot }: SignInProps & { onForgot: () => void }) {
   const [password, setPassword] = useState('')
   const [wrong, setWrong] = useState(0)
   const { busy, failed, pause, attempt } = useAttempts()
@@ -62,48 +103,51 @@ export function SignIn({ ended, onDone }: { ended?: Session['ended']; onDone: ()
     if (result === 'wrong') setWrong(wrong + 1)
   }
   return (
-    <Frame>
-      <div class="mx-auto flex max-w-[440px] flex-col gap-4 desktop:pt-6">
-        <div>
-          <h1>Sign in</h1>
-          <p class="type-lead mt-1.5 text-muted">Use the admin password you chose during setup.</p>
-        </div>
-        {pause ? (
-          <Paused
-            what="Sign in"
-            wrong="passwords"
-            minutes={pause.minutes}
-            safe="Backups keep running while you wait, and nothing has changed."
-          />
-        ) : failed ? (
-          <NoAnswer />
-        ) : (
-          ended &&
-          !wrong && (
-            <Banner tone="warn" title="You were signed out">
-              {endings[ended]}
-            </Banner>
-          )
-        )}
-        <form class="grid gap-4" onSubmit={submit}>
-          <AccountName />
-          {/* The key hides the password again after a wrong attempt. */}
-          <TextField
-            key={wrong}
-            id="password"
-            label="Admin password"
-            name="password"
-            secret
-            autoComplete="current-password"
-            value={password}
-            onInput={setPassword}
-            error={wrong && !pause ? 'That password is not correct. Check for a typo and try again.' : undefined}
-          />
-          <Button kind="primary" type="submit" busy={busy} disabledReason={pause && availableAgain(pause.reopens)}>
-            Sign in
-          </Button>
-        </form>
+    <>
+      <div>
+        <h1>Sign in</h1>
+        <p class="type-lead mt-1.5 text-muted">Use the admin password you chose during setup.</p>
       </div>
-    </Frame>
+      {pause ? (
+        <Paused
+          what="Sign in"
+          wrong="passwords"
+          minutes={pause.minutes}
+          safe="Backups keep running while you wait, and nothing has changed."
+        />
+      ) : failed ? (
+        <NoAnswer />
+      ) : (
+        ended &&
+        !wrong && (
+          <Banner tone="warn" title="You were signed out">
+            {endings[ended]}
+          </Banner>
+        )
+      )}
+      <form class="grid gap-4" onSubmit={submit}>
+        <AccountName />
+        {/* The key hides the password again after a wrong attempt. */}
+        <TextField
+          key={wrong}
+          id="password"
+          label="Admin password"
+          name="password"
+          secret
+          autoComplete="current-password"
+          value={password}
+          onInput={setPassword}
+          error={wrong && !pause ? 'That password is not correct. Check for a typo and try again.' : undefined}
+        />
+        <Button kind="primary" type="submit" busy={busy} disabledReason={pause && availableAgain(pause.reopens)}>
+          Sign in
+        </Button>
+        <div class="text-center">
+          <Button kind="link" onClick={onForgot}>
+            Forgot the password?
+          </Button>
+        </div>
+      </form>
+    </>
   )
 }

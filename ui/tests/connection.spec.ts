@@ -91,7 +91,7 @@ test('settings show the connection, and test it again', async ({ page, service }
   await expect(section).toContainText('"region": "eu-north-1"')
   await expect(section).toContainText(keyId)
   expect(await page.content()).not.toContain(secretKey)
-  await expect(section.getByRole('button')).toHaveText(['Test the connection'])
+  await expect(section.getByRole('button')).toHaveText(['Replace the backup key', 'Test the connection'])
 
   service.aws.tooPowerful = true
   await button(page, 'Test the connection').click()

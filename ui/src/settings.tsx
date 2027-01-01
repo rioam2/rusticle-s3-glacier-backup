@@ -1,7 +1,8 @@
 import { AlertSettings } from './alerts'
 import { ConnectionTest } from './connection'
-import { Button } from './controls'
-import { Details, Panel, Part } from './data'
+import { Actions, Button } from './controls'
+import { ChangePassword, DeleteOldKey, ReplaceKey } from './credentials'
+import { CodeBlock, Details, Disclosure, Panel, Part } from './data'
 import { Unread } from './feedback'
 import { hours, when } from './format'
 import { Crumbs } from './frame'
@@ -22,7 +23,7 @@ type SectionProps = { now?: string; onSessionEnd: () => void }
 
 function ConnectionSettings({ onSessionEnd }: SectionProps) {
   const { data: connection, isError, refetch } = useConnection()
-  const { test, run } = useConnectionTest('/api/connection/test', onSessionEnd)
+  const { test, run, clear } = useConnectionTest('/api/connection/test', onSessionEnd)
   const unread = isError && <Unread title="The settings could not be read" onRetry={refetch} />
   if (!connection) return unread || <p role="status">Reading the settings…</p>
   const { problem } = connection
@@ -44,9 +45,7 @@ function ConnectionSettings({ onSessionEnd }: SectionProps) {
         </p>
       </div>
       <Part title="Settings block">
-        <pre class="type-data rounded-control border border-line bg-ground px-3 py-2.5 wrap-anywhere whitespace-pre-wrap text-muted">
-          {JSON.stringify(JSON.parse(connection.settingsBlock), null, 2)}
-        </pre>
+        <CodeBlock>{JSON.stringify(JSON.parse(connection.settingsBlock), null, 2)}</CodeBlock>
       </Part>
       <Part title="Backup key">
         <Details
@@ -61,9 +60,12 @@ function ConnectionSettings({ onSessionEnd }: SectionProps) {
           ]}
         />
         <div class="mt-3 flex flex-col items-start gap-4">
-          <Button icon="refresh" busy={test.busy} onClick={() => run({})}>
-            {test.busy ? 'Testing…' : 'Test the connection'}
-          </Button>
+          <Actions>
+            <ReplaceKey connection={connection} onReplaced={clear} onSessionEnd={onSessionEnd} />
+            <Button icon="refresh" busy={test.busy} onClick={() => run({})}>
+              {test.busy ? 'Testing…' : 'Test the connection'}
+            </Button>
+          </Actions>
           <div class="w-full empty:hidden [&>*+*]:mt-4">
             {/* The stored result, until a new test replaces it. */}
             <ConnectionTest
@@ -72,6 +74,9 @@ function ConnectionSettings({ onSessionEnd }: SectionProps) {
             />
           </div>
         </div>
+        <Disclosure title="Delete an old backup key in AWS">
+          <DeleteOldKey connection={connection} />
+        </Disclosure>
       </Part>
       <Part title="Limits AWS enforces">
         <dl>
@@ -114,10 +119,24 @@ const KitSettings = ({ onSessionEnd }: SectionProps) => (
   </>
 )
 
+const SecuritySettings = ({ onSessionEnd }: SectionProps) => (
+  <>
+    <p class="mt-1.5 max-w-[700px] text-muted">Who can get in.</p>
+    <Part title="Admin password">
+      <p class="mb-3.5 max-w-[700px] text-muted">
+        Signing in is limited to a few attempts at a time. If you forget the password, choose “Forgot the password?” on
+        the sign-in page. It shows the command that resets the password.
+      </p>
+      <ChangePassword onSessionEnd={onSessionEnd} />
+    </Part>
+  </>
+)
+
 const sections = [
   { id: 'connection', title: 'Connection to AWS', Content: ConnectionSettings },
   { id: 'alerts', title: 'Alerts', Content: AlertSettings },
   { id: 'backups', title: 'Backups', Content: BackupSettings },
+  { id: 'security', title: 'Security', Content: SecuritySettings },
   { id: 'recovery-kit', title: 'Recovery kit', Content: KitSettings },
 ]
 

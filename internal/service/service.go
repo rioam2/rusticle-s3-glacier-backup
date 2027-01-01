@@ -111,13 +111,14 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint, sourceDir: o.SourceDir, install: o.Install,
 		rustic:   rustic{program, configDir, o.AWSEndpoint, &atomic.Int64{}, &uploads{}, &progress{clock: o.Now}},
 		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
-		sessions: sessions{now: o.Now, lastUsed: map[string]time.Time{}},
+		sessions: sessions{now: o.Now, byToken: map[string]session{}},
 		scanning: make(chan struct{}, 1),
 		alertDue: make(chan struct{}, 1),
 	}
 	if s.db, err = openStore(o.ConfigDir); err != nil {
 		return nil, err
 	}
+	s.sessions.db, s.sessions.attempts = s.db, &s.attempts
 	// Only once, so that a full disk doesn't keep Rusticle from starting and saying so.
 	marker := filepath.Join(o.ConfigDir, ownMarker)
 	if _, err := os.Stat(marker); err != nil {
@@ -149,9 +150,11 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	signedIn := http.NewServeMux()
 	streams, endStreams := context.WithCancel(context.Background())
 	signedIn.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) { s.events(w, r, streams.Done()) })
+	signedIn.HandleFunc("POST /api/password", s.changePassword)
 	signedIn.HandleFunc("GET /api/connection", s.connection)
 	signedIn.HandleFunc("POST /api/connection", s.connect)
 	signedIn.HandleFunc("POST /api/connection/test", s.retest)
+	signedIn.HandleFunc("POST /api/connection/key", s.replaceKey)
 	signedIn.HandleFunc("POST /api/repository-password", s.repositoryPassword)
 	signedIn.HandleFunc("POST /api/recovery-kit", s.recoveryKit)
 	signedIn.HandleFunc("POST /api/recovery-kit/confirmation", s.confirmKit)

@@ -43,7 +43,31 @@ Inside the container the port is always 8080, and the image's health check uses 
 
 **Plain HTTP can be read by others on your network**, including the admin password when you type it and the recovery kit when you download it. Every page warns that it uses plain HTTP, but not about these. Use HTTPS if you don't trust everyone on your network: put Rusticle behind a reverse proxy that has a certificate.
 
-Sessions end after 12 hours without activity and whenever Rusticle restarts. Five wrong codes or passwords in a row pause further attempts from that address for five minutes. Some Docker setups, such as Docker Desktop, hide the addresses of computers on your network. All of them then share one limit.
+Sessions end after 12 hours without activity, whenever Rusticle restarts, and when the [admin password changes](#change-or-reset-the-admin-password). Five wrong codes or passwords in a row pause further attempts from that address for five minutes. Some Docker setups, such as Docker Desktop, hide the addresses of computers on your network. All of them then share one limit.
+
+### Change or reset the admin password
+
+To change it, open Settings, then Security. You need the current password. This browser stays signed in, and every other one is signed out.
+
+If you forgot it, reset it on the NAS, in the folder with your Compose file. Rusticle keeps running:
+
+```sh
+docker compose exec rusticle rusticle reset-password
+```
+
+It asks for the new password twice without showing it, and signs every browser out. Your backups, keys and settings are not touched. If you don't use Compose, run this with the name of your container:
+
+```sh
+docker exec -it <container> rusticle reset-password
+```
+
+Without a terminal, such as in a script, give the password as one line of input with `-i` instead of `-it`:
+
+```sh
+docker exec -i <container> rusticle reset-password <new-password.txt
+```
+
+It doesn't accept the password as an argument, because other users of the NAS could see it in the list of processes. The admin password only protects Rusticle's pages. It has nothing to do with the repository password, which can't be changed here.
 
 ### Reverse proxy
 
@@ -197,6 +221,17 @@ scripts/simulate-policies.sh
 ```
 
 It uses AWS's policy simulator, which checks the users' policies but not bucket policies or the lock.
+
+### Replace the backup key
+
+An AWS user can have two keys at once, so replacing one needs no gap in your backups:
+
+1. Create a new key with your admin credentials, using the command from `key_commands`.
+2. In Settings, under Connection to AWS, choose "Replace the backup key" and enter it. Rusticle runs the same checks as during setup, except that the storage may be in use, and saves the key only if all of them pass. Otherwise it keeps the old one.
+3. Run a plan, and wait until its backup has succeeded. A backup that was already running finishes with the old key.
+4. Deactivate the old key in AWS, then delete it. Rusticle shows both commands. Terraform doesn't manage the keys, so there is nothing to apply.
+
+**If the key was stolen, deactivate it first** and accept a short gap: backups and alert emails fail until the new key is saved. Rusticle doesn't retry a backup that AWS refused, so run its plan again afterwards. Then check whether you need to [roll back the storage](docs/guides/roll-back-tampered-storage.md), which also covers temporary credentials that outlive a deactivated key.
 
 ### Alerts from AWS
 
