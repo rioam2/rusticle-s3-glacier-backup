@@ -25,6 +25,8 @@ jobs:
           require-lockfile: true # installs exactly what the lockfile lists
       - name: Scan for secrets and account IDs
         run: scripts/scan.sh
+      - name: Lint the workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: Check formatting
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - name: Build the UI

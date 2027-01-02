@@ -1,20 +1,28 @@
+# Runs the newest beta. This guide leads to a first backup:
+# https://github.com/rioam2/rusticle-s3-glacier-backup/blob/main/docs/guides/install.md
 services:
   rusticle:
-    build: .
-    image: ${RUSTICLE_IMAGE:-rusticle}
+    image: ${RUSTICLE_IMAGE:-ghcr.io/rioam2/rusticle:beta}
     # What alerts call this install. Give each its own name if you have several.
     hostname: rusticle
     # Everyone on your network can open the sign-in page. Never forward this port from the internet.
     ports: ["${RUSTICLE_PORT:-8080}:8080"]
     volumes:
+      # A volume that Docker manages. To see the files on your NAS, use a folder of its own instead, such as
+      # /volume1/docker/rusticle:/config. Its disk must support file permissions, because it holds the encryption key.
       - config:/config
       # Mount each folder that you want to back up under /source, read-only. For example:
       # - /mnt/user/photos:/source/photos:ro
+      # Later versions will restore into this folder. This one can't restore from its pages and doesn't use it.
+      # - /mnt/user/restores:/restore
     environment:
       # Plans run at the times of this zone. Set yours, such as Europe/Berlin.
       TZ: ${TZ:-UTC}
     restart: unless-stopped
+    # Enough for about 1 TB in one storage class. The guide says what more needs.
     mem_limit: 2g
+    # Rusticle first starts the containers that it stopped for a backup. Docker would kill it after 10 seconds.
+    stop_grace_period: 2m
     # Runs as root, but only to read every source file and restore ownership.
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]

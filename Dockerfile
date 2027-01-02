@@ -31,6 +31,9 @@ FROM gcr.io/distroless/static-debian13@sha256:4c2cd1dee442c9a99924a378c7c126fac8
 COPY --from=build /out/rusticle /out/rustic /usr/local/bin/
 COPY --from=build /out/licenses /licenses
 COPY --from=ui /out/licenses /licenses
+LABEL org.opencontainers.image.title="Rusticle" \
+	org.opencontainers.image.description="Backs up a NAS to AWS Glacier storage classes with rustic. Beta: keep another copy of your data." \
+	org.opencontainers.image.source="https://github.com/rioam2/rusticle-s3-glacier-backup"
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --start-interval=1s CMD ["rusticle", "healthcheck"]
 ENTRYPOINT ["rusticle"]

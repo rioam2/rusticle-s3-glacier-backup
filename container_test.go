@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"database/sql"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -54,6 +55,7 @@ func docker(t *testing.T, args ...string) string {
 func create(t *testing.T, args ...string) string {
 	t.Helper()
 	id := docker(t, append([]string{"create", "--quiet", "-v", "/config"}, args...)...)
+	id = id[strings.LastIndexByte(id, '\n')+1:] // without warnings, such as of a kernel that can't limit swap
 	t.Cleanup(func() { docker(t, "rm", "-f", "-v", id) })
 	return id
 }
@@ -187,6 +189,9 @@ func composeUp(t *testing.T) (project, id string, compose func(...string) string
 func TestComposeService(t *testing.T) {
 	t.Parallel()
 	_, id, compose := composeUp(t)
+	if got := settings(t, id); got != exampleSettings {
+		t.Errorf("compose.yaml sets\n%s, want\n%s", got, exampleSettings)
+	}
 	address := compose("port", "rusticle", "8080")
 	if strings.HasPrefix(address, "127.") {
 		t.Errorf("published on %s, so other computers can't open it", address)
@@ -267,6 +272,80 @@ func TestComposeService(t *testing.T) {
 	compose("stop")
 	if code := docker(t, "inspect", "-f", "{{.State.ExitCode}}", id); code != "0" {
 		t.Errorf("exit code after stop = %s, want a clean shutdown", code)
+	}
+}
+
+// What both ways to install set: two minutes to stop, 2 GB of memory, and no more rights than needed.
+const exampleSettings = "rusticle 120 2147483648 unless-stopped [ALL] [CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER] [no-new-privileges:true]"
+
+func settings(t *testing.T, id string) string {
+	t.Helper()
+	return docker(t, "inspect", "-f", "{{.Config.Hostname}} {{.Config.StopTimeout}} {{.HostConfig.Memory}} {{.HostConfig.RestartPolicy.Name}} "+
+		"{{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.SecurityOpt}}", id)
+}
+
+// Starts the container the way Unraid does from the template, as xmlToCommand does it in
+// https://github.com/unraid/webgui/blob/master/emhttp/plugins/dynamix.docker.manager/include/Helpers.php.
+func TestUnraidTemplate(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("templates/rusticle.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var template struct {
+		Repository, Network, Privileged, ExtraParams string
+		Config                                       []struct {
+			Type    string `xml:",attr"`
+			Target  string `xml:",attr"`
+			Default string `xml:",attr"`
+			Mode    string `xml:",attr"`
+		}
+	}
+	if err := xml.Unmarshal(data, &template); err != nil {
+		t.Fatal(err)
+	}
+	if template.Network != "bridge" || template.Privileged != "false" {
+		t.Errorf("network %q, privileged %q", template.Network, template.Privileged)
+	}
+	args := strings.Fields(template.ExtraParams)
+	for _, c := range template.Config {
+		host := c.Default
+		switch c.Target {
+		case "/config":
+			if !strings.HasPrefix(host, "/mnt/user/appdata/") {
+				t.Errorf("the config folder is %s", host)
+			}
+			continue // create gives it a volume
+		case "/source/photos":
+			host = t.TempDir() // the user's choice
+		}
+		if host == "" {
+			continue // Unraid leaves out a path without a folder
+		}
+		if c.Type == "Port" {
+			args = append(args, "-p", "0:"+c.Target+"/"+c.Mode)
+			continue
+		}
+		args = append(args, "-v", host+":"+c.Target+":"+c.Mode)
+	}
+	id := create(t, append(args, image(t))...)
+	docker(t, "start", id)
+	waitForHealth(t, id, "healthy")
+	if got := settings(t, id); got != exampleSettings {
+		t.Errorf("the template sets\n%s, want\n%s", got, exampleSettings)
+	}
+	mounts := docker(t, "inspect", "-f", "{{range .Mounts}}{{.Destination}} {{.RW}},{{end}}", id)
+	if mounts != "/config true,/source/photos false," && mounts != "/source/photos false,/config true," {
+		t.Errorf("mounts = %s, want the source read-only and nothing at /restore", mounts)
+	}
+	if port := docker(t, "port", id); !strings.HasPrefix(port, "8080/tcp") {
+		t.Errorf("published ports = %s", port)
+	}
+
+	compose := exec.Command("docker", "compose", "config", "--images")
+	compose.Env = append(os.Environ(), "RUSTICLE_IMAGE=")
+	if out, err := compose.Output(); err != nil || strings.TrimSpace(string(out)) != template.Repository {
+		t.Errorf("compose.yaml runs %s, the template %s (%v)", out, template.Repository, err)
 	}
 }
 

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>rusticle</Name>
+  <Repository>ghcr.io/rioam2/rusticle:beta</Repository>
+  <Registry>https://ghcr.io/rioam2/rusticle</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/rioam2/rusticle-s3-glacier-backup/issues</Support>
+  <Project>https://github.com/rioam2/rusticle-s3-glacier-backup</Project>
+  <ReadMe>https://github.com/rioam2/rusticle-s3-glacier-backup/blob/main/docs/guides/install.md</ReadMe>
+  <Overview>Backs up your NAS, encrypted, to the cheap Glacier storage classes of your own AWS account, using rustic. This is a beta: it can't restore from its own pages yet, so files come back with plain rustic by following the recovery kit. Keep another copy of your data. Never expose it to the internet.</Overview>
+  <Category>Backup: Cloud:</Category>
+  <Beta>true</Beta>
+  <License>Apache-2.0</License>
+  <Requires>Storage on your own AWS account. Create it with Terraform on your computer by following the guide: https://github.com/rioam2/rusticle-s3-glacier-backup/blob/main/docs/guides/install.md</Requires>
+  <WebUI>http://[IP]:[PORT:8080]</WebUI>
+  <Icon>https://raw.githubusercontent.com/rioam2/rusticle-s3-glacier-backup/main/templates/rusticle.png</Icon>
+  <!-- The same settings as in compose.yaml. Unraid itself sets the time zone, and uses its own Docker stop timeout instead of this one. -->
+  <ExtraParams>--hostname=rusticle --restart=unless-stopped --memory=2g --stop-timeout=120 --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER --security-opt=no-new-privileges:true</ExtraParams>
+  <Config Name="Web page" Target="8080" Default="8080" Mode="tcp" Description="The port of Rusticle's pages. Never forward it from the internet." Type="Port" Display="always" Required="true" Mask="false"/>
+  <Config Name="Config folder" Target="/config" Default="/mnt/user/appdata/rusticle" Mode="rw" Description="Rusticle's database, encryption key, logs and cache. Never put it on the flash drive, which ignores file permissions." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Photos" Target="/source/photos" Default="" Mode="ro" Description="A folder to back up, such as /mnt/user/photos. Leave it empty if you have none. For every other folder, add a path with a container path of its own under /source, such as /source/documents, and the access mode Read Only." Type="Path" Display="always" Required="false" Mask="false"/>
+  <Config Name="Restore folder" Target="/restore" Default="" Mode="rw" Description="Not used yet, so leave it empty. Later versions will restore files into this folder." Type="Path" Display="advanced" Required="false" Mask="false"/>
+</Container>

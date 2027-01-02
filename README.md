@@ -7,29 +7,32 @@ Rusticle will back up a NAS to AWS Glacier storage classes and restore from them
 
 Rusticle is an independent project. It is not affiliated with, or endorsed by, the rustic project.
 
+## Install it
+
+**[Install Rusticle and make a first backup](docs/guides/install.md)** goes from nothing to a first backup, with Docker Compose or on Unraid. Every release is a beta until a large restore from Deep Archive has succeeded on real AWS.
+
+Rusticle is made for Unraid, but its [template](templates/rusticle.xml) hasn't been tried on a real Unraid system yet. Other NAS systems that run Docker Compose are supported as best effort.
+
 ## Run it
 
-You need Docker with Compose. You don't need an AWS account.
+To only look at it, you need Docker with Compose, and no AWS account. In a folder with [compose.yaml](compose.yaml):
 
 ```sh
-docker compose up --build --wait
+docker compose up -d --wait
 ```
 
-Open `http://<address of your NAS>:8080`, or <http://localhost:8080> on the same computer. If port 8080 is taken, put `RUSTICLE_PORT=8081` before the command.
-
-The first page asks for a one-time code. It proves that you control the container, so nobody else on your network can claim the install. Find it in the log:
+To run the newest code instead of a release, or if there is no release yet, build the image from this repository first:
 
 ```sh
-docker compose logs rusticle
+docker build -t rusticle .
+RUSTICLE_IMAGE=rusticle docker compose up -d --wait
 ```
 
-Then choose the admin password. The code changes with each start until then, and is useless afterwards.
+Open `http://<address of your NAS>:8080`, or <http://localhost:8080> on the same computer, and follow the setup. The one-time code that it asks for is in the log, which `docker compose logs rusticle` shows. If port 8080 is taken, put `RUSTICLE_PORT=8081` before the command.
 
-The next step connects Rusticle to AWS, which needs the [storage](#create-the-storage-on-aws) and a [backup key](#keys-and-the-settings-block). You can stop here and sign in again once you have them. The last step is to save the [recovery kit](#the-recovery-kit).
+To back up another folder, mount it read-only under `/source` and start the container again. A folder can be in only one plan, and for now all plans use the same storage class.
 
-To back something up, mount its folder read-only under `/source`, as the example in [compose.yaml](compose.yaml) shows, and start the container again. Then create a plan under Plans. A folder can be in only one plan, and for now all plans use the same storage class.
-
-Plans run every night at 02:00 unless you choose another time or a day of the week. Schedules use the container's time zone, which is UTC unless you put `TZ=Europe/Berlin`, or your own zone, before the command or in a `.env` file. Backups run one at a time, so a plan whose time comes during another backup waits for it. A backup that was due while Rusticle was stopped is made up for when it starts, [once for each plan](#when-a-backup-doesnt-finish).
+Plans run every night at 02:00 unless you choose another time or a day of the week. Schedules use the container's time zone, which is UTC unless you set yours in the Compose file; Unraid passes on its own. Backups run one at a time, so a plan whose time comes during another backup waits for it. A backup that was due while Rusticle was stopped is made up for when it starts, [once for each plan](#when-a-backup-doesnt-finish).
 
 Rusticle never backs up its own config folder. It recognizes it by the file `.rusticle-config-folder`, so any folder that contains that file is skipped, including a copy of the config folder.
 
@@ -79,7 +82,7 @@ services:
     command: ["-trusted-proxies", "172.18.0.5"]
 ```
 
-Rusticle then believes its `X-Forwarded-For` and `X-Forwarded-Proto` headers, which the proxy must set. Without this, all users share one limit on wrong passwords, and session cookies aren't limited to HTTPS. List only proxies: anyone else at a listed address could get around the limit.
+Rusticle then believes its `X-Forwarded-For` and `X-Forwarded-Proto` headers, which the proxy must set. On Unraid, enter the same two words, `-trusted-proxies 172.18.0.5`, as the template's Post Arguments, which the Advanced View shows. Without this, all users share one limit on wrong passwords, and session cookies aren't limited to HTTPS. List only proxies: anyone else at a listed address could get around the limit.
 
 ### The recovery kit
 
@@ -216,21 +219,9 @@ Some NAS disks, such as Unraid's flash drive, ignore file permissions. If others
 
 ## Create the storage on AWS
 
-You need [Terraform](https://developer.hashicorp.com/terraform/install) 1.7 or later and AWS admin credentials on your own computer. Create `terraform/terraform.tfvars` with your choices, which Git ignores and every later `terraform apply` reads:
+The [install guide](docs/guides/install.md#1-create-the-storage-on-aws) has the commands. Your choices are in `terraform/terraform.tfvars`, which Git ignores and every `terraform apply` reads.
 
-```hcl
-region      = "eu-north-1"         # choose your region; there is no default
-alert_email = "you@example.com"    # where AWS sends alerts and budget warnings
-```
-
-Then run this from `terraform/`:
-
-```sh
-terraform init
-terraform apply
-```
-
-It creates a hot and a cold bucket for each storage class: Instant Retrieval, Flexible Retrieval and Deep Archive. Classes that no plan uses hold no data. The state stays in `terraform/` on your computer, so keep it. To keep it on AWS instead, or to apply changes from GitHub Actions, see the optional [remote state and pipeline guide](docs/guides/remote-state-and-pipeline.md).
+Terraform creates a hot and a cold bucket for each storage class: Instant Retrieval, Flexible Retrieval and Deep Archive. Classes that no plan uses hold no data. The state stays in `terraform/` on your computer, so keep it. To keep it on AWS instead, or to apply changes from GitHub Actions, see the optional [remote state and pipeline guide](docs/guides/remote-state-and-pipeline.md).
 
 - Buckets are versioned, private and HTTPS-only. Cold buckets lock data in governance mode for the class's minimum duration: 90, 90 and 180 days.
 - Deleted and replaced data is kept for the recovery window, 90 days by default. Change it with `recovery_window_days`.
@@ -238,7 +229,7 @@ It creates a hot and a cold bucket for each storage class: Instant Retrieval, Fl
 - Terraform refuses to change a repository's storage class or to destroy its buckets.
 - A settings bucket holds Rusticle's encrypted settings copy. It is versioned, private, HTTPS-only and kept for the same recovery window, but has no lock.
 
-If you already back up with rustic to buckets that Terraform created, don't run the commands above. Follow [Adopt an existing setup](docs/guides/adopt-existing-setup.md) instead, which keeps your buckets and users.
+If you already back up with rustic to buckets that Terraform created, don't follow the install guide's first step. Follow [Adopt an existing setup](docs/guides/adopt-existing-setup.md) instead, which keeps your buckets and users.
 
 ### Keys and the settings block
 
@@ -315,6 +306,8 @@ You are never locked in. [Restore without Rusticle](docs/restore-without-rusticl
 
 ## Upgrades
 
+The install guide says [how to update](docs/guides/install.md#update-rusticle).
+
 If a new version changes `terraform/`, run `terraform apply` with it too. Changes to what the keys may do take effect only then.
 
 Before changing the database, a new version copies it to `rusticle.db.v<number>.bak` in the config folder. An older version won't start on a database that a newer one has changed. To go back:
@@ -322,7 +315,7 @@ Before changing the database, a new version copies it to `rusticle.db.v<number>.
 1. Stop Rusticle.
 2. Remove `rusticle.db`, and `rusticle.db-journal`, `rusticle.db-wal` and `rusticle.db-shm` if they exist. After a crash, these can hold changes that would damage the restored copy.
 3. Rename the copy to `rusticle.db`.
-4. Start the older version.
+4. Start the older version, by using its tag for the image, such as `ghcr.io/rioam2/rusticle:0.1.0-beta.1`.
 
 ## Develop and test
 

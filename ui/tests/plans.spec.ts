@@ -480,8 +480,11 @@ test('pages say when something is missing or can not be read', async ({ page, se
     failed++
     return route.abort()
   })
+  const noPlans = () => expect(page.getByRole('alert')).toContainText('Could not load plans')
+  // An update that comes while the page still reads would not make it read again.
+  await page.route('**/api/events', (route) => noPlans().then(() => route.continue()), { times: 1 })
   await page.goto(service.url + '/plans')
-  await expect(page.getByRole('alert')).toContainText('Could not load plans')
+  await noPlans()
   await expect.poll(() => failed).toBe(2) // the first live update makes the page read again
   await page.unroute('**/api/plans')
   await button(page, 'Try again').click()
