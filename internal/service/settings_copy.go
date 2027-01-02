@@ -89,7 +89,7 @@ func (s *Service) noteCopyProblem(err error, now time.Time) {
 		alertAt = now
 	}
 	if err := s.db.saveCopyProblem(p.text, alertAt); err != nil {
-		s.log.Printf("the problem with the settings copy can't be saved: %v", err)
+		s.noteDatabase(err)
 	}
 }
 

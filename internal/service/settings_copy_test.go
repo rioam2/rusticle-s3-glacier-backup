@@ -3,10 +3,12 @@ package service_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,7 +75,6 @@ func copying(t *testing.T, letters string) (c *clock, n *nightlyInstall, i *inst
 	t.Helper()
 	c = newClock()
 	n, i = nightlies(t, c, "", letters)
-	i.waitForCopy(t, "saved")
 	return c, n, i, repositoryPasswordOf(t, i)
 }
 
@@ -135,7 +136,6 @@ func TestAnInstallFromBeforeTheSettingsCopySavesOneAtStart(t *testing.T) {
 	c := newClock()
 	aws := startStandIn(t)
 	i, s, o, _ := launchAlerting(t, aws, c, "", "A")
-	i.waitForCopy(t, "saved")
 	secret := repositoryPasswordOf(t, i)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -314,6 +314,37 @@ func TestASaveThatWasCutOffIsRecognizedAfterARestart(t *testing.T) {
 }
 
 // Every secret has a value that can be found, and every flow that handles the copy runs, also a refused one.
+// A save needs the database before and after it sends the copy, and the disk may become read-only in between.
+func TestASaveThatCannotBeNotedSendsAnAlertAndGoesOn(t *testing.T) {
+	t.Parallel()
+	c, n, i, secret := copying(t, "A")
+	saves, sending, goOn := n.aws.saves(), make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	n.aws.set(func() {
+		n.aws.before = func(r *http.Request) {
+			if r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/settings") {
+				once.Do(func() { close(sending); <-goOn })
+			}
+		}
+	})
+	i.edit(t, 1, map[string]any{"name": "A2"})
+	<-sending
+	unlock := lock(t, n.options)
+	close(goOn)
+	waitFor(t, "the alert about the database", func() bool { return len(n.hook.events("database")) == 1 })
+	if status := i.health(t); status != 503 {
+		t.Errorf("health = %d, want unhealthy", status)
+	}
+	unlock()
+	i.advance(t, c, time.Minute)
+	waitFor(t, "the service to notice", func() bool { return i.health(t) == 200 })
+	i.waitForCopy(t, "saved")
+	// Rusticle recognizes the copy that arrived, so it doesn't send it again or take it for another install's.
+	if got := n.aws.settingsCopy(t, secret); got.Settings.Plans[0].Name != "A2" || n.aws.saves() != saves+1 {
+		t.Errorf("copy = %+v after %d saves, want one", got, n.aws.saves()-saves)
+	}
+}
+
 func TestTheSettingsCopyHoldsNoSecretsOrHistory(t *testing.T) {
 	t.Parallel()
 	aws, hook := startStandIn(t), startReceiver(t)

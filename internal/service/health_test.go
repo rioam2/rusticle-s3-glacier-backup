@@ -61,6 +61,7 @@ func nightlies(t *testing.T, c *clock, script, letters string) (*nightlyInstall,
 	for n := range letters {
 		i.edit(t, n+1, map[string]any{"schedule": schedule{nil, "02:00"}})
 	}
+	i.waitForCopy(t, "saved") // as in launchAlerting
 	n := &nightlyInstall{aws: aws, hook: hook, local: l, options: o, keyFile: filepath.Join(o.ConfigDir, "encryption.key")}
 	n.restart = func(after time.Duration) *instance {
 		i, s = restart(t, s, o, c, after)

@@ -27,8 +27,13 @@ func lock(t *testing.T, o service.Options) (unlock func()) {
 			t.Error(err)
 		}
 	}
-	os.Chmod(filepath.Join(o.ConfigDir, "rusticle.db"), 0o400)
-	os.Chmod(o.ConfigDir, 0o500)
+	// Not in the middle of a write: SQLite could then not delete its journal, and without that it can't read either.
+	db := openDB(t, filepath.Join(o.ConfigDir, "rusticle.db"))
+	defer db.Close()
+	if _, err := db.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	set(0o500, 0o400)
 	t.Cleanup(func() { set(0o700, 0o600) })
 	return func() { set(0o700, 0o600) }
 }

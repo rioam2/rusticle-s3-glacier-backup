@@ -96,7 +96,6 @@ func TestAReplacementKeyIsUsedEverywhereAtOnce(t *testing.T) {
 	waitFor(t, "rustic to start", func() bool { _, err := os.Stat(filepath.Join(l.dir, "keys")); return err == nil })
 	i.queue(t, 2)
 
-	i.waitForCopy(t, "saved")              // so that no save with the old key is on its way
 	aws.set(func() { aws.key = newKeyID }) // a stolen key is turned off in AWS first
 	if r := i.replaceKey(t); !r.Passed || r.states() != "passed passed passed notRun" {
 		t.Fatalf("replace = %+v", r)
@@ -127,7 +126,6 @@ func TestAlertsWithoutADatabaseUseTheReplacementKey(t *testing.T) {
 	t.Parallel()
 	aws := startStandIn(t)
 	i, _, o, _ := launchAlerting(t, aws, newClock(), "", "A")
-	i.waitForCopy(t, "saved") // so that no save with the old key is on its way
 	aws.set(func() { aws.key = newKeyID })
 	if r := i.replaceKey(t); !r.Passed {
 		t.Fatalf("replace = %+v", r)

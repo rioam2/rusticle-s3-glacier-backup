@@ -124,6 +124,7 @@ func launchAlerting(t *testing.T, aws *standIn, c *clock, script string, names .
 		// The clock starts on a Wednesday, so no test gets to this time.
 		i.createPlan(t, plan{Name: name, Folders: []string{o.SourceDir + "/" + name}, StorageClass: "GLACIER", Schedule: &schedule{new(2), "02:00"}})
 	}
+	i.waitForCopy(t, "saved") // so that no save in the background disturbs the test
 	return i, s, o, l
 }
 
