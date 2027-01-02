@@ -376,7 +376,9 @@ func TestResettingThePassword(t *testing.T) {
 
 func TestResettingThePasswordAsAnotherUser(t *testing.T) {
 	t.Parallel()
-	id := create(t, "--user", "1000:1000", "-p", "127.0.0.1:0:8080", image(t))
+	// On every address, as in compose.yaml: Docker 28 picks ports for each address separately, so 127.0.0.1 can get the
+	// one that another test's container is about to use.
+	id := create(t, "--user", "1000:1000", "-p", "0.0.0.0:0:8080", image(t))
 	docker(t, "run", "--quiet", "--rm", "--volumes-from", id, helperImage, "chown", "1000:1000", "/config")
 	docker(t, "start", id)
 	waitForHealth(t, id, "healthy")
