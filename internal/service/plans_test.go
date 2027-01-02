@@ -30,8 +30,12 @@ type plan struct {
 	Schedule *schedule `json:"schedule,omitempty"`
 	Enabled  *bool     `json:"enabled,omitempty"`
 
+	Containers []string `json:"containers,omitempty"`
+	RunLate    bool     `json:"runLate,omitempty"`
+
 	Runs      []run      `json:"runs,omitempty"`
 	QueuedAt  *int64     `json:"queuedAt,omitempty"`
+	SkipsAt   *int64     `json:"skipsAt,omitempty"`
 	NextRunAt *time.Time `json:"nextRunAt,omitempty"`
 
 	LastSnapshotAt *int64 `json:"lastSnapshotAt,omitempty"`

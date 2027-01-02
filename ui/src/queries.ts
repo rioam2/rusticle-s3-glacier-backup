@@ -2,7 +2,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClie
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { CheckItem } from './data'
 import { sentence } from './format'
-import type { Plan, PlanAnswer, PlanSettings, Run, Sources } from './plan-data'
+import type { Container, Plan, PlanAnswer, PlanSettings, Run, Sources } from './plan-data'
 
 async function read<T>(path: string): Promise<T | null> {
   const res = await fetch(path, { signal: AbortSignal.timeout(10_000) })
@@ -117,6 +117,60 @@ export function useSaveUploadLimit(onSessionEnd: () => void) {
     onSettled: () => queryClient.invalidateQueries({ queryKey: uploadLimitKey }),
   })
 }
+
+const dockerKey = ['docker']
+/** Where Rusticle reaches Docker, or null if it has no access. */
+export const useDocker = () =>
+  useQuery({
+    queryKey: dockerKey,
+    queryFn: () => read<{ endpoint: string | null }>('/api/docker').then((a) => a!.endpoint),
+  })
+
+/** Saves the endpoint, or removes it with null. The answer is why the service refused, if it did. */
+export function useSaveDocker(onSessionEnd: () => void) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (endpoint: string | null): Promise<string | undefined> => {
+      const res = await fetch('/api/docker', {
+        method: 'PUT',
+        body: JSON.stringify({ endpoint }),
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (res.status === 401) return onSessionEnd() as undefined
+      if (res.status === 400) return sentence((await res.json()).error)
+      if (!res.ok) throw new Error(`save the Docker endpoint: ${res.status}`)
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: dockerKey }),
+  })
+}
+
+/** Tries an endpoint without saving it. problem is empty if it can be used. */
+export const useTestDocker = (onSessionEnd: () => void) =>
+  useMutation({
+    mutationFn: async (endpoint: string): Promise<{ containers: number; problem: string; unrestricted: boolean }> => {
+      // The service makes up to four calls and gives Docker 10 seconds for each.
+      const res = await fetch('/api/docker/test', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint }),
+        signal: AbortSignal.timeout(45_000),
+      })
+      if (res.status === 401) onSessionEnd()
+      if (res.status === 400) return { containers: 0, problem: (await res.json()).error, unrestricted: false }
+      if (!res.ok) throw new Error(`test the Docker endpoint: ${res.status}`)
+      return res.json()
+    },
+  })
+
+/** What plans can stop. The service asks Docker each time. on is false without access, and problem says why there is no list. */
+export const useContainers = () =>
+  useQuery({
+    queryKey: [...dockerKey, 'containers'],
+    queryFn: async (): Promise<{ on: boolean; containers: Container[]; problem: string }> => {
+      const res = await fetch('/api/containers', { signal: AbortSignal.timeout(25_000) })
+      if (!res.ok) throw new Error(`containers: ${res.status}`)
+      return res.json()
+    },
+  })
 
 export function useStartRun(onSessionEnd: () => void) {
   const queryClient = useQueryClient()

@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks'
 import { Actions, Button, FolderPicker, Select, StorageClassChoice, TextField } from './controls'
 import { Details, Panel } from './data'
+import { StopContainers } from './docker'
 import { Banner, ErrorSummary } from './feedback'
 import { sentence, size } from './format'
 import { Crumbs } from './frame'
@@ -61,6 +62,9 @@ function Form({
   const [exclusions, setExclusions] = useState(plan?.exclusions.join('\n') ?? '')
   const [storageClass, setStorageClass] = useState(plan && classOf[plan.storageClass])
   const [schedule, setSchedule] = useState(plan?.schedule ?? nightly)
+  /** Undefined if it stops none. */
+  const [containers, setContainers] = useState(plan?.containers.length ? plan.containers : undefined)
+  const [runLate, setRunLate] = useState(plan?.runLate ?? false)
   const measured = !plan || beforeFirstUpload(plan)
   const { data: firstUpload, isError: notMeasured } = useSourceSize(measured ? chosen : [])
   const [helpOpen, setHelpOpen] = useState(false)
@@ -70,6 +74,8 @@ function Form({
     exclusions: exclusions.split('\n'),
     storageClass: apiClasses.find(([, c]) => c === storageClass)?.[0],
     schedule,
+    containers: containers ?? [],
+    runLate,
   }
 
   const save = useSavePlan(settings, onSessionEnd, plan?.id)
@@ -100,6 +106,7 @@ function Form({
     !chosen.length && 'pick a folder',
     !storageClass && 'choose a storage class',
     !schedule.time && 'enter a time',
+    containers?.length === 0 && 'choose a container to stop',
   ].filter((t) => typeof t === 'string')
   const unchanged =
     plan &&
@@ -108,7 +115,9 @@ function Form({
     schedule.day === plan.schedule.day &&
     schedule.time === plan.schedule.time &&
     chosen.length === plan.folders.length &&
-    chosen.every((f) => plan.folders.includes(f))
+    chosen.every((f) => plan.folders.includes(f)) &&
+    (containers ?? []).toSorted().join() === plan.containers.toSorted().join() &&
+    runLate === plan.runLate
   const reason = todo.length
     ? `${list(todo).replace(/^./, (c) => c.toUpperCase())} to continue.`
     : unchanged
@@ -139,6 +148,7 @@ function Form({
     ['exclusions', 'plan-exclusions'],
     ['storageClass', 'plan-class'],
     ['schedule', 'plan-time'],
+    ['containers', 'plan-containers'],
   ]
   const refused = fields.flatMap(([field, fieldId]) => (errors[field] ? [{ fieldId, message: errors[field] }] : []))
   const submit = (run: boolean) => save.mutate(run)
@@ -306,6 +316,16 @@ function Form({
             {zoneNote(now)}
             {now && schedule.time && ` Next backup: ${firstRun(schedule, now)}.`}
           </p>
+        </Section>
+        <Section title="Stop containers">
+          <StopContainers
+            id="plan-containers"
+            chosen={containers}
+            onChange={setContainers}
+            runLate={runLate}
+            onRunLate={setRunLate}
+            error={errors.containers}
+          />
         </Section>
         <div class="flex flex-col gap-4 border-t border-line pt-5">
           <LargeFirstUpload bytes={firstUpload} />

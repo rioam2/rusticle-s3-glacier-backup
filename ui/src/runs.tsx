@@ -12,7 +12,7 @@ const results = [
   { value: 'succeeded', label: 'Succeeded' },
   { value: 'succeededWithWarnings', label: 'Succeeded with warnings' },
   { value: 'failed', label: 'Failed' },
-  { value: 'cancelled', label: 'Cancelled' },
+  { value: 'cancelled', label: 'Cancelled or skipped' },
   { value: 'interrupted', label: 'Interrupted' },
   { value: 'running', label: 'Running' },
 ]

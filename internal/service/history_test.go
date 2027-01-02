@@ -187,6 +187,7 @@ func TestHistoryIsKeptForAYearAndLogsFor30Days(t *testing.T) {
 	add(7, 1, "GLACIER", 29*day, "succeeded", "'c'")                                         // its log stays
 	query += fmt.Sprintf(insert, 8, 1, "GLACIER", at(40*day), at(5*day), "succeeded", "'d'") // its log stays: it took weeks, and ended only now
 	query += fmt.Sprintf(`INSERT INTO unread_files VALUES (1, 0, '/x', ''), (5, 0, '/y', '');
+		INSERT INTO stopped_containers (run, position, container, name, stopped_at) VALUES (1, 0, 'x', 'x', 0), (5, 0, 'y', 'y', 0);
 		INSERT INTO alert_deliveries VALUES ('email', 3, %d, NULL), ('webhook', 1, %d, 'it answered 500');`, at(380*day), at(400*day))
 	db := filepath.Join(o.ConfigDir, "rusticle.db")
 	edit(t, db, query)
@@ -215,9 +216,9 @@ func TestHistoryIsKeptForAYearAndLogsFor30Days(t *testing.T) {
 	// What hung on the runs that are gone went with them, but not when the channel last worked.
 	conn := openDB(t, db)
 	defer conn.Close()
-	var unread, deliveries int
-	if err := conn.QueryRow("SELECT (SELECT count(*) FROM unread_files), (SELECT count(*) FROM alert_deliveries)").Scan(&unread, &deliveries); err != nil || unread != 1 || deliveries != 1 {
-		t.Errorf("%d unread files and %d deliveries, %v", unread, deliveries, err)
+	var details, deliveries int
+	if err := conn.QueryRow("SELECT (SELECT count(*) FROM unread_files) + (SELECT count(*) FROM stopped_containers), (SELECT count(*) FROM alert_deliveries)").Scan(&details, &deliveries); err != nil || details != 2 || deliveries != 1 {
+		t.Errorf("%d unread files and stopped containers and %d deliveries, %v", details, deliveries, err)
 	}
 	if a := i.alerts(t); a.Email.AcceptedAt == nil || *a.Email.AcceptedAt != at(380*day) {
 		t.Errorf("email = %+v", a.Email)

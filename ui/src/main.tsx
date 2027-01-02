@@ -57,12 +57,12 @@ function SignedIn({ onSessionEnd }: { onSessionEnd: (session: Session) => void }
   const ended = useCallback(() => onSessionEnd({ state: 'signedOut', ended: 'unknown' }), [onSessionEnd])
   const { state, lostAt } = useLive(onSessionEnd)
   const queryClient = useQueryClient()
-  // Live updates say that a run started, stalled, was cancelled, ended or waits, or that something needs attention. The pages then read it again.
+  // Live updates say that a run started, went on to its next step, stalled, was cancelled, ended or waits, or that something needs attention. The pages then read it again.
   const runs =
     state &&
     [
       state.lastEnded,
-      ...state.running.map((r) => `${r.id} ${r.stalled} ${r.cancelled}`),
+      ...state.running.map((r) => `${r.id} ${r.stalled} ${r.cancelled} ${r.progress.step}`),
       'queued',
       ...state.queued,
     ].join()

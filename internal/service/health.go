@@ -190,7 +190,7 @@ func (s *Service) whyLate(p plan) (string, error) {
 	switch {
 	case p.running:
 		return text + " A backup is running now. Wait for it to finish, unless it makes no progress.", nil
-	case p.QueuedAt != nil && len(running) > 0:
+	case p.QueuedAt != nil && p.SkipsAt == nil && len(running) > 0:
 		return text + fmt.Sprintf(" It waits for the backup of %s to finish, and then starts by itself.", running[0].Name), nil
 	case len(latest) > 0 && latest[0].Problem != nil:
 		return text + fmt.Sprintf(" The latest backup says: “%s”. Open the plan in Rusticle to see what to do.", latest[0].Problem.Title), nil

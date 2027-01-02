@@ -443,10 +443,13 @@ export function FolderPicker({
   chosen,
   onChange,
   error,
+  plain,
 }: {
   label: string
   /** Set it when an ErrorSummary has to link here. */
   id?: string
+  /** For other things than folders, whose names then stand in for a path. */
+  plain?: boolean
   folders: { path: string; size?: string; note?: string; disabledReason?: string }[]
   chosen: string[]
   onChange?: (chosen: string[]) => void
@@ -476,8 +479,8 @@ export function FolderPicker({
             aria-describedby={(disabledReason || note) && `${id}-${n}`}
             onChange={(e) => onChange?.(e.currentTarget.checked ? [...chosen, path] : chosen.filter((p) => p !== path))}
           />
-          <Icon name="folder" size={18} class="text-action" />
-          <span class="min-w-0 flex-1 wrap-anywhere">{path}</span>
+          {!plain && <Icon name="folder" size={18} class="text-action" />}
+          <span class={`min-w-0 flex-1 wrap-anywhere ${plain ? 'type-data' : ''}`}>{path}</span>
           {(disabledReason || note) && (
             <span id={`${id}-${n}`} class="type-caption max-desktop:basis-full max-desktop:pb-2 max-desktop:pl-8">
               {disabledReason || note}

@@ -38,6 +38,7 @@ type Options struct {
 	TrustedProxies Proxies
 	AWSEndpoint    string // a stand-in for AWS in tests; if empty, the real one
 	Install        string // what alerts call this install
+	Container      string // Docker's ID of the container that Rusticle runs in, or empty
 	Now            func() time.Time
 	Log            *log.Logger
 }
@@ -52,6 +53,7 @@ type Service struct {
 	awsEndpoint   string
 	sourceDir     string
 	install       string
+	container     string // its own ID, or empty
 	rustic        rustic
 	attempts      attempts
 	sessions      sessions
@@ -108,7 +110,7 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	// Some builds print "rustic 0.12.0" and others "rustic v0.12.0".
 	version := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(out)), "rustic "), "v")
 	s := &Service{
-		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint, sourceDir: o.SourceDir, install: o.Install,
+		now: o.Now, log: o.Log, rusticVersion: version, oneTimeCode: newOneTimeCode(), proxies: o.TrustedProxies, awsEndpoint: o.AWSEndpoint, sourceDir: o.SourceDir, install: o.Install, container: o.Container,
 		rustic:   rustic{program, configDir, o.AWSEndpoint, &atomic.Int64{}, &uploads{}, &progress{clock: o.Now}},
 		attempts: attempts{now: o.Now, clients: map[netip.Prefix]wrongAttempts{}},
 		sessions: sessions{now: o.Now, byToken: map[string]session{}},
@@ -174,6 +176,10 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 	signedIn.HandleFunc("POST /api/runs/{id}/confirm-drop", s.confirmDrop)
 	signedIn.HandleFunc("GET /api/upload-limit", s.uploadLimit)
 	signedIn.HandleFunc("PUT /api/upload-limit", s.setUploadLimit)
+	signedIn.HandleFunc("GET /api/docker", s.dockerSettings)
+	signedIn.HandleFunc("PUT /api/docker", s.setDocker)
+	signedIn.HandleFunc("POST /api/docker/test", s.testDocker)
+	signedIn.HandleFunc("GET /api/containers", s.offeredContainers)
 	signedIn.HandleFunc("GET /api/alerts", s.alerts)
 	signedIn.HandleFunc("POST /api/alerts/test", s.testAlert)
 	signedIn.HandleFunc("PUT /api/alerts/webhook", s.setWebhook)

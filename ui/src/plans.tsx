@@ -23,6 +23,7 @@ import {
 } from './plan-data'
 import {
   useConnection,
+  useDocker,
   usePlans,
   useRun,
   useSetEnabled,
@@ -55,8 +56,59 @@ function RunProblem({ run, plan, actions }: { run: Run; plan?: Plan; actions?: C
       {settled}
       {run.retryAt && ` Rusticle also tries again by itself ${when(run.retryAt * 1000)}.`}
       {run.result === 'failed' && run.retry === maxRetries && ` All ${maxRetries} retries failed.`}
+      {run.result === 'failed' &&
+        !!plan?.containers.length &&
+        ' Rusticle doesn’t try it again before the plan’s next time, because the plan stops containers.'}
     </Banner>
   )
+}
+
+/** Says which containers are still down, or may be. */
+function ContainersDown({ containers = [], result }: Run) {
+  const failed = containers.filter((c) => c.problem)
+  const unknown = result === 'running' ? [] : containers.filter((c) => !c.problem && !c.startedAt)
+  return (
+    <>
+      {failed.length > 0 && (
+        <Banner
+          tone="danger"
+          title={
+            failed.length === 1
+              ? `The container ${failed[0].name} did not start again`
+              : `${failed.length} containers did not start again`
+          }
+        >
+          <ul>
+            {failed.map((c) => (
+              <li key={c.name}>
+                {c.name}: {c.problem}
+              </li>
+            ))}
+          </ul>
+          Your stored backups are not affected. Correct that, then start them yourself.
+        </Banner>
+      )}
+      {unknown.length > 0 && (
+        <Banner tone="warn" title="Some containers may still be stopped">
+          Rusticle stopped before it had started these again: {unknown.map((c) => c.name).join(', ')}. Your stored
+          backups are not affected. Check that they run.
+        </Banner>
+      )}
+    </>
+  )
+}
+
+/** What became of the containers that a run stopped, or undefined if it stopped none. */
+function containersNote({ containers = [], result }: Run) {
+  if (!containers.length) return
+  const since = containers[0].stoppedAt
+  const started = containers.flatMap((c) => c.startedAt ?? [])
+  if (result === 'running' && !started.length)
+    return `${containers.length} stopped since ${when(since * 1000)}. They start again as soon as the backup ends.`
+  const last = Math.max(...started)
+  if (started.length === containers.length)
+    return `${started.length} stopped for ${duration(last - since)} and restarted. ${['It was', 'Both were'][started.length - 1] ?? 'All were'} running again on ${when(last * 1000)}.`
+  return `${containers.length} stopped on ${when(since * 1000)}, ${started.length} restarted.`
 }
 
 /** Starts a plan, and says so if that failed. */
@@ -102,6 +154,8 @@ function busyReason(plan: Plan, running?: Run) {
     case 'stalled':
       return 'Already running.'
     case 'queued':
+      // Started by hand, it waits as long as it takes.
+      if (plan.skipsAt) return
       return `Already queued${running ? ` behind the ${running.settings.name} backup` : ''}. It starts by itself.`
     case 'disabled':
       return 'Run now is off while the plan is disabled. Enable it first.'
@@ -209,10 +263,12 @@ export const NotRead = ({ title, readAt = 0, onRetry }: { title: string; readAt?
   </Banner>
 )
 
-const waiting = (running?: Run) =>
-  running
-    ? `Waiting for the ${running.settings.name} backup to finish. It starts by itself, no need to press anything.`
-    : 'It starts in a moment.'
+const waiting = (running?: Run, skipsAt?: number | null) =>
+  running && skipsAt
+    ? `Waiting for the ${running.settings.name} backup to finish. If it can’t start by ${when(skipsAt * 1000)}, it is skipped until its next time.`
+    : running
+      ? `Waiting for the ${running.settings.name} backup to finish. It starts by itself, no need to press anything.`
+      : 'It starts in a moment.'
 
 /** The line under a plan in the list and on the overview. */
 export function statusLine(plan: Plan, running?: Run) {
@@ -220,7 +276,7 @@ export function statusLine(plan: Plan, running?: Run) {
   const last = plan.lastSnapshotAt ? ` The last good backup ended ${when(plan.lastSnapshotAt * 1000)}.` : ''
   switch (planStatus(plan)) {
     case 'queued':
-      return { text: waiting(running) }
+      return { text: waiting(running, plan.skipsAt) }
     case 'disabled':
       return {
         text: `Disabled. No new backups and no late alert until you enable it.${last || ' Nothing is stored for it yet.'}`,
@@ -242,6 +298,11 @@ export function statusLine(plan: Plan, running?: Run) {
     case 'succeededWithWarnings':
       return {
         text: `${run.problem!.title}${!run.dropped ? '. Everything else was backed up' : run.dropConfirmedAt ? ', which you confirmed' : '. Check that every disk is mounted'}. See the run.`,
+        look: 'font-semibold text-warn',
+      }
+    case 'skipped':
+      return {
+        text: `${run.problem!.title}. It starts ${whenThere(plan.nextRunAt!)}, or run it now.${last}`,
         look: 'font-semibold text-warn',
       }
     case 'cancelled':
@@ -385,6 +446,7 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
   const { start, starting, problem } = useRunNow(onSessionEnd)
   const enabled = useEnabled(onSessionEnd)
   const { data: sources } = useSources()
+  const { data: docker } = useDocker()
   const [helpOpen, setHelpOpen] = useState(false)
   const plan = plans?.find((p) => p.id === id)
   const { data: firstUpload } = useSourceSize(plan?.enabled && beforeFirstUpload(plan) ? plan.folders : [])
@@ -408,7 +470,7 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
   const ahead = live?.running[0] && timeLeft(live.running[0])
   const reason = busyReason(plan, running)
   const next = plan.queuedAt
-    ? waiting(running)
+    ? waiting(running, plan.skipsAt)
     : latest?.retryAt
       ? `${when(latest.retryAt * 1000)}, retry ${latest.retry + 1} of ${maxRetries}`
       : plan.nextRunAt && nextRun(plan.nextRunAt, now)
@@ -498,6 +560,8 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
             ? ` when the ${running.settings.name} backup ends${ahead ? `. ${ahead}` : ''}`
             : ' when it is its turn'}
           .
+          {plan.skipsAt &&
+            ` If that is after ${when(plan.skipsAt * 1000)}, it is skipped until its next time, because it stops containers. Run it now to let it wait.`}
         </Banner>
       )}
       <LargeFirstUpload bytes={firstUpload} />
@@ -568,7 +632,9 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
         plan.enabled && (
           <Banner tone="info" title="No backup has run yet">
             Nothing is stored for this plan, so there is nothing to restore.{' '}
-            {plan.queuedAt ? waiting(running) : `The first backup starts ${whenThere(plan.nextRunAt!)}, or run it now.`}
+            {plan.queuedAt
+              ? waiting(running, plan.skipsAt)
+              : `The first backup starts ${whenThere(plan.nextRunAt!)}, or run it now.`}
             {firstUpload !== undefined &&
               ` The first upload is up to ${size(firstUpload)}, an estimate from the folder size.`}
           </Banner>
@@ -591,6 +657,26 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
                 <>
                   {scheduleName(plan.schedule)}
                   <span class="type-caption mt-1 block text-muted">{zoneNote(now)}</span>
+                </>,
+              ],
+              [
+                'Stop containers',
+                <>
+                  {plan.containers.length ? folders(plan.containers) : 'None'}
+                  {plan.containers.length > 0 && (
+                    <span class="type-caption mt-1 block text-muted">
+                      {plan.runLate
+                        ? 'If another backup is running at its time, it waits and runs late.'
+                        : 'If another backup is running at its time, it skips to its next time.'}
+                    </span>
+                  )}
+                  {docker === null && (
+                    <span class="type-caption mt-1 block text-muted">
+                      {plan.containers.length
+                        ? 'Docker access is off, so the backups of this plan fail. Turn it on in Settings, or edit the plan.'
+                        : 'Docker access is off, so no containers are stopped.'}
+                    </span>
+                  )}
                 </>,
               ],
               [
@@ -664,6 +750,7 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
   const recovered = later?.findLast((r) => r.snapshot)
   const again = recovered ?? later?.at(-1)
   const isRunning = result === 'running'
+  const status = runStatus(run)
   const active = isRunning ? live?.running.find((r) => r.id === id) : undefined
   const percent = active && percentOf(active)
   const next = plan?.nextRunAt && nextRun(plan.nextRunAt, now)
@@ -676,11 +763,12 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
       onSessionEnd={onSessionEnd}
     />
   )
+  const stopped = containersNote(run)
   const behind = plans?.filter((p) => p.queuedAt).map((p) => p.name)
   return (
     <Columns
       aside={
-        (run.snapshot || next) && (
+        (run.snapshot || next || stopped) && (
           <aside class="flex flex-col gap-3" aria-labelledby="result">
             <h2 id="result" class="type-overline text-muted">
               {run.snapshot ? 'Result' : 'Plan'}
@@ -699,6 +787,12 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
                 <p class="mt-1">{next}</p>
               </div>
             )}
+            {stopped && (
+              <div class="border-t border-line pt-3">
+                <h3 class="type-overline text-muted">Containers</h3>
+                <p class="mt-1">{stopped}</p>
+              </div>
+            )}
           </aside>
         )
       }
@@ -707,7 +801,7 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h1 class="min-w-0 wrap-anywhere">{settings.name}</h1>
         <span role="status">
-          <StatusChip status={runStatus(run)} detail={stalledFor(now, run)} />
+          <StatusChip status={status} detail={stalledFor(now, run)} />
         </span>
       </div>
       <div class="flex flex-wrap gap-2">
@@ -722,6 +816,7 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
       </div>
       {isError && <NotRead title="Could not load the run" readAt={dataUpdatedAt} onRetry={refetch} />}
       {problem}
+      <ContainersDown {...run} />
       {run.stalledSince && (
         <Banner
           tone="warn"
@@ -832,7 +927,7 @@ export function RunPage({ id, live, now, onSessionEnd }: PageProps & { id: numbe
         )}
         <Details
           rows={[
-            [neverStarted(run) ? 'Cancelled' : 'Started', startOf(run)],
+            [status === 'skipped' ? 'Skipped' : neverStarted(run) ? 'Cancelled' : 'Started', startOf(run)],
             ...(active
               ? ([
                   ['Elapsed', now ? duration(Date.parse(now) / 1000 - startedAt) : '–'],

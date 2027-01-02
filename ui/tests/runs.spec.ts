@@ -218,7 +218,6 @@ test('one upload limit is saved in the settings', async ({ page, service }) => {
   const speed = section.getByLabel('Speed limit')
   await expect(toggle).not.toBeChecked()
   await expect(save).toHaveAccessibleDescription('No changes to save.')
-  await expect(section).not.toContainText(/container.*Docker|socket/i) // a later ticket
   await toggle.check()
   await expect(save).toHaveAccessibleDescription('Fix the speed first.')
   for (const [typed, error] of [

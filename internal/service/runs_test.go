@@ -46,6 +46,11 @@ type run struct {
 	DropConfirmedAt *int64
 	// Only when one run is read.
 	UnreadFiles []struct{ Path, Reason string }
+	Containers  []struct {
+		Name, Problem string
+		StoppedAt     int64
+		StartedAt     *int64
+	}
 }
 
 // local is a hot and cold repository in local folders, which stand in for the buckets.
@@ -99,6 +104,12 @@ func (l local) arguments(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return string(data)
+}
+
+// argumentsSoFar is arguments before rustic may have run.
+func (l local) argumentsSoFar() string {
+	data, _ := os.ReadFile(filepath.Join(l.dir, "arguments"))
 	return string(data)
 }
 

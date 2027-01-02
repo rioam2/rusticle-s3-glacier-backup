@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"time"
 )
 
@@ -54,11 +55,15 @@ var retryDelays = []time.Duration{5 * time.Minute, 15 * time.Minute, maxDelay}
 
 const maxDelay = time.Hour
 
+// onTime is how late a plan that stops containers may start, unless it is set to run late. After that, its time
+// counts as missed. The form and the guide say how long it is.
+const onTime = 5 * time.Minute
+
 // isDue says whether a wait is over. One that would take longer than any is from when the clock was wrong.
 func isDue(at, now time.Time) bool { return !at.After(now) || at.Sub(now) > maxDelay }
 
 // followSchedules queues each enabled plan when its time comes, until the service stops. A plan whose times
-// passed while Rusticle was stopped is queued at once, however many they were.
+// passed while Rusticle was stopped is queued at once, however many they were, unless it stops containers.
 func (s *Service) followSchedules() {
 	// Without the reading of the monotonic clock, which corrections of the clock don't move.
 	wall := func() time.Time { return s.now().Round(0) }
@@ -93,23 +98,28 @@ func (s *Service) followSchedules() {
 			s.noteDatabase(err)
 			continue
 		}
-		var due []int64
+		// Those that stop containers go first, because the others can wait.
+		slices.SortStableFunc(plans, func(a, b plan) int { return min(len(b.Containers), 1) - min(len(a.Containers), 1) })
+		var due []joining
 		for _, p := range plans {
 			from := last
 			if seen := time.Unix(p.seen, 0).In(now.Location()); seen.Before(last) {
 				from = seen
 			}
+			if earliest := now.Add(-onTime); len(p.Containers) > 0 && from.Before(earliest) {
+				from = earliest // nothing may go down in the daytime because a time was missed at night
+			}
 			// After a small correction, the clock passes the same time again.
 			if next := p.Schedule.next(from); p.Enabled && !next.After(now) && next.After(ran[p.ID]) {
-				due = append(due, p.ID)
+				due = append(due, joining{p.ID, new(next.Unix())})
 			} else if p.retryAt != nil && isDue(time.Unix(*p.retryAt, 0), now) {
-				due = append(due, p.ID)
+				due = append(due, joining{p.ID, p.retryAt})
 			}
 		}
 		if _, _, err = s.startNext(false, due...); err == nil {
 			last = now
-			for _, id := range due {
-				ran[id] = now
+			for _, j := range due {
+				ran[j.plan] = now
 			}
 			if err = s.checkWrites(); err == nil {
 				err = s.tellConcerns()
