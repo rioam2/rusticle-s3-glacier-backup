@@ -33,8 +33,11 @@ func edit(t *testing.T, path, query string) {
 	}
 }
 
+// undoLimit takes back the migration for how long containers stay stopped, and later ones.
+const undoLimit = "ALTER TABLE plans DROP COLUMN stop_hours; ALTER TABLE runs DROP COLUMN started_early; "
+
 // undoCopy takes back the migration for the settings copy, and later ones.
-const undoCopy = "DROP TABLE settings_copy; "
+const undoCopy = undoLimit + "DROP TABLE settings_copy; "
 
 // undoContainers takes back the migration for containers that stop during backups, and later ones.
 const undoContainers = undoCopy + "ALTER TABLE queue DROP COLUMN due_at; ALTER TABLE plans DROP COLUMN run_late; DROP TABLE docker; DROP TRIGGER deleted_plans_stop_no_containers; DROP TABLE plan_containers; DROP TABLE stopped_containers; "
@@ -85,8 +88,8 @@ func TestUpgradeCopiesDatabaseBeforeMigrating(t *testing.T) {
 
 	start(t, options(configDir, newClock()))
 
-	if v := schemaVersion(t, db); v != 14 {
-		t.Errorf("database version = %d after start, want 14", v)
+	if v := schemaVersion(t, db); v != 15 {
+		t.Errorf("database version = %d after start, want 15", v)
 	}
 	if v := schemaVersion(t, copied); v != 0 {
 		t.Errorf("copy version = %d, want 0 from before the migration", v)

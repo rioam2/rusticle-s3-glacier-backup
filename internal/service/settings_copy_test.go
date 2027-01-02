@@ -105,6 +105,7 @@ func TestEveryChangeOfPlansAndSettingsIsSaved(t *testing.T) {
 		{"a Docker endpoint", "PUT", "/api/docker", map[string]any{"endpoint": "tcp://socket-proxy:2375"}, func(c copied) bool { return c.Settings.DockerEndpoint == "tcp://socket-proxy:2375" }},
 		{"containers", "PUT", "/api/plans/1", map[string]any{"containers": []string{"database", "app"}}, func(c copied) bool { return slices.Equal(c.Settings.Plans[0].Containers, []string{"app", "database"}) }},
 		{"a late start", "PUT", "/api/plans/1", map[string]any{"runLate": true}, func(c copied) bool { return c.Settings.Plans[0].RunLate }},
+		{"a time limit", "PUT", "/api/plans/1", map[string]any{"stopHours": 6}, func(c copied) bool { return c.Settings.Plans[0].StopHours == 6 }},
 		{"no Docker endpoint", "PUT", "/api/docker", map[string]any{"endpoint": nil}, func(c copied) bool { return c.Settings.DockerEndpoint == "" }},
 		{"no upload limit", "PUT", "/api/upload-limit", map[string]any{"mbit": nil}, func(c copied) bool { return c.Settings.UploadLimitMbit == nil }},
 	} {

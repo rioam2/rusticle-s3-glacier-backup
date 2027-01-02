@@ -42,6 +42,11 @@ func (s *Service) wakeSettings() {
 
 // followSettings saves the settings copy after changes, until the service stops. Nothing waits for it.
 func (s *Service) followSettings() {
+	select {
+	case <-s.released:
+	case <-s.runsContext.Done():
+		return
+	}
 	var looked time.Time
 	var failed resend
 	for woken := true; ; {

@@ -32,6 +32,7 @@ type plan struct {
 
 	Containers []string `json:"containers,omitempty"`
 	RunLate    bool     `json:"runLate,omitempty"`
+	StopHours  int      `json:"stopHours,omitempty"`
 
 	Runs      []run      `json:"runs,omitempty"`
 	QueuedAt  *int64     `json:"queuedAt,omitempty"`

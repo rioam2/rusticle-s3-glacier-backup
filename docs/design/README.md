@@ -112,12 +112,12 @@ The boards add these, and the spec doesn't cover them. The owner decides before 
 | [B2-Overview](boards/B2-Overview.html), [B2-Phone](boards/B2-Phone.html) | Overview with a late plan | #21 |
 | [A-2](boards/A-2-Overview-healthy.html), [A-2b](boards/A-2b-Overview-states.html) | Overview, healthy and other states | #21 |
 | [A-3](boards/A-3-Runs.html) | Run history | #16, #17 |
-| [A-4](boards/A-4-Run-detail.html), [A-4b](boards/A-4b-Run-detail-states.html) | Run detail | #15, #16, #19, #20, #37 |
+| [A-4](boards/A-4-Run-detail.html), [A-4b](boards/A-4b-Run-detail-states.html) | Run detail | #15, #16, #19, #20, #37, #38 |
 | [B-1](boards/B-1-Setup.html), [B-1b](boards/B-1b-Setup-states.html) | Setup | #12, #13, #14, #34 |
 | [B-2](boards/B-2-Sign-in.html), [B-1p](boards/B-1p-Setup-and-sign-in-phone.html) | Sign in; setup and sign in on a phone | #12, #13, #24 |
 | [C-1](boards/C-1-Plan-list.html), [C-1p](boards/C-1p-Plans-phone.html) | Plan list; plans on a phone | #15, #17, #29 |
 | [C-2](boards/C-2-Plan-detail.html), [C-2b](boards/C-2b-Plan-detail-states.html) | Plan detail | #15, #17, #40, #41 |
-| [C-3](boards/C-3-Plan-form.html), [C-3b](boards/C-3b-Plan-form-states.html) | Create or edit a plan | #15, #17, #26, #37, #39 |
+| [C-3](boards/C-3-Plan-form.html), [C-3b](boards/C-3b-Plan-form-states.html) | Create or edit a plan | #15, #17, #26, #37, #38, #39 |
 | [C-4](boards/C-4-Move-subfolder.html), [C-4b](boards/C-4b-Move-subfolder-states.html) | Move a subfolder | #40 |
 | [C-5](boards/C-5-Change-storage-class.html), [C-5b](boards/C-5b-Change-class-states.html) | Change storage class | #41 |
 | [C-6](boards/C-6-Delete-plan.html) | Delete plan | #29 |
@@ -128,5 +128,5 @@ The boards add these, and the spec doesn't cover them. The owner decides before 
 | [D-5](boards/D-5-Start-restore.html), [D-5b](boards/D-5b-Start-restore-states.html) | Start a restore | #30, #31, #32, #44 |
 | [D-6](boards/D-6-Restore-progress.html), [D-6b](boards/D-6b-Restore-states.html) | Restore progress | #30, #32, #33 |
 | [E-1](boards/E-1-Storage-and-cost.html), [E-1b](boards/E-1b-Storage-states.html), [E-1p](boards/E-1p-Storage-and-Settings-phone.html) | Storage and cost; storage and settings on a phone | #45, #18 |
-| [E-2](boards/E-2-Settings.html), [E-2b](boards/E-2b-Settings-states.html) | Settings | #13, #16, #18, #26, #37 |
+| [E-2](boards/E-2-Settings.html), [E-2b](boards/E-2b-Settings-states.html) | Settings | #13, #16, #18, #26, #37, #38 |
 | [E-2c](boards/E-2c-Settings-dialogs.html) | Backup key, admin password and recovery kit dialogs | #14, #24 |

@@ -131,13 +131,27 @@ test('a plan lists the containers to stop, and the run says what became of them'
   await box(page, 'app-api').check()
   await expect(box(page, 'app-api')).toHaveAccessibleDescription('depends on postgres-main, stopped first')
   await expect(box(page, 'app-metrics')).toHaveAccessibleDescription('shares the network of app-api, so it stops too')
+  const limit = page.getByLabel('Longest time stopped')
+  await expect(limit).toHaveValue('2')
+  await expect(limit).toHaveAccessibleDescription(/ending as succeeded with warnings.* At most 168 hours/)
+  for (const wrong of ['', '0', '1.5', '169']) {
+    await limit.fill(wrong)
+    await expect(limit).toHaveAccessibleDescription(/Enter a whole number of hours from 1 to 168\./)
+    await expect(button(page, 'Create plan')).toHaveAccessibleDescription(
+      'Correct the longest time stopped to continue.',
+    )
+  }
+  await limit.fill('3')
   const release = holdBackups(service)
   await button(page, 'Create plan and run it now').click()
 
   await expect(page).toHaveURL(/\/runs\/1$/)
-  await expect(main(page)).toContainText(/3 stopped since .* They start again as soon as the backup ends\./, {
-    timeout: 15_000,
-  })
+  await expect(main(page)).toContainText(
+    /3 stopped since .* They start again as soon as the backup ends, or when the plan’s time limit is over\./,
+    {
+      timeout: 15_000,
+    },
+  )
   release()
   await expect(main(page)).toContainText(/3 stopped for \d+ s and restarted\. All were running again/, {
     timeout: 15_000,
@@ -153,9 +167,16 @@ test('a plan lists the containers to stop, and the run says what became of them'
   await expect(page.getByRole('alert')).toContainText('2 containers did not start again')
   await expect(page.getByRole('alert')).toContainText('app-api: Docker says: port is already allocated.')
   await expect(main(page).getByText('Succeeded', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: /^Needs attention/ }).click()
+  await expect(page.getByRole('dialog', { name: 'Needs attention' })).toContainText(
+    'Appdata: 2 containers did not start again',
+  )
 
+  await page.goto(service.url + '/plans/1')
+  await expect(main(page)).toContainText('Stopped for at most 3 hours.')
   docker.containers = docker.containers.filter((c) => c.name !== 'postgres-main')
   await page.goto(service.url + '/plans/1/edit')
+  await expect(limit).toHaveValue('3')
   await expect(stops(page)).toBeChecked()
   await expect(box(page, 'postgres-main')).toHaveAccessibleDescription('not found now, so it is skipped')
   await expect(button(page, 'Save changes')).toHaveAccessibleDescription('No changes yet.')
@@ -168,6 +189,34 @@ test('a plan lists the containers to stop, and the run says what became of them'
   await page.goto(`${service.url}/runs/${failed}`)
   await expect(main(page)).toContainText('No container was stopped.')
   await expect(main(page)).toContainText('because the plan stops containers')
+})
+
+test('after a crash, the run says that its containers are still stopped until they start', async ({
+  page,
+  service,
+  docker,
+}) => {
+  const endpoint = await docker.start(...nas)
+  service.mount('appdata')
+  await service.setUp(page)
+  await allow(page, service, endpoint)
+  await createPlan(page, service, 'appdata', ['redis-cache'])
+  const release = holdBackups(service)
+  await start(page, service)
+  const redis = () => docker.containers.find((c) => c.name === 'redis-cache')!.state
+  await expect.poll(redis).toBe('exited')
+  await service.stop('SIGKILL')
+  release()
+  docker.refuses = true
+  await service.start()
+  await service.signIn(page)
+  await page.goto(service.url + '/runs/1')
+  await expect(main(page)).toContainText('Rusticle has not started these again yet: redis-cache.')
+  docker.refuses = false
+  await expect.poll(redis).toBe('running')
+  await page.reload()
+  await expect(main(page)).toContainText('1 stopped for')
+  await expect(main(page)).not.toContainText('Some containers may still be stopped')
 })
 
 /** Plan 2 waits behind plan 1, as if its time had come. */
@@ -275,6 +324,8 @@ for (const [size, viewport] of Object.entries({
       await allow(page, service, endpoint)
       await createPlan(page, service, 'appdata', ['postgres-main', 'app-api', 'gone'])
       await check('/plans/1/edit', 'form-containers', 'depends on postgres-main, stopped first')
+      await page.getByLabel('Longest time stopped').fill('0')
+      await check('', 'form-limit-wrong', 'Enter a whole number of hours')
       await check('/plans/1', 'plan-containers', 'postgres-main')
       const release = holdBackups(service)
       await start(page, service)

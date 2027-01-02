@@ -24,11 +24,11 @@ var sampleCopy = settingsCopy{
 		Plans: []copiedPlan{
 			{Label: "plan-ONE", planSettings: planSettings{
 				runSettings: runSettings{Name: "Photos", Folders: list{"/source/photos", "/source/scans"}, Exclusions: list{"*.tmp"}, StorageClass: "DEEP_ARCHIVE"},
-				Schedule:    schedule{Day: new(3), Time: "04:30"}, Enabled: true, Containers: list{"app", "database"}, RunLate: true,
+				Schedule:    schedule{Day: new(3), Time: "04:30"}, Enabled: true, Containers: list{"app", "database"}, RunLate: true, StopHours: 5,
 			}, Drop: &copiedDrop{Snapshot: "abc", Reference: "def"}},
 			{Label: "plan-TWO", planSettings: planSettings{
 				runSettings: runSettings{Name: "Documents", Folders: list{"/source/documents"}, Exclusions: list{}, StorageClass: "GLACIER_IR"},
-				Schedule:    nightly, Containers: list{},
+				Schedule:    nightly, Containers: list{}, StopHours: 2,
 			}},
 		},
 	},

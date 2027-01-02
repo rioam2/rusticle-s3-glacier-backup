@@ -90,8 +90,9 @@ function ContainersDown({ containers = [], result }: Run) {
       )}
       {unknown.length > 0 && (
         <Banner tone="warn" title="Some containers may still be stopped">
-          Rusticle stopped before it had started these again: {unknown.map((c) => c.name).join(', ')}. Your stored
-          backups are not affected. Check that they run.
+          Rusticle has not started these again yet: {unknown.map((c) => c.name).join(', ')}. Your stored backups are not
+          affected. It keeps trying while Docker doesn’t answer, and sends an alert after 5 minutes. You can also start
+          them yourself.
         </Banner>
       )}
     </>
@@ -104,7 +105,7 @@ function containersNote({ containers = [], result }: Run) {
   const since = containers[0].stoppedAt
   const started = containers.flatMap((c) => c.startedAt ?? [])
   if (result === 'running' && !started.length)
-    return `${containers.length} stopped since ${when(since * 1000)}. They start again as soon as the backup ends.`
+    return `${containers.length} stopped since ${when(since * 1000)}. They start again as soon as the backup ends, or when the plan’s time limit is over.`
   const last = Math.max(...started)
   if (started.length === containers.length)
     return `${started.length} stopped for ${duration(last - since)} and restarted. ${['It was', 'Both were'][started.length - 1] ?? 'All were'} running again on ${when(last * 1000)}.`
@@ -665,6 +666,7 @@ export function PlanPage({ id, live, now, onSessionEnd }: PageProps & { id: numb
                   {plan.containers.length ? folders(plan.containers) : 'None'}
                   {plan.containers.length > 0 && (
                     <span class="type-caption mt-1 block text-muted">
+                      Stopped for at most {count(plan.stopHours, 'hour')}.{' '}
                       {plan.runLate
                         ? 'If another backup is running at its time, it waits and runs late.'
                         : 'If another backup is running at its time, it skips to its next time.'}

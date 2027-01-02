@@ -252,6 +252,7 @@ type backupResult struct {
 	final                       bool // trying again can't help
 	step                        int  // how far it got
 	foundEmpty                  bool // a folder is empty that had files
+	startedEarly                bool // containers had to start again before the snapshot was complete
 }
 
 const (

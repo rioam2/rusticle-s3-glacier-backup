@@ -53,11 +53,14 @@ Edit a plan, turn on **Stop containers during the backup** and choose them.
 
 ## What to expect
 
-- **Containers stay stopped for the whole backup.** A first upload can take days. Make the first backup without stopping containers, then turn this on.
+- **Containers stay stopped for 2 hours at most.** Each plan can set its own limit, from 1 to 168 hours. When it is reached, they start again and the backup goes on. It then ends with warnings and you get an alert, because files that changed meanwhile may not fit together in its snapshot.
+- **A first upload can take days.** Make the first backup without stopping containers, then turn this on.
 - **They start as soon as the backup ends**, before any other backup, also if it failed, was cancelled or Rusticle is being stopped. Stopping Rusticle can take longer because of that, which is why `stop_grace_period` is set above.
 - **If a container can't be stopped, nothing is backed up** and those that were stopped start again. The same goes if Rusticle can't reach Docker. A backup that only seems consistent would be worse.
-- **If a container doesn't start again**, the page of the run says so and why. This version sends no alert about that.
-- **If Rusticle is killed during the backup**, for example by a power cut, this version doesn't start the containers again. The page of the run names them, so start them yourself.
+- **If a container doesn't start again**, you get an alert that names it and says why, and so does the page of the run. The backup keeps its own result. Correct the cause, then start the container yourself. The bell shows it until the plan's next backup that stops containers, because Rusticle doesn't watch them in between.
+- **If Rusticle is killed during the backup**, for example by a power cut, it starts the containers when it starts again, before any backup. Use a `restart` policy for Rusticle, or nothing starts it after a crash. One that you started meanwhile keeps running.
+- **If Docker doesn't answer when containers have to start**, Rusticle keeps trying, also after a restart, and sends an alert after 5 minutes. Until they are started, no plan stops containers, and after a restart no other backup starts in those 5 minutes either.
+- **If Rusticle can't write to its database during the backup**, the containers start at once, and the backup goes on as it does when the time limit is reached.
 - **These plans run only on schedule**, or when you run them. A failed backup isn't retried, and one that was missed, cut off or waiting when Rusticle stopped isn't made up for, so that nothing goes down in the daytime.
 - **If another backup is running when it is time**, the plan waits for up to 5 minutes and then skips to its next time. The skipped backup is listed in Runs with the reason. Choose a time when no other backup runs, or the plan may be skipped every night. You then get an alert that it is late. Plans that are due at the same time are no problem for one that stops containers, because it goes first, but two such plans need different times.
 - **To run late instead**, edit the plan and choose **Wait and run late**. Its containers then stop whenever the other backup ends, which may be in the daytime.

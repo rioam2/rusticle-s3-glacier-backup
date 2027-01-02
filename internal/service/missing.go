@@ -179,7 +179,7 @@ func checkDrop(tx *sql.Tx, r *run, b *backupResult) error {
 		"Check that every disk and share of the plan is mounted, then run the plan again. If the files are gone on purpose, open the run in Rusticle and confirm the drop.",
 		now, utc(time.Unix(at, 0)), before, storedSafe)
 	if b.problem != nil {
-		text += " Also, " + b.problem.Title + "."
+		text += " Also: " + b.problem.Title + "."
 	}
 	r.Result, r.Dropped, b.problem = "succeededWithWarnings", true, &attentionItem{"Large drop in files", text}
 	return nil

@@ -60,9 +60,12 @@ func (r *resend) countTry(now time.Time) (giveUp bool) {
 	return now.Sub(r.first) >= repeatAfter
 }
 
+// containersEvent is about containers that a backup stopped and that are still down. See docker.go.
+const containersEvent = "containers"
+
 // alert is the JSON body that the webhook gets. README.md documents it.
 type alert struct {
-	Event   string    `json:"event"` // run, stalled, late, alarm, address, settings, database or test
+	Event   string    `json:"event"` // run, containers, stalled, late, alarm, address, settings, database or test
 	Install string    `json:"install"`
 	Time    time.Time `json:"time"`
 	Plan    string    `json:"plan,omitempty"`
@@ -80,6 +83,12 @@ func utc(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
 func (a alert) email() (subject, text string) {
 	subject, text = "Rusticle: test alert", a.Title+"\n\n"+a.Text+"\n\n"
 	switch a.Event {
+	case containersEvent:
+		subject = "Rusticle: containers are still stopped"
+		if a.over {
+			subject = "Rusticle: containers no longer wait for Docker"
+		}
+		text += fmt.Sprintf("Plan: %s\nRun: %d\n", a.Plan, a.Run)
 	case "stalled":
 		subject = "Rusticle: a backup makes no progress"
 		if a.over {
@@ -573,7 +582,7 @@ func (s *store) dueAlerts() (runs []int64, err error) {
 // alerted says whether a channel already accepted the alert about this run, or one about the same problem
 // in the last days, if that went on since then. A failure or interruption is over once a backup has a new snapshot, and
 // warnings are over after a backup without any, and a drop in files after one that passed. Files that were not skipped
-// before and a drop that got larger are a new problem.
+// before, a drop that got larger and containers that had to start early are a new problem.
 // Alerts from after now don't count: the clock was wrong then.
 func (s *store) alerted(channel string, run, now int64) (bool, error) {
 	rows, err := s.Query(`SELECT earlier.id = latest.id OR latest.dropped = 0, earlier.files, earlier.size, latest.files, latest.size, earlier.output, latest.output FROM runs AS latest JOIN runs AS earlier USING (plan, result)
@@ -584,7 +593,7 @@ func (s *store) alerted(channel string, run, now int64) (bool, error) {
 				AND (good.result = 'succeeded' OR good.result = 'succeededWithWarnings' AND latest.result <> 'succeededWithWarnings'
 					OR latest.dropped = 1 AND `+passed+`))
 			AND iif(latest.result = 'failed', earlier.problem_title = latest.problem_title AND earlier.problem_text = latest.problem_text,
-				earlier.unread >= latest.unread AND NOT EXISTS (
+				earlier.unread >= latest.unread AND earlier.started_early >= latest.started_early AND NOT EXISTS (
 					SELECT path FROM unread_files WHERE run = latest.id EXCEPT SELECT path FROM unread_files WHERE run = earlier.id)))`,
 		run, channel, int64(repeatAfter.Seconds()), now)
 	if err != nil {

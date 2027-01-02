@@ -123,6 +123,7 @@ export function AlertSettings({ onSessionEnd }: { onSessionEnd: () => void }) {
           <MetaChip>Interrupted run</MetaChip>
           <MetaChip>Stalled run</MetaChip>
           <MetaChip>Late plan</MetaChip>
+          <MetaChip>Container restart failed</MetaChip>
           <MetaChip>AWS alarm off or address not confirmed</MetaChip>
           <MetaChip>Settings copy not saved</MetaChip>
           <MetaChip>Database not writable</MetaChip>

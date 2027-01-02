@@ -298,6 +298,20 @@ func TestContainerStopsOthersThroughTheProxyFromTheGuide(t *testing.T) {
 	if got := strings.Join(order, " "); got != "-torrent -vpn -db" {
 		t.Errorf("stopped in the order %s", got)
 	}
+
+	release = c.l.hold(t)
+	defer release()
+	run2 := i.startRun(t, 1)
+	waitFor(t, "rustic to start again", func() bool { return c.backups(t) == 2 })
+	docker(t, "kill", "--signal", "KILL", c.id)
+	if got := state(); got != "falsefalsefalsetrue" {
+		t.Errorf("running after the crash = %s, want only the last", got)
+	}
+	i = c.start(t)
+	waitFor(t, "all containers to run", func() bool { return state() == "truetruetruetrue" })
+	if r := i.run(t, run2); r.Result != "interrupted" {
+		t.Errorf("run that was cut off = %+v", r)
+	}
 	// It has the network of the new start, and not the one that is gone.
 	if networks := docker(t, "exec", id+"-torrent", "ip", "-o", "address"); !strings.Contains(networks, "eth0") {
 		t.Errorf("networks of the dependent = %s", networks)
