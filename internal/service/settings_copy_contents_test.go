@@ -19,6 +19,7 @@ var copiedColumns = map[string]string{
 	"plans.schedule_time":  "'05:55'",
 	"plans.enabled":        "0",
 	"plans.run_late":       "1",
+	"plans.stop_hours":     "33",
 	"plan_containers.name": "'other'",
 	"upload_limit.mbit":    "55",
 	"docker.endpoint":      "'tcp://other:2375'",

@@ -2,6 +2,7 @@ import { Button, FolderPicker, Select, Switch, TextField } from './controls'
 import { Part } from './data'
 import { Banner } from './feedback'
 import { count, sentence } from './format'
+import { maxStopHours } from './plan-data'
 import { useContainers, usePlans, useTestDocker } from './queries'
 import { NoAnswer } from './sign-in'
 
@@ -109,6 +110,9 @@ export function StopContainers({
   onChange,
   runLate,
   onRunLate,
+  stopHours,
+  onStopHours,
+  hoursError,
   error,
 }: {
   id: string
@@ -116,6 +120,9 @@ export function StopContainers({
   onChange: (chosen?: string[]) => void
   runLate: boolean
   onRunLate: (late: boolean) => void
+  stopHours: string
+  onStopHours: (hours: string) => void
+  hoursError?: string
   error?: string
 }) {
   const { data, isError, isFetching, refetch } = useContainers()
@@ -196,10 +203,21 @@ export function StopContainers({
           {data?.on && !data.problem && !choices.length && (
             <p class="text-muted">Docker has no containers besides Rusticle.</p>
           )}
+          <div class="max-w-[260px]">
+            <TextField
+              label="Longest time stopped"
+              id="plan-stop-hours"
+              unit="hours"
+              autoComplete="off"
+              hint={`Containers restart when this runs out and the backup carries on, ending as succeeded with warnings. A first upload can take days. At most ${maxStopHours} hours.`}
+              value={stopHours}
+              onInput={onStopHours}
+              error={hoursError}
+            />
+          </div>
           <p class="max-w-[600px] text-muted">
-            Dependents are stopped first and restarted in reverse. Containers stay stopped for the whole backup, and a
-            first upload can take days. They restart as soon as it ends, even if it fails. If Rusticle is killed
-            meanwhile, start them yourself. Rusticle and containers that share its network are not listed.
+            Dependents are stopped first and restarted in reverse. Containers restart as soon as the backup ends, even
+            if it fails or Rusticle crashes. Rusticle and containers that share its network are not listed.
           </p>
           <div class="max-w-[420px]">
             <Select

@@ -17,6 +17,7 @@ const (
 	// failingFor is how long uploads count as failing after a try that failed. rustic makes the next one within
 	// about a minute, unless it has nothing to upload for now, such as while it looks at unchanged files.
 	failingFor = 30 * time.Minute
+	savePause  = 10 * time.Second // between tries to save what became of a run
 )
 
 // activeRun is the backup that runs in this process.

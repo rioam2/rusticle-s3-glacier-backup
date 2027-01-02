@@ -46,12 +46,16 @@ type run struct {
 	DropConfirmedAt *int64
 	// Only when one run is read.
 	UnreadFiles []struct{ Path, Reason string }
-	Containers  []struct {
-		Name, Problem string
-		StoppedAt     int64
-		StartedAt     *int64
-	}
+	Containers  []stoppedContainer
 }
+
+type stoppedContainer struct {
+	Name, Problem string
+	StoppedAt     int64
+	StartedAt     *int64
+}
+
+func (c stoppedContainer) down() bool { return c.StartedAt == nil && c.Problem == "" }
 
 // local is a hot and cold repository in local folders, which stand in for the buckets.
 type local struct{ dir string }

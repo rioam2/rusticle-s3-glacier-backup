@@ -42,6 +42,7 @@ type planSettings struct {
 	Enabled    bool     `json:"enabled"`
 	Containers list     `json:"containers"` // the names of those that stop during its backups
 	RunLate    bool     `json:"runLate"`    // whether it starts late if another backup runs at its time. Without containers, it always does
+	StopHours  int      `json:"stopHours"`  // how long the containers may stay stopped
 }
 
 // planContainers reads plan_containers for the plan of a query.
@@ -53,16 +54,16 @@ const stopsContainers = "EXISTS (SELECT * FROM plan_containers WHERE plan = plan
 // skipsLate says whether the plan of a query doesn't start late.
 const skipsLate = "(" + stopsContainers + " AND NOT run_late)"
 
-const planSettingsColumns = runSettingsColumns + ", schedule_day, schedule_time, enabled, run_late"
+const planSettingsColumns = runSettingsColumns + ", schedule_day, schedule_time, enabled, run_late, stop_hours"
 
 func (p *planSettings) columns() []any {
-	return append(p.runSettings.columns(), &p.Schedule.Day, &p.Schedule.Time, &p.Enabled, &p.RunLate)
+	return append(p.runSettings.columns(), &p.Schedule.Day, &p.Schedule.Time, &p.Enabled, &p.RunLate, &p.StopHours)
 }
 
 // changed applies a request to the settings of a plan, or to the defaults without one. What the
 // request leaves out keeps its value.
 func changed(old *plan, request json.RawMessage) (planSettings, error) {
-	p := planSettings{Schedule: nightly, Enabled: true, Containers: list{}}
+	p := planSettings{Schedule: nightly, Enabled: true, Containers: list{}, StopHours: defaultStopHours}
 	if old != nil {
 		p = old.planSettings
 		p.Folders, p.Exclusions, p.Containers = slices.Clone(p.Folders), slices.Clone(p.Exclusions), slices.Clone(p.Containers) // reading JSON writes into them
@@ -342,6 +343,9 @@ func (s *Service) checkPlan(p planSettings, old *plan, classes []string, docker 
 			refused.Errors["containers"] = "Docker access is off. Add a Docker endpoint in Settings to choose containers."
 		}
 	}
+	if p.StopHours < 1 || p.StopHours > maxStopHours {
+		refused.Errors["stopHours"] = fmt.Sprintf("Enter a whole number of hours from 1 to %d.", maxStopHours)
+	}
 	if problem := p.Schedule.problem(); problem != "" {
 		refused.Errors["schedule"] = problem
 	}
@@ -507,10 +511,10 @@ func (s *store) savePlan(id int64, request json.RawMessage, now time.Time) (save
 	}
 	if id == 0 {
 		// Random, so that a plan never picks up the snapshots of an earlier install.
-		err = tx.QueryRow("INSERT INTO plans (label, saved_at, scheduled_at, "+planSettingsColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+		err = tx.QueryRow("INSERT INTO plans (label, saved_at, scheduled_at, "+planSettingsColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
 			append([]any{"plan-" + rand.Text(), at, scheduled}, settings.columns()...)...).Scan(&saved)
 	} else {
-		_, err = tx.Exec("UPDATE plans SET ("+planSettingsColumns+", saved_at, scheduled_at) = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE id = ?", append(settings.columns(), at, scheduled, id)...)
+		_, err = tx.Exec("UPDATE plans SET ("+planSettingsColumns+", saved_at, scheduled_at) = (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) WHERE id = ?", append(settings.columns(), at, scheduled, id)...)
 	}
 	if err != nil {
 		return 0, "", "", err

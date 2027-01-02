@@ -62,6 +62,8 @@ type Service struct {
 	scanning      chan struct{} // holds one scan of folder sizes
 	alertDue      chan struct{} // says that an alert was added to the database
 	settingsDue   chan struct{} // says that the settings copy may have to be saved
+	released      chan struct{} // closed once no containers wait to be started again from before this start, or for too long
+	release       func()
 	ln            net.Listener
 	http          *http.Server
 
@@ -69,9 +71,10 @@ type Service struct {
 	runsContext context.Context
 	stopRuns    context.CancelFunc
 
-	mu        sync.Mutex
-	problem   string // the last one that was logged
-	recovered bool   // whether the run that was cut off by the last stop is marked as interrupted
+	mu          sync.Mutex
+	problem     string // the last one that was logged
+	startedLeft bool   // whether the containers that the last stop left down are being dealt with
+	recovered   bool   // whether the run that was cut off by the last stop is marked as interrupted
 
 	watch             sync.Mutex // guards the rest, see watch.go. Taken after mu if both are needed
 	active            *activeRun
@@ -81,6 +84,7 @@ type Service struct {
 	repeatUnwritable  time.Duration // how long after that alert there may be another
 	lastWebhook       []byte        // sealed
 	lastConnection    *connection
+	waiting           *concern // about containers that are down because Docker doesn't answer, or nil
 }
 
 // Start returns once the service accepts requests.
@@ -118,7 +122,9 @@ func Start(ctx context.Context, o Options) (*Service, error) {
 		scanning:    make(chan struct{}, 1),
 		alertDue:    make(chan struct{}, 1),
 		settingsDue: make(chan struct{}, 1),
+		released:    make(chan struct{}),
 	}
+	s.release = sync.OnceFunc(func() { close(s.released) })
 	if s.db, err = openStore(o.ConfigDir); err != nil {
 		return nil, err
 	}

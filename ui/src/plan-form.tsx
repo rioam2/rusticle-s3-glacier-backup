@@ -9,6 +9,7 @@ import {
   beforeFirstUpload,
   classFacts,
   classOf,
+  maxStopHours,
   type ApiClass,
   type Plan,
   type PlanSettings,
@@ -65,6 +66,12 @@ function Form({
   /** Undefined if it stops none. */
   const [containers, setContainers] = useState(plan?.containers.length ? plan.containers : undefined)
   const [runLate, setRunLate] = useState(plan?.runLate ?? false)
+  const [stopHours, setStopHours] = useState(String(plan?.stopHours ?? 2))
+  const hours = Number(stopHours)
+  const hoursError =
+    Number.isInteger(hours) && hours >= 1 && hours <= maxStopHours
+      ? undefined
+      : `Enter a whole number of hours from 1 to ${maxStopHours}.`
   const measured = !plan || beforeFirstUpload(plan)
   const { data: firstUpload, isError: notMeasured } = useSourceSize(measured ? chosen : [])
   const [helpOpen, setHelpOpen] = useState(false)
@@ -76,6 +83,7 @@ function Form({
     schedule,
     containers: containers ?? [],
     runLate,
+    stopHours: containers && hours,
   }
 
   const save = useSavePlan(settings, onSessionEnd, plan?.id)
@@ -107,6 +115,7 @@ function Form({
     !storageClass && 'choose a storage class',
     !schedule.time && 'enter a time',
     containers?.length === 0 && 'choose a container to stop',
+    containers && hoursError && 'correct the longest time stopped',
   ].filter((t) => typeof t === 'string')
   const unchanged =
     plan &&
@@ -117,7 +126,8 @@ function Form({
     chosen.length === plan.folders.length &&
     chosen.every((f) => plan.folders.includes(f)) &&
     (containers ?? []).toSorted().join() === plan.containers.toSorted().join() &&
-    runLate === plan.runLate
+    runLate === plan.runLate &&
+    (!containers || hours === plan.stopHours)
   const reason = todo.length
     ? `${list(todo).replace(/^./, (c) => c.toUpperCase())} to continue.`
     : unchanged
@@ -149,6 +159,7 @@ function Form({
     ['storageClass', 'plan-class'],
     ['schedule', 'plan-time'],
     ['containers', 'plan-containers'],
+    ['stopHours', 'plan-stop-hours'],
   ]
   const refused = fields.flatMap(([field, fieldId]) => (errors[field] ? [{ fieldId, message: errors[field] }] : []))
   const submit = (run: boolean) => save.mutate(run)
@@ -324,6 +335,9 @@ function Form({
             onChange={setContainers}
             runLate={runLate}
             onRunLate={setRunLate}
+            stopHours={stopHours}
+            onStopHours={setStopHours}
+            hoursError={hoursError ?? errors.stopHours}
             error={errors.containers}
           />
         </Section>

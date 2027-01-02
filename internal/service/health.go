@@ -74,6 +74,7 @@ type concern struct {
 	event  string // as in an alert
 	plan   int64  // 0 if it is about the whole install
 	name   string // the plan's
+	run    int64  // the run that caused it, or 0
 	silent bool   // it sends no alert, or not yet
 }
 
@@ -88,6 +89,13 @@ func (s *Service) concerns() (all []concern, err error) {
 		if p.Drop != nil {
 			all = append(all, concern{event: "run", plan: p.ID, name: p.Name, silent: true, attentionItem: attentionItem{p.Name + ": a large drop in files",
 				"Retention removes none of the plan's snapshots until you confirm the drop or a later backup has the files. " + storedSafe + " Open the plan to see it, and check that every disk is mounted."}})
+		}
+		down, err := s.containersConcern(p)
+		if err != nil {
+			return nil, err
+		}
+		if down != nil {
+			all = append(all, *down)
 		}
 		latest, err := s.db.runs("plan = ? AND result <> 'cancelled' ORDER BY id DESC LIMIT 1", p.ID)
 		if err != nil {
@@ -246,15 +254,17 @@ func (s *Service) tellConcerns() error {
 		if c.silent || waits || accepted["email"] && (accepted["webhook"] || webhook == nil) {
 			continue
 		}
-		s.notify(alert{Event: c.event, Plan: c.name, plan: c.plan, Title: c.Title, Text: c.Text}, accepted)
+		s.notify(alert{Event: c.event, Plan: c.name, plan: c.plan, Run: c.run, Title: c.Title, Text: c.Text}, accepted)
 	}
 	for _, n := range s.notices {
-		if n.lasting() && !n.over && !open(n.Event, n.plan) {
+		// Nobody knows when the user has started a container.
+		if n.lasting() && !n.over && n.Event != containersEvent && !open(n.Event, n.plan) {
 			s.over(n.Event, n.plan, "No longer a problem: "+n.Title, fmt.Sprintf("This is over since %s. %s", utc(s.now()), storedSafe))
 		}
 	}
 	for t := range known {
-		if !open(t.event, t.plan) {
+		// What is known about containers may still have to be saved. saveStops forgets who was told.
+		if t.event != containersEvent && !open(t.event, t.plan) {
 			if _, err := s.db.Exec("DELETE FROM told WHERE event = ? AND plan = ?", t.event, t.plan); err != nil {
 				return err
 			}

@@ -14,7 +14,11 @@ export type PlanSettings = RunSettings & {
   containers: string[]
   /** Whether it starts late if another backup runs at its time. Without containers, it always does. */
   runLate: boolean
+  /** How long the containers may stay stopped. */
+  stopHours: number
 }
+/** As in the service. */
+export const maxStopHours = 168
 /** One backup. Times are in Unix seconds. */
 export type Run = {
   id: number

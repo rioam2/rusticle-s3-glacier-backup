@@ -521,6 +521,12 @@ func TestEveryUnhealthyConditionShowsAndAlerts(t *testing.T) {
 			time.Sleep(1500 * time.Millisecond)
 			x.advance(t, x.c, time.Hour+time.Minute)
 		}, "stalled", "A: the backup makes no progress", "stalled"},
+		{"container that doesn't start again", func(t *testing.T, x *install) {
+			d := startDocker(t, running("db"))
+			d.answers["start db"] = 500
+			x.stops(t, d, 1, "db")
+			backUp("work")(t, x)
+		}, "healthy", "A: the container db did not start again", "containers"},
 		{"late plan", func(t *testing.T, x *install) {
 			x.startRun(t, 1)
 			x.finish(t, 2)
