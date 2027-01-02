@@ -20,15 +20,15 @@ var sampleCopy = settingsCopy{
 	Save:    "SAMPLESAVE",
 	SavedAt: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC),
 	Settings: copiedSettings{
-		Host: "rusticle", TimeZone: "Europe/Berlin", UploadLimit: new(int64(40)),
+		Host: "rusticle", TimeZone: "Europe/Berlin", UploadLimit: new(int64(40)), Docker: "tcp://socket-proxy:2375",
 		Plans: []copiedPlan{
 			{Label: "plan-ONE", planSettings: planSettings{
 				runSettings: runSettings{Name: "Photos", Folders: list{"/source/photos", "/source/scans"}, Exclusions: list{"*.tmp"}, StorageClass: "DEEP_ARCHIVE"},
-				Schedule:    schedule{Day: new(3), Time: "04:30"}, Enabled: true,
+				Schedule:    schedule{Day: new(3), Time: "04:30"}, Enabled: true, Containers: list{"app", "database"}, RunLate: true,
 			}, Drop: &copiedDrop{Snapshot: "abc", Reference: "def"}},
 			{Label: "plan-TWO", planSettings: planSettings{
 				runSettings: runSettings{Name: "Documents", Folders: list{"/source/documents"}, Exclusions: list{}, StorageClass: "GLACIER_IR"},
-				Schedule:    nightly,
+				Schedule:    nightly, Containers: list{},
 			}},
 		},
 	},

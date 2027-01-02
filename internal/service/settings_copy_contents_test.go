@@ -10,35 +10,41 @@ import (
 
 // copiedColumns are in the settings copy, each with another value than in the test's database.
 var copiedColumns = map[string]string{
-	"plans.label":         "'plan-other'",
-	"plans.name":          "'Other'",
-	"plans.folders":       `'["/source/other"]'`,
-	"plans.exclusions":    `'["*.other"]'`,
-	"plans.storage_class": "'GLACIER'",
-	"plans.schedule_day":  "5",
-	"plans.schedule_time": "'05:55'",
-	"plans.enabled":       "0",
-	"upload_limit.mbit":   "55",
+	"plans.label":          "'plan-other'",
+	"plans.name":           "'Other'",
+	"plans.folders":        `'["/source/other"]'`,
+	"plans.exclusions":     `'["*.other"]'`,
+	"plans.storage_class":  "'GLACIER'",
+	"plans.schedule_day":   "5",
+	"plans.schedule_time":  "'05:55'",
+	"plans.enabled":        "0",
+	"plans.run_late":       "1",
+	"plan_containers.name": "'other'",
+	"upload_limit.mbit":    "55",
+	"docker.endpoint":      "'tcp://other:2375'",
 }
 
 // leftOut is not in the settings copy, and why. A table stands for all of its columns.
 var leftOut = map[string]string{
-	"plans.id":           "only this database uses it; the label is what snapshots carry",
-	"plans.saved_at":     "what happened here, not a setting",
-	"plans.scheduled_at": "what happened here, not a setting",
-	"upload_limit.id":    "always 1",
-	"admin":              "the admin password",
-	"secrets":            "the repository password, the backup key and the webhook's address",
-	"connection":         "recovery needs the settings block to find the copy, so the recovery kit has it",
-	"limits":             "read from AWS",
-	"limit_values":       "read from AWS",
-	"recovery_kit":       "about this install's setup",
-	"runs":               "run history. TestAnUnconfirmedDropIsInTheCopy covers the one thing that plans need from it",
-	"unread_files":       "run history",
-	"queue":              "what happens here now",
-	"alert_deliveries":   "about alerts that were sent",
-	"told":               "about alerts that were sent",
-	"settings_copy":      "about the copy itself",
+	"plans.id":             "only this database uses it; the label is what snapshots carry",
+	"plans.saved_at":       "what happened here, not a setting",
+	"plans.scheduled_at":   "what happened here, not a setting",
+	"plan_containers.plan": "the copy has the names in their plan",
+	"upload_limit.id":      "always 1",
+	"docker.id":            "always 1",
+	"admin":                "the admin password",
+	"secrets":              "the repository password, the backup key and the webhook's address",
+	"connection":           "recovery needs the settings block to find the copy, so the recovery kit has it",
+	"limits":               "read from AWS",
+	"limit_values":         "read from AWS",
+	"recovery_kit":         "about this install's setup",
+	"runs":                 "run history. TestAnUnconfirmedDropIsInTheCopy covers the one thing that plans need from it",
+	"unread_files":         "run history",
+	"stopped_containers":   "run history",
+	"queue":                "what happens here now",
+	"alert_deliveries":     "about alerts that were sent",
+	"told":                 "about alerts that were sent",
+	"settings_copy":        "about the copy itself",
 }
 
 // If this fails for a new column: add it to copiedSettings and copiedColumns if recovery needs it to go on, and
@@ -86,7 +92,7 @@ func TestEachCopiedColumnChangesTheCopy(t *testing.T) {
 		if _, err := db.Exec("UPDATE " + table + " SET " + column + " = " + value); err != nil {
 			t.Fatal(err)
 		}
-		if after := copied(t, db); after == before || !strings.Contains(after, strings.Trim(value, "'")) && value != "0" {
+		if after := copied(t, db); after == before || !strings.Contains(after, strings.Trim(value, "'")) && value != "0" && value != "1" {
 			t.Errorf("%s is not in the copy: %s", name, after)
 		}
 	}
@@ -128,7 +134,8 @@ func settingsDatabase(t *testing.T) *store {
 	}
 	t.Cleanup(func() { db.Close() })
 	if _, err := db.Exec(`INSERT INTO plans (id, label, name, folders, exclusions, storage_class, schedule_day, schedule_time)
-		VALUES (1, 'plan-x', 'Photos', '["/source/photos"]', '["*.tmp"]', 'DEEP_ARCHIVE', 3, '04:30'); INSERT INTO upload_limit VALUES (1, 40)`); err != nil {
+		VALUES (1, 'plan-x', 'Photos', '["/source/photos"]', '["*.tmp"]', 'DEEP_ARCHIVE', 3, '04:30'); INSERT INTO upload_limit VALUES (1, 40);
+		INSERT INTO docker VALUES (1, 'tcp://socket-proxy:2375'); INSERT INTO plan_containers VALUES (1, 'database')`); err != nil {
 		t.Fatal(err)
 	}
 	return db

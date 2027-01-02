@@ -98,7 +98,7 @@ To download it again, open Settings and enter the admin password.
 
 Rusticle saves a copy of your plans and settings to the settings bucket on AWS after every change, so that they aren't lost with the NAS. The overview shows when the last good copy was saved, and warns when it is behind. **This version can't set itself up from the copy yet.** A later one will, with the recovery kit.
 
-- **It holds** each plan with its folders, exclusions, schedule and storage class, the upload limit, the time zone, and whether a [large drop in files](#when-files-go-missing) is still unconfirmed.
+- **It holds** each plan with its folders, exclusions, schedule, storage class, containers to stop and what happens at a late start, the upload limit, the Docker endpoint, the time zone, and whether a [large drop in files](#when-files-go-missing) is still unconfirmed.
 - **It never holds** the repository password, AWS keys, the webhook's address, the admin password or run history.
 - **It is encrypted** with a key made from the repository password, so the recovery kit is enough to read it. Someone with only the backup key can replace it, but can't read or forge it.
 - **A save that fails blocks nothing.** Backups go on, and Rusticle tries again after 1, 5 and 15 minutes, and then every hour. If that doesn't help within an hour, you get an alert.

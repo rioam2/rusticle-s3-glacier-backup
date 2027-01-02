@@ -265,9 +265,12 @@ func (s *store) copiedSettings(zone *time.Location) (c copiedSettings, err error
 	if limit > 0 {
 		c.UploadLimit = &limit
 	}
+	if c.Docker, err = s.dockerEndpoint(); err != nil {
+		return c, err
+	}
 	const drop = "(SELECT iif(" + passed + ", NULL, snapshot) FROM runs WHERE plan = plans.id AND snapshot IS NOT NULL ORDER BY id DESC LIMIT 1)"
 	const reference = "(SELECT snapshot FROM runs WHERE plan = plans.id AND " + passed + " ORDER BY id DESC LIMIT 1)"
-	rows, err := s.Query("SELECT label, " + drop + ", coalesce(" + reference + ", ''), " + planSettingsColumns + " FROM plans ORDER BY id")
+	rows, err := s.Query("SELECT label, " + drop + ", coalesce(" + reference + ", ''), " + planContainers + ", " + planSettingsColumns + " FROM plans ORDER BY id")
 	if err != nil {
 		return c, err
 	}
@@ -276,7 +279,7 @@ func (s *store) copiedSettings(zone *time.Location) (c copiedSettings, err error
 		var p copiedPlan
 		var dropped sql.NullString
 		var reference string
-		if err := rows.Scan(append([]any{&p.Label, &dropped, &reference}, p.columns()...)...); err != nil {
+		if err := rows.Scan(append([]any{&p.Label, &dropped, &reference, &p.Containers}, p.columns()...)...); err != nil {
 			return c, err
 		}
 		if dropped.Valid {

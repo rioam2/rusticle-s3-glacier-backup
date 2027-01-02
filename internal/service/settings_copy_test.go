@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ type copied struct {
 	Settings struct {
 		SnapshotHost, TimeZone string
 		UploadLimitMbit        *int64
+		DockerEndpoint         string
 		Plans                  []struct {
 			Label string
 			plan
@@ -99,6 +101,10 @@ func TestEveryChangeOfPlansAndSettingsIsSaved(t *testing.T) {
 		{"a schedule", "PUT", "/api/plans/1", map[string]any{"schedule": schedule{new(3), "04:30"}}, func(c copied) bool { return c.Settings.Plans[0].Schedule.Day != nil }},
 		{"a disabled plan", "PUT", "/api/plans/2", map[string]any{"enabled": false}, func(c copied) bool { return !*c.Settings.Plans[1].Enabled }},
 		{"an upload limit", "PUT", "/api/upload-limit", map[string]any{"mbit": 40}, func(c copied) bool { return c.Settings.UploadLimitMbit != nil && *c.Settings.UploadLimitMbit == 40 }},
+		{"a Docker endpoint", "PUT", "/api/docker", map[string]any{"endpoint": "tcp://socket-proxy:2375"}, func(c copied) bool { return c.Settings.DockerEndpoint == "tcp://socket-proxy:2375" }},
+		{"containers", "PUT", "/api/plans/1", map[string]any{"containers": []string{"database", "app"}}, func(c copied) bool { return slices.Equal(c.Settings.Plans[0].Containers, []string{"app", "database"}) }},
+		{"a late start", "PUT", "/api/plans/1", map[string]any{"runLate": true}, func(c copied) bool { return c.Settings.Plans[0].RunLate }},
+		{"no Docker endpoint", "PUT", "/api/docker", map[string]any{"endpoint": nil}, func(c copied) bool { return c.Settings.DockerEndpoint == "" }},
 		{"no upload limit", "PUT", "/api/upload-limit", map[string]any{"mbit": nil}, func(c copied) bool { return c.Settings.UploadLimitMbit == nil }},
 	} {
 		c.Advance(time.Second)

@@ -40,6 +40,7 @@ type copiedSettings struct {
 	Host        string       `json:"snapshotHost"`
 	TimeZone    string       `json:"timeZone"`
 	UploadLimit *int64       `json:"uploadLimitMbit"` // nil if uploads are not limited
+	Docker      string       `json:"dockerEndpoint"`  // empty if Rusticle has no access to Docker
 	Plans       []copiedPlan `json:"plans"`
 }
 
