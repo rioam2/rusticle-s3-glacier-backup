@@ -82,7 +82,6 @@ Design these before starting their tickets:
 
 - Recovery during setup (#35)
 - The checklist for resuming recovered plans (#36)
-- Settings copy status and problems (#22). A simple proposal is built from the shared components, for the owner to review
 - Another install took over, or a copied config folder was found (#23)
 
 ## Open questions
@@ -93,6 +92,7 @@ The boards add these, and the spec doesn't cover them. The owner decides before 
 |---|---|---|
 | ~~Does the connection test write a test object?~~ **Decided 2026-12-22: no, never.** In a locked bucket it couldn't be removed until its lock ends. The test makes only harmless requests, and says that a missing write permission may only show at the first backup | B-1, B-1b, B-1p, DS-4 | #13 |
 | ~~Can a folder belong to only one plan?~~ **Decided 2026-12-26: yes, only one.** A folder inside or around another plan's folder counts as the same folder, because its files would be stored twice. The picker names the plan that has it | C-3, C-3b | #15 |
+| ~~How does the overview show the settings copy?~~ **Decided 2027-01-02: as built, without a board.** A section under Protection says when the last good copy was saved. "Up to date" is blue, because green is only for success and current data. Problems show in the banner and under the bell, like all others | None | #22 |
 | Is the restore key refused on phones? The backup key can be entered there during setup | D-1p, D-5b | #30 |
 | Does a finished restore check every file against the snapshot, as the page claims? | D-1p, D-6b | #30 |
 | Are these in scope: the cost of each plan in every class, the dates when billed size drops, and the unusual growth notice? | E-1, E-1b | #45 |
