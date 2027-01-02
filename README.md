@@ -98,7 +98,7 @@ To download it again, open Settings and enter the admin password.
 
 Rusticle saves a copy of your plans and settings to the settings bucket on AWS after every change, so that they aren't lost with the NAS. The overview shows when the last good copy was saved, and warns when it is behind. **This version can't set itself up from the copy yet.** A later one will, with the recovery kit.
 
-- **It holds** each plan with its folders, exclusions, schedule, storage class, containers to stop and what happens at a late start, the upload limit, the Docker endpoint, the time zone, and whether a [large drop in files](#when-files-go-missing) is still unconfirmed.
+- **It holds** each plan with its folders, exclusions, schedule, storage class, containers to stop, their time limit and what happens at a late start, the upload limit, the Docker endpoint, the time zone, and whether a [large drop in files](#when-files-go-missing) is still unconfirmed.
 - **It never holds** the repository password, AWS keys, the webhook's address, the admin password or run history.
 - **It is encrypted** with a key made from the repository password, so the recovery kit is enough to read it. Someone with only the backup key can replace it, but can't read or forge it.
 - **A save that fails blocks nothing.** Backups go on, and Rusticle tries again after 1, 5 and 15 minutes, and then every hour. If that doesn't help within an hour, you get an alert.
@@ -113,7 +113,7 @@ Rusticle saves a copy of your plans and settings to the settings bucket on AWS a
 
 ### Stop containers during a backup
 
-Databases should not write while they are copied. If you give Rusticle access to Docker, a plan can stop containers for its backup and start them again in the right order. This is off by default. Use a restricted socket proxy and not the raw Docker socket, which would give Rusticle control over the whole NAS. [Stop containers during a backup](docs/guides/stop-containers.md) has the proxy's configuration and what to expect.
+Databases should not write while they are copied. If you give Rusticle access to Docker, a plan can stop containers for its backup and start them again in the right order, after 2 hours at the latest unless you change that. If Rusticle crashes meanwhile, it starts them when it starts again. This is off by default. Use a restricted socket proxy and not the raw Docker socket, which would give Rusticle control over the whole NAS. [Stop containers during a backup](docs/guides/stop-containers.md) has the proxy's configuration and what to expect.
 
 ### When a backup doesn't finish
 
@@ -121,7 +121,7 @@ Databases should not write while they are copied. If you give Rusticle access to
 - **Plans that [stop containers](docs/guides/stop-containers.md) are never retried or made up for**, so that nothing goes down in the daytime. They wait for their next time, also if another backup is running at theirs, unless you let them run late.
 - **Backups that were missed or cut off while Rusticle was stopped** are made up for when it starts, once for each plan. You get an alert about one that was cut off.
 - **A backup that makes no progress for an hour is stalled:** it reads and sends nothing, or none of its uploads arrives. You get an alert, and Rusticle doesn't stop it. Cancel it if it doesn't go on, because other backups wait behind it.
-- **If Rusticle can't write to its database**, for example because the disk is full, it starts no backup, reports itself unhealthy and sends an alert. Once it can write again, it goes on by itself.
+- **If Rusticle can't write to its database**, for example because the disk is full, it starts no backup, reports itself unhealthy and sends an alert. Containers that a running backup has stopped start again at once. Once it can write again, it goes on by itself.
 
 ### When files go missing
 
@@ -148,10 +148,11 @@ The overview shows for each plan whether it is protected, and names every plan t
 
 ### Alerts from Rusticle
 
-Rusticle sends an alert when a backup fails, ends with warnings, is cut off or stalls, when a plan is [late](#when-a-plan-is-late), when the [missed-backup alarm on AWS](#alerts-from-aws) can't reach you, when the [settings copy](#the-settings-copy) can't be saved, and when it can't write to its database. Alerts go to the same AWS email as [those from AWS](#alerts-from-aws), and to a webhook if you enter one under Settings, Alerts. Send a test alert there before you need one. It says whether AWS and the webhook accepted it, which doesn't prove that it arrived.
+Rusticle sends an alert when a backup fails, ends with warnings, is cut off or stalls, when a container that a backup stopped [doesn't start again](docs/guides/stop-containers.md#what-to-expect), when a plan is [late](#when-a-plan-is-late), when the [missed-backup alarm on AWS](#alerts-from-aws) can't reach you, when the [settings copy](#the-settings-copy) can't be saved, and when it can't write to its database. Alerts go to the same AWS email as [those from AWS](#alerts-from-aws), and to a webhook if you enter one under Settings, Alerts. Send a test alert there before you need one. It says whether AWS and the webhook accepted it, which doesn't prove that it arrived.
 
-- **An alert about the same problem of the same plan is sent again after 3 days at the earliest.** Another error, a file that wasn't skipped before, or a drop in files that got larger is a new problem and is sent at once. So is a failure after a backup that worked, and warnings after a backup without any.
+- **An alert about the same problem of the same plan is sent again after 3 days at the earliest.** Another error, a file that wasn't skipped before, a drop in files that got larger, or containers that had to start before the backup ended is a new problem and is sent at once. So is a failure after a backup that worked, and warnings after a backup without any.
 - **An alert about a late plan, the alarm on AWS or the settings copy is sent only once,** and again only if the problem comes back after it was over.
+- **An alert about containers that didn't start again is sent after each backup that leaves some stopped.**
 - An alert that isn't accepted is sent again after 1, 5 and 15 minutes, and then every hour for 3 days. If a backup goes on or the database can be written again before that, the alert says that the problem is over. Until an alert is accepted, the failure shows under the bell and in the settings. Backups never wait for alerts.
 - Alerts name the install by the container's host name, which is `hostname` in [compose.yaml](compose.yaml).
 - Besides AWS, Rusticle contacts only the webhook and, if you supply one, the Docker endpoint. It sends no telemetry.
@@ -176,6 +177,7 @@ The webhook gets a `POST` request with this JSON body, and accepts it by answeri
 | `event` | Sent when | Fields |
 |---|---|---|
 | `run` | A backup went wrong | All. `result` is `failed`, `succeededWithWarnings` or `interrupted` |
+| `containers` | Containers that a backup stopped didn't start again, or Docker hasn't answered for 5 minutes | No `result` |
 | `stalled` | A backup makes no progress | No `result` |
 | `late` | No backup of a plan has succeeded for too long | No `run` or `result` |
 | `alarm` | The missed-backup alarm on AWS is off | No `plan`, `run` or `result` |
@@ -361,7 +363,7 @@ RUSTICLE_IMAGE=rusticle go test -tags container -count=1 -v .
 RUSTICLE_IMAGE=rusticle go test -tags container -count=1 -v -run TestContainer ./internal/service
 ```
 
-They check health, setup, sign-in, capabilities, idle memory (under 50 MB) and that an idle service writes nothing to disk. The second command covers a full disk, a service that is killed, and stopping real containers through the socket proxy from the [guide](docs/guides/stop-containers.md).
+They check health, setup, sign-in, capabilities, idle memory (under 50 MB) and that an idle service writes nothing to disk. The second command covers a full disk, a service that is killed, also while it has stopped containers, and stopping real containers through the socket proxy from the [guide](docs/guides/stop-containers.md).
 
 To run the service without Docker, use the pinned rustic, because Rusticle depends on that version's output:
 
