@@ -192,6 +192,7 @@ func (s *Service) startNext(allowEmpty bool, add ...joining) (started *startedRu
 		s.noteDatabase(err)
 	}
 	if started != nil {
+		s.noteDatabase(nil) // an old problem would start the containers of this run early
 		ctx, cancel := context.WithCancel(s.runsContext)
 		s.setActive(&activeRun{id: started.ID, plan: started.Settings.Name, progressed: s.now(), uploading: ctx, cancel: cancel})
 		s.runs.Go(func() {
@@ -339,9 +340,12 @@ func (s *Service) makeBackup(uploading context.Context, r *startedRun) (backupRe
 		if problem, err := s.stopContainers(uploading, d, r.Containers); err != nil || problem != nil {
 			return backupResult{problem: problem}, err
 		}
-		watching, stop := context.WithCancel(uploading)
-		defer stop()
-		go s.limitStops(watching, stoppedAt, r.stopHours, start)
+		if slices.ContainsFunc(r.Containers, func(c stoppedContainer) bool { return c.stopped }) {
+			// Not uploading, because a cancelled rustic may hang in a read for long.
+			watching, stop := context.WithCancel(s.runsContext)
+			defer stop()
+			go s.limitStops(watching, stoppedAt, r.stopHours, start)
+		}
 	}
 	result, err := s.rustic.backup(s.runsContext, uploading, repo, r.label, r.Settings, r.first, func() { start("") })
 	start("") // in case rustic never ran. It also waits for one that is under way

@@ -634,3 +634,148 @@ func TestTheTimeLimitIsASettingOfThePlan(t *testing.T) {
 		}
 	}
 }
+
+func TestAContainerWhoseStartGetsNoAnswerDoesNotHoldUpTheOthers(t *testing.T) {
+	t.Parallel()
+	for silent, other := range map[string]string{"vpn": "db", "db": "vpn"} { // whichever goes first
+		t.Run(silent, func(t *testing.T) {
+			t.Parallel()
+			x, s, release := startsFail(t, wait)
+			x.d.set(func() { x.d.answers["start "+silent] = 503 })
+			if err := s.Close(); err != nil { // the next start has to start all of them
+				t.Fatal(err)
+			}
+			release()
+			x.d.set(func() {
+				for _, c := range x.d.containers {
+					c.State = "exited"
+				}
+			})
+			edit(t, x.o.ConfigDir+"/rusticle.db", "UPDATE stopped_containers SET started_at = NULL")
+			x.start(t)
+			waitFor(t, other+" to start", func() bool { return x.d.state(other) == "running" })
+			x.c.Advance(2 * time.Minute) // now no stop from before can go on
+			waitFor(t, "the run to know", func() bool {
+				return slices.ContainsFunc(x.run(t, 1).Containers, func(c stoppedContainer) bool { return c.Name == other && c.StartedAt != nil })
+			})
+			if got := x.d.state(silent); got != "exited" {
+				t.Errorf("%s is %s", silent, got)
+			}
+		})
+	}
+}
+
+// An alert about one that was refused doesn't tell anyone about those that wait for Docker.
+func TestWaitingForDockerSendsAnAlertAlthoughAnotherContainerWasRefused(t *testing.T) {
+	t.Parallel()
+	x, _, release := startsFail(t, wait)
+	x.d.set(func() { x.d.answers["start db"], x.d.answers["start vpn"] = 500, 503 })
+	release()
+	waitFor(t, "a first try", func() bool { return strings.Contains(strings.Join(x.d.called(), ", "), "start ") })
+	x.c.Advance(time.Minute + time.Second)
+	x.finish(t, 1)
+	x.advance(t, x.c, time.Minute)
+	waitFor(t, "the alert about db", func() bool { return len(x.hook.about("containers")) == 1 })
+	time.Sleep(200 * time.Millisecond) // until it is saved who was told
+	x.advance(t, x.c, 5*time.Minute)
+	waitFor(t, "the alert about the others", func() bool { return len(x.hook.about("containers")) == 2 })
+	if a := x.hook.about("containers")[1]; !strings.Contains(a.Title, "containers are still stopped") || !strings.Contains(a.Text, "torrent, vpn") {
+		t.Errorf("alert = %+v", a)
+	}
+	x.advance(t, x.c, time.Minute)
+	time.Sleep(1200 * time.Millisecond)
+	if a := x.hook.about("containers"); len(a) != 2 {
+		t.Errorf("alerts = %+v, want no more", a)
+	}
+}
+
+func TestTheTimeLimitIsOnlyForContainersThatWereStopped(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range map[string]func(d *standInDocker){
+		"stopped before": func(d *standInDocker) { d.containers[0].State = "exited" },
+		"stopped by something else just now": func(d *standInDocker) {
+			d.before = func(string) { d.set(func() { d.containers[0].State = "exited" }) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, d, hook := newClock(), startDocker(t, running("db")), startReceiver(t)
+			i, l := alerting(t, startStandIn(t), c, wait, "A")
+			i.setWebhook(t, hook.address)
+			i.stops(t, d, 1, "db")
+			d.set(func() { prepare(d) })
+			release := l.hold(t)
+			defer release()
+			i.startRun(t, 1)
+			waitFor(t, "rustic to start", func() bool { return strings.Contains(l.argumentsSoFar(), " backup ") })
+			c.Advance(3 * time.Hour)
+			time.Sleep(1500 * time.Millisecond) // more than one look
+			release()
+			if r := i.finish(t, 1); r.Result != "succeeded" {
+				t.Errorf("run = %+v %+v", r, r.Problem)
+			}
+			if a := hook.alerts(); len(a) != 0 {
+				t.Errorf("alerts = %+v", a)
+			}
+		})
+	}
+}
+
+// rustic can hang in a read that nothing ends, so a cancelled backup may still go on for long.
+func TestTheTimeLimitHoldsWhileACancelledBackupEnds(t *testing.T) {
+	t.Parallel()
+	x, _ := limited(t, "trap '' TERM\n"+wait, nil) // it is killed after 3 seconds
+	x.cancel(t, 1)
+	x.c.Advance(2 * time.Hour)
+	if r := x.finish(t, 1); r.Result != "cancelled" || x.d.state("db") != "running" {
+		t.Errorf("run = %+v, db is %s", r, x.d.state("db"))
+	}
+	if _, text := x.fullLog(t, 1); !strings.Contains(text, "WARN The containers start again while the backup goes on") {
+		t.Errorf("log = %s", text)
+	}
+}
+
+func TestAnOldProblemWithTheDatabaseDoesNotStartContainersEarly(t *testing.T) {
+	t.Parallel()
+	c, d := newClock(), startDocker(t, running("db"))
+	i, _, o, l := launchAlerting(t, startStandIn(t), c, wait, "A")
+	i.stops(t, d, 1, "db")
+	release := l.hold(t)
+	defer release()
+	unlock := lock(t, o)
+	if status := i.api(t, "POST", "/api/plans/1/runs", nil, nil); status < 500 {
+		t.Errorf("run = %d without a database", status)
+	}
+	unlock()
+	waitFor(t, "a run", func() bool { return i.api(t, "POST", "/api/plans/1/runs", nil, nil) < 300 }) // the first may still fail
+	waitFor(t, "rustic to start", func() bool { return strings.Contains(l.argumentsSoFar(), " backup ") })
+	time.Sleep(1500 * time.Millisecond) // more than one look
+	if db := d.state("db"); db != "exited" {
+		t.Errorf("db is %s during the backup", db)
+	}
+	release()
+	if r := i.finish(t, 1); r.Result != "succeeded" {
+		t.Errorf("run = %+v %+v", r, r.Problem)
+	}
+}
+
+// The version before this one left containers to the user after a crash.
+func TestAfterAnUpgradeOldCrashesStartNothing(t *testing.T) {
+	t.Parallel()
+	for result, state := range map[string]string{"interrupted": "exited", "running": "running"} { // killed long ago, or just before the upgrade
+		t.Run(result, func(t *testing.T) {
+			t.Parallel()
+			x := crashed(t, "")
+			edit(t, x.o.ConfigDir+"/rusticle.db", undoLimit+"PRAGMA user_version = 14; UPDATE runs SET result = '"+result+"'")
+			x.start(t)
+			x.c.Advance(2 * time.Minute)
+			r := x.settled(t)
+			if db, app := x.d.state("db"), x.d.state("app"); db != state || app != state {
+				t.Errorf("db is %s and app is %s, want %s", db, app, state)
+			}
+			if old := result == "interrupted"; (r.Containers[0].Problem != "") != old || strings.Contains(x.attention(t), "did not start again") != old {
+				t.Errorf("run = %+v, bell = %s", r, x.attention(t))
+			}
+		})
+	}
+}

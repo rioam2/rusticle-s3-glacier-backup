@@ -541,10 +541,13 @@ func (s *Service) keepStarting(r run, began time.Time, killed bool) {
 		}
 	}
 	for anyDown(r.Containers) {
-		after := s.now().Sub(began)
+		after, before := s.now().Sub(began), slices.Clone(r.Containers)
 		why := s.tryStarting(r.Containers, !killed || after >= stopsEnd)
 		if !anyDown(r.Containers) {
 			break
+		}
+		if !slices.Equal(before, r.Containers) {
+			s.saveStarts(r) // the others may take long. If this fails, the last save has all of them
 		}
 		if after >= dockerBoot {
 			s.noteWaiting(r, why)
@@ -587,7 +590,8 @@ func (s *Service) tryStarting(list []stoppedContainer, settled bool) (why string
 }
 
 // startContainers starts what was stopped, in reverse. It also goes on after the run was cancelled or while Rusticle
-// stops, because nobody else would start them before its next start. It gives up when Docker hasn't answered until then, and returns why.
+// stops, because nobody else would start them before its next start. Those about which Docker hasn't answered until then
+// stay on the list, without holding up the others, and it returns why.
 // Unless settled, one that runs may still be about to stop, so that and those that share its network stay on the list.
 func (s *Service) startContainers(d *docker, list []stoppedContainer, until time.Time, settled bool, say func(format string, args ...any)) (why string) {
 	for n := range slices.Backward(list) {
@@ -600,8 +604,9 @@ func (s *Service) startContainers(d *docker, list []stoppedContainer, until time
 		}
 		if c.networkOf != nil && list[*c.networkOf].Problem != "" {
 			c.Problem = "It shares the network of " + list[*c.networkOf].Name + ", which did not start."
-		} else if why := s.startContainer(d, c, settled, until); why != "" {
-			return why
+		} else if silent := s.startContainer(d, c, settled, until); silent != "" {
+			why = silent
+			continue
 		}
 		if c.Problem == "" {
 			if c.StartedAt != nil {
@@ -614,7 +619,7 @@ func (s *Service) startContainers(d *docker, list []stoppedContainer, until time
 			c.Problem = "" // Docker may be stopping too, so the next start tries again
 		}
 	}
-	return ""
+	return why
 }
 
 // startContainer notes in c what Docker said, or returns why it did not answer.
@@ -710,11 +715,14 @@ func (s *Service) noteWaiting(r run, why string) {
 	}
 	s.watch.Lock()
 	defer s.watch.Unlock()
-	if s.waiting == nil {
-		s.log.Printf("run %d: these containers are still stopped: %s. %s", r.ID, strings.Join(names, ", "), why)
-	}
+	first := s.waiting == nil
 	s.waiting = &concern{event: containersEvent, plan: r.Plan, name: r.Settings.Name, run: r.ID, attentionItem: attentionItem{r.Settings.Name + ": containers are still stopped",
 		"A backup had stopped " + strings.Join(names, ", ") + ", and Rusticle can't start them again. " + why + " " + storedSafe + " Check that Docker and your socket proxy run. Rusticle keeps trying, and you can also start them yourself."}}
+	if first {
+		s.log.Printf("run %d: these containers are still stopped: %s. %s", r.ID, strings.Join(names, ", "), why)
+		// Not left to tellConcerns, which is quiet if an alert has named another container of the plan that Docker refused.
+		s.notify(alert{Event: containersEvent, Plan: s.waiting.name, plan: r.Plan, Run: r.ID, Title: s.waiting.Title, Text: s.waiting.Text}, map[string]bool{})
+	}
 }
 
 // containersConcern is nil unless the last backup of the plan that stopped containers left some down.
