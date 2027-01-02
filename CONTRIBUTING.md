@@ -32,6 +32,20 @@ scripts/scan.sh
 
 To change the database, add a file with the next number to [internal/service/migrations](internal/service/migrations). They run in the order of their names, and each database remembers how many it has. Never edit, remove, rename or reorder one that is on `main`, because installs that already ran it would not run it again.
 
+## Release
+
+Only maintainers can release. Publishing a release on GitHub starts [release.yml](.github/workflows/release.yml), which nothing else can start:
+
+```sh
+gh release create v0.1.0-beta.1 --target main --prerelease --generate-notes
+```
+
+It refuses a release that isn't marked as a pre-release or whose tag doesn't look like this one. Then it runs every check, builds the image for amd64 and arm64, pushes it to `ghcr.io/rioam2/rusticle` under its version, and tests it on both kinds of processor as a user pulls it. Only then does the `beta` tag move, which installs follow. If a job fails, installs keep the previous beta.
+
+GitHub makes a new package private. So at the first release, the two `verify` jobs fail until you make the package public in its settings. Then run the failed jobs again.
+
+Every release stays a beta until a large restore from Deep Archive has succeeded on real AWS ([issue #49](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/49)). There is no `latest` tag until then.
+
 ## Secrets and personal data
 
 `scripts/scan.sh` checks every commit on your branch, including its message, for secrets, AWS account IDs, email addresses and paths inside a home folder. A value stays in the history even if a later commit removes it, so rewrite the commit instead.

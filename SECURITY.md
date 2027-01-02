@@ -8,14 +8,14 @@ Include:
 
 - what an attacker could do, and what they need first, such as the backup key or access to your network
 - the steps to reproduce it
-- the commit you run, and how you run it, for example behind a reverse proxy
+- the version or commit you run, and how you run it, for example behind a reverse proxy
 - a fix, if you have one in mind
 
 Leave out real secrets: AWS keys, passwords, the recovery kit and your AWS account ID.
 
 ## Supported versions
 
-There are no releases yet. Only the latest commit on `main` is supported, so check that the problem is still there.
+Every release is a beta. Only the newest release and the latest commit on `main` are supported, so check that the problem is still there.
 
 ## Known limits
 
