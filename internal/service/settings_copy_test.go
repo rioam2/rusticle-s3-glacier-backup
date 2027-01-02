@@ -313,7 +313,6 @@ func TestASaveThatWasCutOffIsRecognizedAfterARestart(t *testing.T) {
 	}
 }
 
-// Every secret has a value that can be found, and every flow that handles the copy runs, also a refused one.
 // A save needs the database before and after it sends the copy, and the disk may become read-only in between.
 func TestASaveThatCannotBeNotedSendsAnAlertAndGoesOn(t *testing.T) {
 	t.Parallel()
@@ -345,6 +344,7 @@ func TestASaveThatCannotBeNotedSendsAnAlertAndGoesOn(t *testing.T) {
 	}
 }
 
+// Every secret has a value that can be found, and every flow that handles the copy runs, also a refused one.
 func TestTheSettingsCopyHoldsNoSecretsOrHistory(t *testing.T) {
 	t.Parallel()
 	aws, hook := startStandIn(t), startReceiver(t)
