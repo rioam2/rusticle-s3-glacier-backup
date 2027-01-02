@@ -115,7 +115,15 @@ func (s *Service) concerns() (all []concern, err error) {
 		all = append(all, c)
 	}
 	aws, err := s.awsConcerns(plans)
-	return append(all, aws...), err
+	all = append(all, aws...)
+	if err != nil {
+		return all, err
+	}
+	c, err := s.copyConcern()
+	if c != nil {
+		all = append(all, *c)
+	}
+	return all, err
 }
 
 // awsConcerns are about the alarm that AWS sends when the whole NAS goes quiet. It uses the values that were read last.

@@ -16,4 +16,4 @@ A normal backup can't do this job. In the archive classes, file contents go to c
 
 ## Consequences
 
-Terraform creates one more bucket, and the backup key can read and write the settings copy. Someone with only that key can replace or hide the copy, but can't read or forge it. Older versions stay recoverable for the recovery window. Plan settings can't be read without Rusticle, but backed-up files still can.
+Terraform creates one more bucket, and the backup key can read and write the settings copy. Someone with only that key can replace the copy, but can't hide, read or forge it. Older versions stay recoverable for the recovery window. Plan settings can't be read without Rusticle, but backed-up files still can.

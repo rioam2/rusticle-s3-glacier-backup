@@ -171,6 +171,7 @@ func (s *Service) confirmKit(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusConflict, "this is not the current recovery kit")
 		return
 	}
+	s.wakeSettings()
 	w.WriteHeader(http.StatusNoContent)
 }
 

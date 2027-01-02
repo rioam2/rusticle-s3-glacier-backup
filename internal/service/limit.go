@@ -44,6 +44,7 @@ func (s *Service) setUploadLimit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	s.wakeSettings()
 	w.WriteHeader(http.StatusNoContent)
 }
 

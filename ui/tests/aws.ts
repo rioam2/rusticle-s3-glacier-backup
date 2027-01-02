@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
@@ -41,6 +42,10 @@ export class StandInAWS {
   confirmed = 1
   /** Refuses to say anything about alarms. */
   refusesAlarms = false
+  /** The settings copy, which is empty before the first save. */
+  settingsCopy = Buffer.alloc(0)
+  /** Refuses to save or show the settings copy. */
+  refusesCopy = false
   /** Everything it was asked. */
   asked = 0
   private server?: Server
@@ -71,6 +76,17 @@ export class StandInAWS {
         res.writeHead(200, { 'Smithy-Protocol': 'rpc-v2-cbor', 'Content-Type': 'application/cbor' })
         res.end(cbor({ MetricAlarms: [missedBackup] }))
         return
+      }
+      if (key === 'settings' && !this.refusesCopy) {
+        const etag = () => `"${createHash('md5').update(this.settingsCopy).digest('hex')}"`
+        const exists = this.settingsCopy.length > 0
+        if (req.method === 'GET') return void res.writeHead(200, { ETag: etag() }).end(this.settingsCopy)
+        if (exists ? req.headers['if-match'] !== etag() : req.headers['if-none-match'] !== '*')
+          return answer(412, '<Error><Code>PreconditionFailed</Code></Error>')
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(chunk)
+        this.settingsCopy = Buffer.concat(chunks)
+        return void res.writeHead(200, { ETag: etag() }).end()
       }
       if (req.method === 'POST' && url.pathname === '/') {
         let form = ''

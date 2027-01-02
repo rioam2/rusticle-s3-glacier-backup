@@ -317,8 +317,9 @@ any state -> cancelled or failed
 - It holds everything needed to continue each plan: the stable snapshot label, folders, exclusions, schedule, retention, storage class, containers to stop, their time limit and what happens at a late start, any pending exclusion, any unanswered question about old snapshots, and any unconfirmed drop in files. It also holds the snapshot host name, time zone, upload limit, Docker endpoint, maintenance schedule, protection marks, the active install's identity, an ID unique to each save, and the time it was saved.
 - It never holds the repository password, AWS keys, webhook addresses, the admin password, run history or size history.
 - It uses authenticated encryption with a key derived from the install's repository password. A connected existing repository's own password is not used for this. **(call)**
-- A failed save never blocks the change or a backup. It is retried, and an alert is sent if it keeps failing. The overview shows when the last good copy was saved, and warns when it is behind. **(call)**
+- A failed save never blocks the change or a backup. It is retried, and an alert is sent after an hour of failed saves, or at once if something else changed the copy. The overview shows when the last good copy was saved, and warns when it is behind. **(call)**
 - Saves use S3 conditional writes, so a save succeeds only if the copy hasn't changed since Rusticle last read it. Otherwise Rusticle checks again that it is the active install. An old install can therefore never overwrite a takeover.
+- If the copy was deleted from AWS, Rusticle saves a new one, because there is nothing to overwrite.
 - The format is versioned. An older Rusticle refuses a newer copy and names the version needed. **(call)** Every release can read every earlier released format of the settings copy, settings block and recovery kit, because a kit may be years old when it is needed.
 
 ### Recovery

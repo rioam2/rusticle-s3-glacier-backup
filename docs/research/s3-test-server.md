@@ -22,6 +22,7 @@ It starts moto on a local port, applies the real Terraform configuration to it (
 | Does `throttle` limit upload speed? | Yes, to within 10%, but an object larger than its burst fails the backup, so packs need a size limit |
 | Does an interrupted S3 upload resume after maintenance? | Yes. After two prunes with `--keep-pack 30d`, the next backup sent exactly what was not indexed |
 | Does rustic read keys from `AWS_*` variables? | Yes. The profiles name no key |
+| Does a conditional write protect the settings copy? | Yes. **Observed [plan]** with the backup key: `If-Match` with an older ETag and `If-None-Match: *` on an existing object get 412, `If-Match` on a deleted object gets 404, and `If-None-Match: *` works again behind a delete marker |
 
 ## Results that contradict the spec
 
@@ -69,6 +70,7 @@ Only moto was run here. The others are rated from their own documentation, so tr
 | Permission to read a cold object. **Observed** on real AWS on 2026-12-28: `GetObject` for a missing object answers `NoSuchKey` even to the backup key, which its policy denies, so the key check only tries objects that exist. moto answers `AccessDenied` instead. Expected but not yet observed: `AccessDenied` for an archived object that exists, or `InvalidObjectState` if the key may read it | Policy simulation, and a real AWS run |
 | Permission to change an object's lock (`s3:PutObjectRetention`), which the key check doesn't try. **Observed** on real AWS on 2026-12-28: `PutObjectRetention` for a missing object answers `NoSuchKey` even to the backup key, which its policy denies, so the answer says nothing about the key | Policy simulation |
 | Checksum values: moto stores them without checking | Real AWS run |
+| The 409 that AWS can send for conditional writes at the same moment | Stand-in: `TestTheCopyOnAWSIsNeverOverwrittenBlindly` |
 | Thaw status in object listings: added by `s3-test-server.py`, because moto doesn't return `RestoreStatus` | Real AWS ([#9](https://github.com/rioam2/rusticle-s3-glacier-backup/issues/9)) |
 | Thaw timing, expiry and retrieval tiers. A pack being thawed is already readable | Stand-in, partly: tests set how many status reads a thaw takes. Real AWS acceptance for the rest |
 | Lifecycle rules: storage class fallback, expiry of old versions and delete markers | Real AWS run. Every upload names its class, so the fallback is never needed |

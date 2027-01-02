@@ -208,6 +208,7 @@ func (s *Service) confirmDrop(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.fail(w, err)
 	case changed == 1:
+		s.wakeSettings()
 		w.WriteHeader(http.StatusNoContent)
 	case len(found) == 0:
 		refuse(w, http.StatusNotFound, noRun)

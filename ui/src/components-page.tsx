@@ -253,6 +253,9 @@ function Statuses() {
         <StatusChip status="accepted" />
         <StatusChip status="notAccepted" />
         <StatusChip status="noAlertYet" />
+        <StatusChip status="copySaved" />
+        <StatusChip status="copyBehind" />
+        <StatusChip status="copyFailed" />
       </div>
       <div class="flex flex-wrap items-start gap-x-5 gap-y-4">
         <StatusChip status="current" />

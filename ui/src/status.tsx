@@ -40,6 +40,10 @@ const statuses = {
   accepted: { icon: 'check', tone: 'info', word: 'Last alert accepted' },
   notAccepted: { icon: 'cross', tone: 'danger', word: 'Last alert not accepted' },
   noAlertYet: { icon: 'unknown', tone: 'muted', word: 'Not tried yet' },
+  // The settings copy
+  copySaved: { icon: 'check', tone: 'info', word: 'Up to date' },
+  copyBehind: { icon: 'clock', tone: 'warn', word: 'Behind' },
+  copyFailed: { icon: 'cross', tone: 'danger', word: 'Not saved' },
   // Data
   current: { icon: 'check', tone: 'ok', word: 'Data current' },
   stale: { icon: 'clock', tone: 'warn', word: 'Stale' },
